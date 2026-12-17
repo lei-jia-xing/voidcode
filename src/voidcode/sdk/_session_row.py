@@ -59,7 +59,7 @@ class SessionRow:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> SessionRow:
-        return decode_payload(_SESSION_ROW_ADAPTER, payload, "session")
+        return decode_payload(SessionRow, payload, "session")
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -86,9 +86,6 @@ class SessionRow:
         return payload
 
 
-_SESSION_ROW_ADAPTER: TypeAdapter[SessionRow] = TypeAdapter(SessionRow)
-
-
 @dataclass(frozen=True, slots=True)
 class SessionSearchHit:
     """One full-text search hit across workspace session history."""
@@ -108,7 +105,7 @@ class SessionSearchHit:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> SessionSearchHit:
-        return decode_payload(_SESSION_SEARCH_HIT_ADAPTER, payload, "session search hit")
+        return decode_payload(SessionSearchHit, payload, "session search hit")
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -117,6 +114,3 @@ class SessionSearchHit:
             "match_role": self.match_role,
             "snippet": self.snippet,
         }
-
-
-_SESSION_SEARCH_HIT_ADAPTER: TypeAdapter[SessionSearchHit] = TypeAdapter(SessionSearchHit)

@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ._client_common import SessionId, _decode
 from .hooks import StopCause
@@ -191,7 +191,7 @@ class ApprovalPolicyRule:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ApprovalPolicyRule:
-        return _decode(_APPROVAL_POLICY_RULE_ADAPTER, payload, "approval policy rule")
+        return _decode(ApprovalPolicyRule, payload, "approval policy rule")
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -204,9 +204,6 @@ class ApprovalPolicyRule:
         return payload
 
 
-_APPROVAL_POLICY_RULE_ADAPTER: TypeAdapter[ApprovalPolicyRule] = TypeAdapter(ApprovalPolicyRule)
-
-
 @dataclass(frozen=True, slots=True)
 class ApprovalPolicyListReceipt:
     policies: tuple[ApprovalPolicyRule, ...] = ()
@@ -216,13 +213,10 @@ class ApprovalPolicyListReceipt:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ApprovalPolicyListReceipt:
-        return _decode(_APPROVAL_POLICY_LIST_RECEIPT_ADAPTER, payload, "approval policy list receipt")
+        return _decode(ApprovalPolicyListReceipt, payload, "approval policy list receipt")
 
     def as_payload(self) -> dict[str, object]:
         return {"policies": [p.as_payload() for p in self.policies]}
-
-
-_APPROVAL_POLICY_LIST_RECEIPT_ADAPTER: TypeAdapter[ApprovalPolicyListReceipt] = TypeAdapter(ApprovalPolicyListReceipt)
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,13 +225,10 @@ class ApprovalPolicyRevokeReceipt:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ApprovalPolicyRevokeReceipt:
-        return _decode(_APPROVAL_POLICY_REVOKE_RECEIPT_ADAPTER, payload, "approval policy revoke receipt")
+        return _decode(ApprovalPolicyRevokeReceipt, payload, "approval policy revoke receipt")
 
     def as_payload(self) -> dict[str, object]:
         return {"revoked": self.revoked}
-
-
-_APPROVAL_POLICY_REVOKE_RECEIPT_ADAPTER: TypeAdapter[ApprovalPolicyRevokeReceipt] = TypeAdapter(ApprovalPolicyRevokeReceipt)
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,7 +257,7 @@ class RunResult:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> RunResult:
-        return _decode(_RUN_RESULT_ADAPTER, payload, "run result")
+        return _decode(RunResult, payload, "run result")
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -296,9 +287,6 @@ class RunResult:
         return payload
 
 
-_RUN_RESULT_ADAPTER: TypeAdapter[RunResult] = TypeAdapter(RunResult)
-
-
 @dataclass(frozen=True, slots=True)
 class CancelReceipt:
     """One cancellation request outcome."""
@@ -308,10 +296,7 @@ class CancelReceipt:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> CancelReceipt:
-        return _decode(_CANCEL_ADAPTER, payload, "cancel receipt")
-
-
-_CANCEL_ADAPTER: TypeAdapter[CancelReceipt] = TypeAdapter(CancelReceipt)
+        return _decode(CancelReceipt, payload, "cancel receipt")
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,10 +322,7 @@ class QueuedFollowup:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> QueuedFollowup:
-        return _decode(_QUEUED_FOLLOWUP_ADAPTER, payload, "queued follow-up")
-
-
-_QUEUED_FOLLOWUP_ADAPTER: TypeAdapter[QueuedFollowup] = TypeAdapter(QueuedFollowup)
+        return _decode(QueuedFollowup, payload, "queued follow-up")
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,10 +345,7 @@ class FollowupListReceipt:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> FollowupListReceipt:
-        return _decode(_FOLLOWUP_LIST_ADAPTER, payload, "follow-up list")
-
-
-_FOLLOWUP_LIST_ADAPTER: TypeAdapter[FollowupListReceipt] = TypeAdapter(FollowupListReceipt)
+        return _decode(FollowupListReceipt, payload, "follow-up list")
 
 
 @dataclass(frozen=True, slots=True)
@@ -394,7 +373,4 @@ class FollowupWithdrawReceipt:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> FollowupWithdrawReceipt:
-        return _decode(_FOLLOWUP_WITHDRAW_ADAPTER, payload, "follow-up withdrawal")
-
-
-_FOLLOWUP_WITHDRAW_ADAPTER: TypeAdapter[FollowupWithdrawReceipt] = TypeAdapter(FollowupWithdrawReceipt)
+        return _decode(FollowupWithdrawReceipt, payload, "follow-up withdrawal")

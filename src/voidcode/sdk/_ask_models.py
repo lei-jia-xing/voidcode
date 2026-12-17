@@ -6,8 +6,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, TypeGuard
 
-from pydantic import TypeAdapter
-
 from .json_values import decode_payload, json_wire_object
 from .services import ArtifactReference
 from .services.common import SHA256_PATTERN, SQLITE_INT_MAX
@@ -70,12 +68,11 @@ class AskMultiSelect:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> AskMultiSelect:
-        return decode_payload(_ASK_MULTISELECT_ADAPTER, payload, "ask multi-select")
+        return decode_payload(AskMultiSelect, payload, "ask multi-select")
 
 
 type AskQuestion = FormField | AskMultiSelect
 
-_ASK_MULTISELECT_ADAPTER: TypeAdapter[AskMultiSelect] = TypeAdapter(AskMultiSelect)
 
 AskContextKind = Literal["notice", "markdown", "fields", "diff", "status", "table", "json", "media"]
 

@@ -92,21 +92,14 @@ def test_checkpoint_fork_compaction_benchmark_scores_arms_from_same_prefix(tmp_p
     assert by_arm["handoff_structured"].passed_runs == 1
 
 
-def test_bench_perf_runtime_and_file_tools_helpers_execute_cleanly() -> None:
-    import importlib.util
+def test_bench_perf_runtime_and_file_tools_helpers_execute_cleanly(tmp_path: Path) -> None:
+    from scripts import perf_workloads
 
-    spec = importlib.util.spec_from_file_location("bench_perf", Path("scripts/bench_perf.py"))
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
-    ft = mod._measure_file_tools()
-    rt = mod._measure_sqlite_and_tui()
-    assert ft["glob_src_ms"] >= 0.0
-    assert ft["grep_src_ms"] >= 0.0
-    assert rt["sqlite_append_500_ms"] >= 0.0
-    assert rt["sqlite_tail_window_ms"] >= 0.0
-    assert rt["tui_markdown_stream_40_chunks_ms"] >= 0.0
+    files = perf_workloads.files(tmp_path)
+    runtime = perf_workloads.runtime(tmp_path)
+    assert set(files) == {"glob", "grep_literal", "grep_regex_context"}
+    assert set(runtime) == {"sqlite_append_500", "sqlite_read_tail_200", "tui_markdown_40"}
+    assert all(ms > 0 for ms in (*files.values(), *runtime.values()))
 
 
 def test_edit_live_bench_records_usage_trace_and_retries(tmp_path: Path, monkeypatch) -> None:

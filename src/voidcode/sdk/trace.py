@@ -6,9 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
-from pydantic import TypeAdapter
-
-from .codec import decode_payload
+from .json_values import decode_payload
 
 TraceSpanKind = Literal["run", "provider_turn", "tool", "model_query", "child_session"]
 TraceSpanStatus = Literal["running", "completed", "failed", "interrupted", "waiting"]
@@ -124,7 +122,4 @@ class SessionTraceReport:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> SessionTraceReport:
-        return decode_payload(_TRACE_ADAPTER, payload, "trace report")
-
-
-_TRACE_ADAPTER: TypeAdapter[SessionTraceReport] = TypeAdapter(SessionTraceReport)
+        return decode_payload(SessionTraceReport, payload, "trace report")

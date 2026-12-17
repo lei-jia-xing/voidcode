@@ -11,8 +11,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final
 
-from pydantic import TypeAdapter
-
 from .json_values import decode_payload
 from .tools import Change, required_str
 
@@ -49,10 +47,7 @@ class ObservedDenial:
     def from_payload(cls, payload: object) -> ObservedDenial:
         if not isinstance(payload, Mapping):
             raise ValueError("observed denial payload must be an object")
-        return decode_payload(_OBSERVED_DENIAL_ADAPTER, payload, "observed denial")
-
-
-_OBSERVED_DENIAL_ADAPTER: TypeAdapter[ObservedDenial] = TypeAdapter(ObservedDenial)
+        return decode_payload(ObservedDenial, payload, "observed denial")
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,10 +72,7 @@ class NetworkObservation:
     def from_payload(cls, payload: object) -> NetworkObservation:
         if not isinstance(payload, Mapping):
             raise ValueError("network observation payload must be an object")
-        return decode_payload(_NETWORK_OBSERVATION_ADAPTER, payload, "network observation")
-
-
-_NETWORK_OBSERVATION_ADAPTER: TypeAdapter[NetworkObservation] = TypeAdapter(NetworkObservation)
+        return decode_payload(NetworkObservation, payload, "network observation")
 
 
 @dataclass(frozen=True, slots=True)

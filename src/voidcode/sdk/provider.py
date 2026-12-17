@@ -15,8 +15,6 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Literal, Protocol, runtime_checkable
 
-from pydantic import TypeAdapter
-
 from .json_values import decode_payload, own_json_object
 from .services.common import (
     ContributionCacheScope as ContributionCacheScope,
@@ -94,10 +92,7 @@ class ImageAttachment:
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, object]) -> ImageAttachment:
-        return decode_payload(_IMAGE_ATTACHMENT_ADAPTER, payload, "image attachment")
-
-
-_IMAGE_ATTACHMENT_ADAPTER: TypeAdapter[ImageAttachment] = TypeAdapter(ImageAttachment)
+        return decode_payload(ImageAttachment, payload, "image attachment")
 
 
 @dataclass(frozen=True, slots=True)

@@ -7,8 +7,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Final, Literal
 
-from pydantic import TypeAdapter
-
 from ._client_common import SessionRow, StreamEvent, _decode
 from .json_values import decode_payload
 from .services import SessionUsageReport
@@ -60,10 +58,7 @@ class HeadHydration:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> HeadHydration:
-        return decode_payload(_HEAD_HYDRATION_ADAPTER, payload, "head hydration")
-
-
-_HEAD_HYDRATION_ADAPTER: TypeAdapter[HeadHydration] = TypeAdapter(HeadHydration)
+        return decode_payload(HeadHydration, payload, "head hydration")
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,10 +121,7 @@ class ErrorFrame:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ErrorFrame:
-        return _decode(_ERROR_FRAME_ADAPTER, payload, "error frame")
-
-
-_ERROR_FRAME_ADAPTER: TypeAdapter[ErrorFrame] = TypeAdapter(ErrorFrame)
+        return _decode(ErrorFrame, payload, "error frame")
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,10 +134,7 @@ class RestartFrame:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> RestartFrame:
-        return _decode(_RESTART_ADAPTER, payload, "restart frame")
-
-
-_RESTART_ADAPTER: TypeAdapter[RestartFrame] = TypeAdapter(RestartFrame)
+        return _decode(RestartFrame, payload, "restart frame")
 
 
 type SessionFrame = HeadFrame | EventFrame | ErrorFrame | RestartFrame

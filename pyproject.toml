@@ -77,15 +77,15 @@ Repository = "https://github.com/lei-jia-xing/voidcode"
 Documentation = "https://github.com/lei-jia-xing/voidcode#readme"
 Issues = "https://github.com/lei-jia-xing/voidcode/issues"
 
-[tool.hatch.build]
-
 [tool.hatch.build.targets.wheel]
 packages = ["src/voidcode"]
-exclude = ["**/TODO.md"]
+exclude = ["**/TODO.md", "/src/voidcode/bin", "/src/voidcode/native"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-  "native/sandbox-adapter/**",
+  "native/sandbox-adapter/Cargo.toml",
+  "native/sandbox-adapter/Cargo.lock",
+  "native/sandbox-adapter/src",
   "scripts",
   "src/voidcode",
   "tests",
@@ -95,9 +95,7 @@ include = [
   "CONTRIBUTING.md",
   "pyproject.toml",
 ]
-
-[tool.hatch.build.hooks.custom]
-path = "scripts/hatch_build.py"
+exclude = ["/src/voidcode/bin", "/src/voidcode/native"]
 
 [tool.uv]
 package = true
@@ -130,7 +128,7 @@ redundant-final-classvar = "error"
 error-on-warning = true
 
 [tool.ty.src]
-exclude = ["scripts"]
+include = ["src", "evals", "scripts", "tests/unit/sdk/test_payload_adapters.py"]
 
 # These optional imports are guarded at runtime. CI installs both extras for type checking.
 [[tool.ty.overrides]]

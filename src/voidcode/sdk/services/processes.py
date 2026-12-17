@@ -6,8 +6,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from pydantic import TypeAdapter
-
 from ..json_values import decode_payload
 from .artifacts import ArtifactReference
 
@@ -193,13 +191,10 @@ class RawStreamCapture:
         if not isinstance(payload, Mapping):
             raise ValueError("raw stream capture payload must be an object")
         cleaned = {key: value for key, value in payload.items() if key != "truncated"}
-        decoded = decode_payload(_RAW_STREAM_CAPTURE_ADAPTER, cleaned, "raw stream capture")
+        decoded = decode_payload(RawStreamCapture, cleaned, "raw stream capture")
         if "truncated" in payload and payload["truncated"] != decoded.truncated:
             raise ValueError("raw stream capture truncated flag does not match bytes_dropped")
         return decoded
-
-
-_RAW_STREAM_CAPTURE_ADAPTER: TypeAdapter[RawStreamCapture] = TypeAdapter(RawStreamCapture)
 
 
 @dataclass(frozen=True, slots=True)

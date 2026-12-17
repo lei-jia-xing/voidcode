@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import platform
 import sqlite3
 from collections.abc import Mapping
@@ -10,24 +9,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from . import __version__
+from ._paths import SANDBOX_HELPER_HINT, locate_sandbox_helper
 
 if TYPE_CHECKING:
     from .config import Config
 
 type DoctorStatus = Literal["ok", "warn", "error"]
-
-
-def _locate_sandbox_helper() -> Path | None:
-    override = os.environ.get("VOIDCODE_SANDBOX_HELPER")
-    if override:
-        candidate = Path(override)
-        return candidate if candidate.is_file() else None
-    package_root = Path(__file__).resolve().parent
-    suffix = "voidcode-sandbox-helper.exe" if os.name == "nt" else "voidcode-sandbox-helper"
-    for candidate in (package_root / "bin" / suffix, package_root / "native" / suffix):
-        if candidate.is_file():
-            return candidate
-    return None
 
 
 def _check_entry(name: str, status: DoctorStatus, summary: str, *, hint: str | None = None) -> dict[str, object]:
@@ -140,13 +127,13 @@ def _check_sandbox(cfg: Config | None) -> dict[str, object]:
 
     if cfg is None or cfg.sandbox is None:
         return _check_entry("sandbox", "ok", f"unconfined (no [sandbox] section · host backend={native_backend()})")
-    helper = _locate_sandbox_helper()
+    helper = locate_sandbox_helper()
     if helper is None:
         return _check_entry(
             "sandbox",
             "error",
             f"sandbox mode={cfg.sandbox.mode!r} configured but native helper is missing",
-            hint="Install or build `voidcode-sandbox-helper`, or remove `[sandbox]` from voidcode.toml.",
+            hint=SANDBOX_HELPER_HINT,
         )
     try:
         report: Mapping[str, object] = check_helper(helper)

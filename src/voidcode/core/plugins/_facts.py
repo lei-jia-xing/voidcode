@@ -6,8 +6,6 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
-from pydantic import TypeAdapter
-
 from voidcode.sdk.hooks import (
     ApprovalRequestedFact,
     ChildSpawnedFact,
@@ -22,7 +20,7 @@ from voidcode.sdk.hooks import (
     is_stop_cause,
 )
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.json_values import json_wire_object, model_adapter
 from voidcode.sdk.provider import (
     ProviderTokenUsage,
 )
@@ -45,6 +43,14 @@ from ._contracts import CallbackChanges
 if TYPE_CHECKING:
     from . import PluginRuntime
 from ._dispatch import PluginDispatch
+
+_FACT_MODELS: dict[ObservedFactKind, type[PluginFact]] = {
+    "invocation_finished": InvocationFinishedFact,
+    "run_requested": RunRequestedFact,
+    "approval_requested": ApprovalRequestedFact,
+    "child_spawned": ChildSpawnedFact,
+    "context_projected": ContextProjectedFact,
+}
 
 
 class PluginFacts(PluginDispatch):
@@ -211,15 +217,8 @@ class PluginFacts(PluginDispatch):
             raw_effects = fact.get("effects", ())
             if not isinstance(raw_effects, (list, tuple)) or not all(isinstance(item, str) for item in raw_effects):
                 raise ValueError("'effects' must be a list of strings")
-            return TypeAdapter(InvocationFinishedFact).validate_python(json_wire_object(fact))
-        extra_types: dict[ObservedFactKind, type[PluginFact]] = {
-            "run_requested": RunRequestedFact,
-            "approval_requested": ApprovalRequestedFact,
-            "child_spawned": ChildSpawnedFact,
-            "context_projected": ContextProjectedFact,
-        }
-        if fact_type in extra_types:
-            return TypeAdapter(extra_types[fact_type]).validate_python(json_wire_object(fact))
+        if (model := _FACT_MODELS.get(fact_type)) is not None:
+            return model_adapter(model).validate_python(json_wire_object(fact))
         if fact_type == "run_finished":
             stop_cause_payload = fact.get("stop_cause")
             if stop_cause_payload is not None and not is_stop_cause(stop_cause_payload):

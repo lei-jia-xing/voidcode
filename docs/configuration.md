@@ -132,11 +132,38 @@ There is no per-invocation override (no `--model`, `--approval-mode`, or in-sess
 
 ### `sandbox`
 
-Optional. When absent, registry children run unconfined on the host — today's behavior
-exactly, with no observed effects. When present, every registry child (shell commands,
-background jobs, user-shell escapes, LSP service processes) runs under OS-enforced
-confinement, and the core merges supervisor-observed file changes into tool results
-transparently: plugins make zero sandbox changes.
+Tool approvals and read-only restrictions use the SDK's declared effects with
+or without this section. By default, child processes run on the host. Without
+a supervisor, file changes made by a shell command are unknown.
+
+The Python distribution does not build or include the native helper. To opt
+into system isolation, install the helper from the matching release if an
+asset is available for your platform. On Linux x86-64, make
+`voidcode-sandbox-helper-linux-x86_64` executable and set
+`VOIDCODE_SANDBOX_HELPER` to its absolute path. Linux also needs
+[`bubblewrap`](https://github.com/containers/bubblewrap) on `PATH`.
+
+To build from a checkout with Rust and Cargo, run the following in the
+checkout root. Keep the exported path in the environment that starts VoidCode.
+
+```sh
+cargo build --locked --release --manifest-path native/sandbox-adapter/Cargo.toml
+export VOIDCODE_SANDBOX_HELPER="$PWD/native/sandbox-adapter/target/release/voidcode-sandbox-helper"
+```
+
+Add the following to the target workspace's `voidcode.toml` and run
+`voidcode doctor` there to check backend availability.
+
+```toml
+[sandbox]
+mode = "workspace-write"
+network = false
+```
+
+The policy covers registry children including shell commands, background
+jobs, user-shell escapes and long-lived services. The Core merges reported
+changes into tool results. A configured but unavailable backend prevents
+startup.
 
 | Field | Type | Description |
 |---|---|---|

@@ -20,14 +20,25 @@ VoidCode is an open-source, local-first coding agent built as a small trusted co
 
 ## Quickstart
 
-### Prerequisites
+### Install the CLI
 
-Python 3.14 with [`uv`](https://docs.astral.sh/uv/):
+From a checkout, install VoidCode in an isolated Python 3.14 environment with
+[`uv tool`](https://docs.astral.sh/uv/guides/tools/). Run the installed command
+from the project you want to work on.
 
 ```bash
-mise install
-uv sync --extra dev
+uv tool install --python 3.14 .
+voidcode --help
 ```
+
+Alternatively, activate a Python 3.14 [virtual environment](https://packaging.python.org/en/latest/guides/installing-using-pip-and-virtual-environments/)
+and run `python -m pip install .`. For development, use `uv sync --extra dev`
+and `uv run voidcode` in the checkout.
+
+The Python package builds without Rust or Cargo. Approvals and read-only
+checks apply to tool declarations. Child processes run on the host unless you
+configure [system isolation](./docs/configuration.md#sandbox), which requires
+a separately installed helper.
 
 Ordinary edits work without a parser. Enable [repo_map](./src/voidcode/plugins/repo_map/README.md)
 for local `sym://` outlines, [forge](./src/voidcode/plugins/forge/README.md)

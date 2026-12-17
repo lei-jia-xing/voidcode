@@ -1,189 +1,189 @@
-"""Cold-start and hot-path micro-benchmarks for VoidCode (stdlib + local workspace only)."""
+"""Repeat isolated, offline VoidCode workloads and compare their wall-clock medians."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
+import platform
+import statistics
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+WORKER = Path(__file__).with_name("perf_workloads.py").resolve()
+GROUPS = ("cli", "core", "files", "runtime")
+# Bump when changes to the fixture or timing boundaries invalidate old samples.
+SUITE_VERSION = 1
 
 
-def _measure_cold_boot() -> dict[str, Any]:
-    script = """\
-import json, sys, tempfile, time
-from pathlib import Path
-
-t0 = time.perf_counter()
-import voidcode.cli
-t1 = time.perf_counter()
-from voidcode.bootstrap import open_core
-t2 = time.perf_counter()
-with tempfile.TemporaryDirectory() as d:
-    ws = Path(d) / "ws"
-    ws.mkdir()
-    st = Path(d) / "st"
-    with open_core(ws, state_dir=st) as core:
-        t3 = time.perf_counter()
-        _ = core.command_catalog()
-        t4 = time.perf_counter()
-    with open_core(ws, state_dir=st) as core2:
-        t5 = time.perf_counter()
-heavy = [m for m in ("openai", "anthropic", "google.genai", "PIL", "markdownify", "websockets") if m in sys.modules]
-print(json.dumps({
-    "import_cli_ms": round((t1 - t0) * 1000.0, 2),
-    "import_bootstrap_ms": round((t2 - t1) * 1000.0, 2),
-    "open_core_cold_ms": round((t3 - t2) * 1000.0, 2),
-    "command_catalog_ms": round((t4 - t3) * 1000.0, 2),
-    "open_core_warm_ms": round((t5 - t4) * 1000.0, 2),
-    "heavy_sdks_loaded": heavy,
-}))
-"""
-    proc = subprocess.run([sys.executable, "-c", script], cwd=REPO_ROOT, capture_output=True, text=True, check=True, timeout=60)
-    return dict(json.loads(proc.stdout.strip()))
+class Summary(TypedDict):
+    median_ms: dict[str, float]
+    p95_ms: dict[str, float | None]
+    change_percent: dict[str, float]
 
 
-def _measure_file_tools() -> dict[str, float]:
-    from voidcode.capabilities.files.glob_tool import GlobTool
-    from voidcode.capabilities.files.grep_tool import GrepTool
-    from voidcode.sdk import QueryUnavailable, ToolCall
-    from voidcode.sdk.testing import MemoryResourceReaderServices, make_tool_context
+def _environment(home: Path) -> dict[str, str]:
+    # Never read a user's credential store, per-project env file, or plugin configuration.
+    env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT") if k in os.environ}
+    env.update(
+        HOME=str(home),
+        USERPROFILE=str(home),
+        XDG_STATE_HOME=str(home / "state"),
+        XDG_CONFIG_HOME=str(home / "config"),
+        XDG_CACHE_HOME=str(home / "cache"),
+        PYTHONPATH=str(REPO_ROOT / "src"),
+        PYTHONHASHSEED="0",
+        PYTHONUTF8="1",
+        NO_COLOR="1",
+    )
+    return env
 
-    class _BenchServices(MemoryResourceReaderServices):
-        def ask(self, query: str, payload: object = None, *, timeout: float | None = None) -> object:
-            del payload, timeout
-            raise QueryUnavailable(query)
 
-    src_root = REPO_ROOT / "src" / "voidcode"
-    ctx = make_tool_context(workspace=REPO_ROOT)
-    services = _BenchServices()
+def _run(root: Path, args: tuple[str, ...], profile: Path | None = None) -> tuple[float, str]:
+    env = _environment(root / "home")
+    command = [sys.executable, "-X", "utf8"]
+    if profile is not None:
+        command.extend(("-m", "cProfile", "-o", str(profile)))
+    command.extend(args)
+    start = time.perf_counter_ns()
+    result = subprocess.run(command, cwd=root, env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=120)
+    elapsed = (time.perf_counter_ns() - start) / 1_000_000
+    if result.returncode:
+        raise RuntimeError(f"{' '.join(args)} exited {result.returncode}\n{result.stderr or result.stdout}")
+    return elapsed, result.stdout
 
-    t0 = time.perf_counter()
-    GlobTool().invoke(ToolCall("glob", {"path": str(src_root), "pattern": "**/*.py", "limit": 200}), context=ctx, services=services)
-    t1 = time.perf_counter()
-    GrepTool().invoke(ToolCall("grep", {"path": str(src_root), "pattern": "class Plugin", "limit": 50}), context=ctx, services=services)
-    t2 = time.perf_counter()
+
+def _timings(value: object) -> dict[str, float]:
+    if not isinstance(value, dict) or not value:
+        raise ValueError("Expected a nonempty timing map")
+    times: dict[str, float] = {}
+    for name, ms in value.items():
+        if not isinstance(name, str) or type(ms) not in (float, int) or not math.isfinite(ms) or ms <= 0:
+            raise ValueError(f"Invalid timing for {name!r}")
+        times[name] = float(ms)
+    return times
+
+
+def _sample(group: str, profile_dir: Path | None = None) -> dict[str, float]:
+    with tempfile.TemporaryDirectory(prefix="voidcode-perf-") as directory:
+        root = Path(directory)
+        (root / "home").mkdir()
+        if group != "cli":
+            profile = profile_dir / f"{group}.prof" if profile_dir else None
+            _, output = _run(root, (str(WORKER), group), profile)
+            return _timings(json.loads(output))
+
+        # Time complete commands, including interpreter startup, rendering and teardown.
+        workspace = root / "workspace"
+        workspace.mkdir()
+        cli = ("-m", "voidcode", "--workspace", str(workspace), "--state-dir", str(root / "state"))
+        python, _ = _run(root, ("-c", "pass"))
+        help_ms, help_text = _run(root, (*cli, "--help"), profile_dir / "help.prof" if profile_dir else None)
+        catalog_ms, catalog = _run(root, (*cli, "rpc", "catalog"), profile_dir / "catalog.prof" if profile_dir else None)
+        if "usage: voidcode" not in help_text or not any(row["name"] == "help" for row in json.loads(catalog)["commands"]):
+            raise RuntimeError("CLI help or command catalog is incomplete")
+        return {"python": python, "help": help_ms, "catalog": catalog_ms}
+
+
+def _baseline(path: Path) -> dict[str, float]:
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(saved, dict) or saved.get("suite_version") != SUITE_VERSION:
+        raise ValueError("Incompatible benchmark suite. Capture a new baseline with this script.")
+    return _timings(saved.get("median_ms"))
+
+
+def _summary(samples: dict[str, list[float]], baseline: dict[str, float] | None) -> Summary:
+    medians = {name: statistics.median(values) for name, values in samples.items()}
+    if baseline is not None and (missing := medians.keys() - baseline.keys()):
+        raise ValueError(f"Baseline lacks metrics: {', '.join(sorted(missing))}")
+    changes = {} if baseline is None else {name: 100 * (value - baseline[name]) / baseline[name] for name, value in medians.items()}
     return {
-        "glob_src_ms": round((t1 - t0) * 1000.0, 2),
-        "grep_src_ms": round((t2 - t1) * 1000.0, 2),
+        "median_ms": medians,
+        "p95_ms": {name: sorted(values)[math.ceil(0.95 * len(values)) - 1] if len(values) >= 20 else None for name, values in samples.items()},
+        "change_percent": changes,
     }
-
-
-def _measure_sqlite_and_tui() -> dict[str, float]:
-    from voidcode.core.events import EventType
-    from voidcode.core.storage._values import CheckpointKind, SessionStatus
-    from voidcode.core.storage.store import EventDraft, SqliteStore
-    from voidcode.tui.styles import Styles
-    from voidcode.tui.tui_state import MarkdownStreamCache
-
-    with tempfile.TemporaryDirectory() as tmp:
-        db = Path(tmp) / "bench.db"
-        store = SqliteStore(db, create=True)
-        try:
-            rev_id = store.put_revision({"schema_version": 1}, revision_id="rev-1")
-            store.record_workspace_revision(tmp, rev_id)
-            store.create_session("s1", workspace=tmp, revision_id=rev_id)
-            t0 = time.perf_counter()
-            drafts = tuple(
-                EventDraft(
-                    event_type=EventType.USER_MESSAGE,
-                    source="client",
-                    actor="user",
-                    payload={"content": f"turn message #{i} with workspace context"},
-                )
-                for i in range(500)
-            )
-            store.commit(
-                "s1",
-                expected_sequence=0,
-                expected_run_id=None,
-                run_id="r1",
-                revision_id=rev_id,
-                events=drafts,
-                status=SessionStatus.IDLE,
-                checkpoint_kind=CheckpointKind.TERMINAL,
-                checkpoint_payload={},
-            )
-            t1 = time.perf_counter()
-            _ = store.tail_window("s1", tail_limit=200)
-            t2 = time.perf_counter()
-        finally:
-            store.close()
-
-    styles = Styles()
-    cache = MarkdownStreamCache()
-    chunks = [
-        f"## Section {i}\n\nParagraph {i} with `code_{i}` and **bold** text.\n\n```python\ndef f_{i}():\n    return {i}\n```\n\n" for i in range(40)
-    ]
-    buf = ""
-    t3 = time.perf_counter()
-    now = 1.0
-    for chunk in chunks:
-        buf += chunk
-        now += 0.15
-        cache.render("disp-1", buf, 100, styles, now=now)
-    t4 = time.perf_counter()
-
-    return {
-        "sqlite_append_500_ms": round((t1 - t0) * 1000.0, 2),
-        "sqlite_tail_window_ms": round((t2 - t1) * 1000.0, 2),
-        "tui_markdown_stream_40_chunks_ms": round((t4 - t3) * 1000.0, 2),
-    }
-
-
-def run_benchmarks() -> dict[str, Any]:
-    return {
-        "cold_boot": _measure_cold_boot(),
-        "file_tools": _measure_file_tools(),
-        "runtime": _measure_sqlite_and_tui(),
-    }
-
-
-def _flatten(metrics: dict[str, Any]) -> dict[str, float]:
-    flat: dict[str, float] = {}
-    for group, values in metrics.items():
-        if isinstance(values, dict):
-            for key, val in values.items():
-                if isinstance(val, (int, float)) and not isinstance(val, bool):
-                    flat[f"{group}.{key}"] = float(val)
-    return flat
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run VoidCode cold-start and hot-path micro-benchmarks.")
-    parser.add_argument("--json", action="store_true", help="Emit JSON output only.")
-    parser.add_argument("--output", type=Path, default=None, help="Optional JSON file path to save results.")
-    parser.add_argument("--baseline", type=Path, default=None, help="Optional saved baseline JSON to diff against.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--group", action="append", choices=GROUPS, help="Repeat to select several groups. Defaults to all.")
+    parser.add_argument("--repeat", type=int, default=7, help="Recorded samples per group (default 7, use at least 20 for p95).")
+    parser.add_argument("--warmup", type=int, default=1, help="Discarded samples per group (default 1).")
+    parser.add_argument("--json", action="store_true", help="Print only the machine-readable report.")
+    parser.add_argument("--output", type=Path, help="Save the report, including raw samples.")
+    parser.add_argument("--baseline", type=Path, help="Compare with medians in a previous report.")
+    parser.add_argument("--fail-above", type=float, metavar="PERCENT", help="Exit 1 for median slowdowns above this percentage.")
+    parser.add_argument("--profile", type=Path, metavar="DIR", help="Save cProfile data from an extra, untimed pass.")
     args = parser.parse_args(argv)
+    if args.repeat < 1 or args.warmup < 0:
+        parser.error("--repeat must be positive and --warmup must be nonnegative")
+    if args.fail_above is not None and (not args.baseline or not math.isfinite(args.fail_above) or args.fail_above < 0):
+        parser.error("--fail-above requires --baseline and a finite nonnegative percentage")
+    if args.output and args.baseline and args.output.resolve() == args.baseline.resolve():
+        parser.error("--output must not overwrite --baseline")
 
-    results = run_benchmarks()
-    if args.output is not None:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    groups = tuple(dict.fromkeys(args.group or GROUPS))
+    samples: dict[str, list[float]] = {}
+    try:
+        baseline = _baseline(args.baseline) if args.baseline else None
+        for group in groups:
+            for i in range(args.warmup + args.repeat):
+                if not args.json and sys.stderr.isatty():
+                    print(f"\r{group:10} {i + 1}/{args.warmup + args.repeat}", end="", file=sys.stderr, flush=True)
+                times = _sample(group)
+                if i < args.warmup:
+                    continue
+                for name, elapsed in times.items():
+                    samples.setdefault(f"{group}.{name}", []).append(elapsed)
+            if not args.json and sys.stderr.isatty():
+                print(file=sys.stderr)
+        if any(len(values) != args.repeat for values in samples.values()):
+            raise ValueError("Inconsistent metrics across repetitions")
+        summary = _summary(samples, baseline)
+        report = {
+            "suite_version": SUITE_VERSION,
+            "environment": {
+                "python": platform.python_version(),
+                "implementation": platform.python_implementation(),
+                "platform": platform.platform(),
+                "machine": platform.machine(),
+                "cpus": os.process_cpu_count(),
+            },
+            "groups": groups,
+            "repeat": args.repeat,
+            "warmup": args.warmup,
+            "samples_ms": samples,
+            **summary,
+        }
+        if args.profile:
+            args.profile.mkdir(parents=True, exist_ok=True)
+            for group in groups:
+                _sample(group, args.profile.resolve())
+        encoded = json.dumps(report, indent=2, allow_nan=False)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(encoded + "\n", encoding="utf-8")
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        parser.error(str(exc))
 
+    changes = summary["change_percent"]
     if args.json:
-        print(json.dumps(results, indent=2))
-        return 0
-
-    baseline_flat = _flatten(json.loads(args.baseline.read_text(encoding="utf-8"))) if args.baseline else {}
-    current_flat = _flatten(results)
-    print("VoidCode Perf Micro-Benchmark")
-    print("=" * 64)
-    for name, val in current_flat.items():
-        if name in baseline_flat and baseline_flat[name] > 0:
-            base = baseline_flat[name]
-            delta_pct = ((val - base) / base) * 100.0
-            print(f"{name:44s} {val:8.2f} ms ({delta_pct:+6.1f}% vs {base:.2f} ms)")
-        else:
-            print(f"{name:44s} {val:8.2f} ms")
-    heavy = results["cold_boot"]["heavy_sdks_loaded"]
-    print(f"cold_boot.heavy_sdks_loaded                  {heavy}")
-    return 0
+        print(encoded)
+    else:
+        print(f"VoidCode   Python {platform.python_version()}   {args.repeat} samples   {args.warmup} warmup")
+        print(f"{'Workload':32} {'Median ms':>11} {'p95 ms':>11} {'vs baseline':>13}")
+        for name, median in summary["median_ms"].items():
+            p95 = summary["p95_ms"][name]
+            tail = f"{p95:.3f}" if p95 is not None else "-"
+            delta = f"{changes[name]:+.1f}%" if name in changes else "-"
+            print(f"{name:32} {median:11.3f} {tail:>11} {delta:>13}")
+    return int(args.fail_above is not None and any(change > args.fail_above for change in changes.values()))
 
 
 if __name__ == "__main__":

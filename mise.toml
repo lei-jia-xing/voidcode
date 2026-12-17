@@ -18,7 +18,7 @@ run = "uv run ruff check tests"
 run = "uv run ruff format ."
 
 [tasks.typecheck]
-run = "uv run ty check src evals"
+run = "uv run ty check"
 
 [tasks."audit:dead-code"]
 description = "Report unused Python code candidates with Vulture (not a gate)"
@@ -35,12 +35,16 @@ run = "uv run python -X utf8 -m pytest -n 8 --cov=voidcode --cov-report=term-mis
 [tasks.build]
 run = "uv build"
 
+[tasks."build:sandbox"]
+description = "Build the optional native sandbox helper for this host"
+run = "cargo build --locked --release --manifest-path native/sandbox-adapter/Cargo.toml"
+
 [tasks."catalog:generate"]
 description = "Regenerate src/voidcode/capabilities/providers/native/model_catalog_data.json from the upstream catalog mirror"
 run = "uv run python -X utf8 scripts/generate_model_catalog.py"
 
 [tasks."bench:perf"]
-description = "Measure cold-start, file-tool, SQLite, and TUI streaming micro-benchmarks"
+description = "Sample offline CLI startup, Core read turns, file searches, SQLite and TUI rendering"
 run = "uv run --no-sync python -X utf8 scripts/bench_perf.py"
 
 [tasks."bench:evals-offline"]

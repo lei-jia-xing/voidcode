@@ -11,8 +11,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from pydantic import TypeAdapter
-
 from .json_values import decode_payload, json_wire_object, own_json_object
 from .suspend import ParkError, SuspendPark
 
@@ -75,10 +73,7 @@ class CompositionDraft:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> CompositionDraft:
-        return decode_payload(_COMPOSITION_DRAFT_ADAPTER, payload, "composition draft")
-
-
-_COMPOSITION_DRAFT_ADAPTER: TypeAdapter[CompositionDraft] = TypeAdapter(CompositionDraft)
+        return decode_payload(CompositionDraft, payload, "composition draft")
 
 
 @runtime_checkable

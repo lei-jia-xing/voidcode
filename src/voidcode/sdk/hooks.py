@@ -6,8 +6,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal, TypeGuard
 
-from pydantic import TypeAdapter
-
 from .json_values import decode_payload, own_json_object
 from .provider import ProviderTokenUsage
 from .services import BudgetExhaustion
@@ -367,7 +365,7 @@ class WindowSegment:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> WindowSegment:
-        return decode_payload(_WINDOW_SEGMENT_ADAPTER, payload, "window segment")
+        return decode_payload(WindowSegment, payload, "window segment")
 
 
 @dataclass(frozen=True, slots=True)
@@ -425,11 +423,7 @@ class RequestWindow:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> RequestWindow:
-        return decode_payload(_REQUEST_WINDOW_ADAPTER, payload, "request window")
-
-
-_WINDOW_SEGMENT_ADAPTER: TypeAdapter[WindowSegment] = TypeAdapter(WindowSegment)
-_REQUEST_WINDOW_ADAPTER: TypeAdapter[RequestWindow] = TypeAdapter(RequestWindow)
+        return decode_payload(RequestWindow, payload, "request window")
 
 
 @dataclass(frozen=True, slots=True)

@@ -26,7 +26,7 @@ jobs:
               run: uv sync --extra dev --extra syntax --extra browser
 
             - name: Lint with Ruff
-              run: uv run ruff check src scripts examples
+              run: uv run ruff check src scripts examples evals
 
             - name: Lint tests with Ruff
               run: uv run ruff check tests
@@ -35,10 +35,22 @@ jobs:
               run: uv run ruff format --check .
 
             - name: Type-check with ty
-              run: uv run ty check src
+              run: uv run ty check
+
+            - name: Build Python package
+              run: uv build
+
+            - name: Smoke-test the installed CLI without the sandbox helper
+              run: |
+                  uv tool install --python 3.14 dist/*.whl
+                  smoke="$(mktemp -d)"
+                  mkdir "$smoke/workspace"
+                  "$(uv tool dir --bin)/voidcode" --workspace "$smoke/workspace" --state-dir "$smoke/state" rpc catalog > /dev/null
+
+            - name: Build optional sandbox helper
+              run: cargo build --locked --manifest-path native/sandbox-adapter/Cargo.toml
 
             - name: Run tests with coverage
+              env:
+                  VOIDCODE_SANDBOX_HELPER: ${{ github.workspace }}/native/sandbox-adapter/target/debug/voidcode-sandbox-helper
               run: uv run pytest -n 8 --cov=voidcode --cov-report=xml
-
-            - name: Build package
-              run: uv build

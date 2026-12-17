@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 from uuid import uuid4
 
+from ._paths import SANDBOX_HELPER_HINT
+from ._paths import locate_sandbox_helper as locate_sandbox_helper
 from ._paths import state_directory as state_directory
 from .auth_store import AuthStore, auth_path
 from .config import (
@@ -502,20 +504,6 @@ def _sandbox_env_baseline() -> dict[str, str]:
     return baseline
 
 
-def locate_sandbox_helper() -> Path | None:
-    """Resolve the native helper binary for this installation, or None when not shipped."""
-    override = os.environ.get("VOIDCODE_SANDBOX_HELPER")
-    if override:
-        candidate = Path(override)
-        return candidate if candidate.is_file() else None
-    package_root = Path(__file__).resolve().parent
-    suffix = "voidcode-sandbox-helper.exe" if os.name == "nt" else "voidcode-sandbox-helper"
-    for candidate in (package_root / "bin" / suffix, package_root / "native" / suffix):
-        if candidate.is_file():
-            return candidate
-    return None
-
-
 def sandbox_backend_for(
     *,
     config: Config | None,
@@ -533,10 +521,7 @@ def sandbox_backend_for(
         return None
     helper = locate_sandbox_helper()
     if helper is None:
-        raise ValueError(
-            "sandbox is configured but the native helper is missing from this installation "
-            "(expected voidcode/bin/voidcode-sandbox-helper). Remove the sandbox section to run unconfined."
-        )
+        raise ValueError("sandbox is configured but the native helper is missing. " + SANDBOX_HELPER_HINT)
     check_helper(helper)
     workspace = workspace.resolve(strict=True)
     protected = [str(workspace / CONFIG_FILE_NAME)]

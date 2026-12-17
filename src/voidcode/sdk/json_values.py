@@ -11,11 +11,17 @@ import json
 import math
 import re
 from collections.abc import Mapping
+from functools import lru_cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
+    from typing import Protocol
+
     from pydantic import TypeAdapter
+
+    class _AdapterFactory(Protocol):
+        def __call__[T](self, model: type[T], /) -> TypeAdapter[T]: ...
 
 
 #: Largest integer SQLite stores, the bound every root-budget validator shares.
@@ -67,15 +73,23 @@ def json_wire_object(value: Mapping[str, object]) -> dict[str, object]:
     return {key: json_wire_value(item) for key, item in value.items()}
 
 
-def decode_payload[T](adapter: TypeAdapter[T], payload: Mapping[str, object], label: str) -> T:
-    """The one strict payload decoder: object shape, JSON wire, strict types, no extras.
+def _cache_adapters(factory: _AdapterFactory) -> _AdapterFactory:
+    # lru_cache erases the relationship between the model type and its validator.
+    return lru_cache(maxsize=128)(factory)
 
-    Every ``from_payload`` in the SDK funnels through here so validation
-    semantics (and the object-shape error) live in exactly one place; model
-    invariants stay in each dataclass's ``__post_init__``. Lives in this leaf
-    module (re-exported from ``sdk.codec``) so service modules can use it
-    without an import cycle through the codec.
-    """
+
+@_cache_adapters
+def model_adapter[T](model: type[T]) -> TypeAdapter[T]:
+    """Build a model's validator on first use. Bound retention of reloadable plugin types."""
+    from pydantic import TypeAdapter
+
+    return TypeAdapter(model)
+
+
+def decode_payload[T](adapter: TypeAdapter[T] | type[T], payload: Mapping[str, object], label: str) -> T:
+    """Strictly decode a JSON object using a model class or an explicit adapter for a composite type."""
     if not isinstance(payload, Mapping):
         raise ValueError(f"{label} payload must be an object")
+    if isinstance(adapter, type):
+        adapter = model_adapter(adapter)
     return adapter.validate_json(json.dumps(json_wire_object(payload), allow_nan=False), strict=True, extra="forbid")

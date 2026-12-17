@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 
 from ..json_values import decode_payload
 
@@ -79,7 +79,7 @@ class BudgetExhaustion:
             raise ValueError("budget exhaustion must be an object with string keys or null")
         wire_map: dict[str, object] = {k: v for k, v in value.items() if isinstance(k, str)}
         try:
-            parsed = decode_payload(_BUDGET_EXHAUSTION_ADAPTER, wire_map, "budget exhaustion")
+            parsed = decode_payload(BudgetExhaustion, wire_map, "budget exhaustion")
         except ValidationError as exc:
             raise ValueError(f"budget exhaustion is invalid: {exc}") from exc
         if parsed.limit < 0 or parsed.consumed < 0 or parsed.remaining < 0:
@@ -91,9 +91,6 @@ class BudgetExhaustion:
         if (parsed.dimension, parsed.source, parsed.continue_with) not in _ALLOWED_BUDGET_EXHAUSTION_FORMS:
             raise ValueError("budget exhaustion has an unknown dimension, source, or continuation")
         return parsed
-
-
-_BUDGET_EXHAUSTION_ADAPTER: TypeAdapter[BudgetExhaustion] = TypeAdapter(BudgetExhaustion)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,7 +152,4 @@ class SessionUsageReport:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> SessionUsageReport:
-        return decode_payload(_USAGE_ADAPTER, payload, "usage report")
-
-
-_USAGE_ADAPTER: TypeAdapter[SessionUsageReport] = TypeAdapter(SessionUsageReport)
+        return decode_payload(SessionUsageReport, payload, "usage report")

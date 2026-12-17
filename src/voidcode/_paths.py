@@ -16,3 +16,20 @@ def state_root() -> Path:
 def state_directory(workspace: Path) -> Path:
     identity = hashlib.sha256(os.fsencode(workspace.resolve(strict=True))).hexdigest()
     return state_root() / identity
+
+
+SANDBOX_HELPER_HINT = "Install voidcode-sandbox-helper separately and set VOIDCODE_SANDBOX_HELPER to its executable path."
+
+
+def locate_sandbox_helper() -> Path | None:
+    """Resolve the explicit helper or an existing installation-local binary. Never search the working directory."""
+    override = os.environ.get("VOIDCODE_SANDBOX_HELPER")
+    if override:
+        candidate = Path(override)
+        return candidate.resolve() if candidate.is_file() else None
+    package_root = Path(__file__).resolve().parent
+    suffix = "voidcode-sandbox-helper.exe" if os.name == "nt" else "voidcode-sandbox-helper"
+    for candidate in (package_root / "bin" / suffix, package_root / "native" / suffix):
+        if candidate.is_file():
+            return candidate
+    return None

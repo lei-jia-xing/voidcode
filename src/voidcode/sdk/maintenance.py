@@ -6,8 +6,6 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 
-from pydantic import TypeAdapter
-
 from ._client_common import _decode
 
 
@@ -46,10 +44,7 @@ class PrunePlan:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> PrunePlan:
-        return _decode(_PRUNE_PLAN_ADAPTER, payload, "prune plan")
-
-
-_PRUNE_PLAN_ADAPTER: TypeAdapter[PrunePlan] = TypeAdapter(PrunePlan)
+        return _decode(PrunePlan, payload, "prune plan")
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +72,4 @@ class StateGcPlan:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> StateGcPlan:
-        return _decode(_STATE_GC_PLAN_ADAPTER, payload, "state garbage collection plan")
-
-
-_STATE_GC_PLAN_ADAPTER: TypeAdapter[StateGcPlan] = TypeAdapter(StateGcPlan)
+        return _decode(StateGcPlan, payload, "state garbage collection plan")

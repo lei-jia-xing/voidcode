@@ -27,7 +27,7 @@ jobs:
               run: uv sync --extra dev --extra syntax --extra browser
 
             - name: Lint with Ruff
-              run: uv run ruff check src scripts examples
+              run: uv run ruff check src scripts examples evals
 
             - name: Lint tests with Ruff
               run: uv run ruff check tests
@@ -36,7 +36,7 @@ jobs:
               run: uv run ruff format --check .
 
             - name: Type-check with ty
-              run: uv run ty check src
+              run: uv run ty check
 
             - name: Run Python tests
               run: uv run pytest -n 8
@@ -75,6 +75,12 @@ jobs:
 
             - name: Build package
               run: uv build
+
+            - name: Build separate Linux x86-64 sandbox helper
+              run: |
+                  cargo build --locked --release --manifest-path native/sandbox-adapter/Cargo.toml
+                  install -m 755 native/sandbox-adapter/target/release/voidcode-sandbox-helper voidcode-sandbox-helper-linux-x86_64
+                  VOIDCODE_SANDBOX_HELPER="$PWD/voidcode-sandbox-helper-linux-x86_64" uv run --extra dev pytest tests/integration/test_sandbox_backend.py
 
             - name: Verify artifact versions match release tag
               env:
@@ -155,3 +161,4 @@ jobs:
                   files: |
                       dist/*.whl
                       dist/*.tar.gz
+                      voidcode-sandbox-helper-linux-x86_64

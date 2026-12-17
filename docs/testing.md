@@ -3,12 +3,41 @@
 VoidCode uses Python tests (`pytest`) orchestrated by `mise` to defend core contracts, plugin boundaries, execution lifecycles, and user-facing behavior.
 
 Ruff lint covers source and test Python: `mise run lint` checks `src`, `scripts`,
-`examples` and `evals`, while `mise run test:lint` checks `tests`. `mise run typecheck`
-runs ty on `src` and `evals`. A baseline `ty check src tests` emitted 2,396
-test diagnostics; gradual typing remains future work and is not suppressed.
-Commit hooks lint and format only the selected Python files. `pre-commit run
---all-files`, CI, and `mise run check` retain their project-wide check scopes;
-the ty hook still checks `src` as a whole.
+`examples` and `evals`, while `mise run test:lint` checks `tests`. The commit
+hook, CI and `mise run typecheck` use the same ty scope in `pyproject.toml`.
+It covers `src`, `evals`, `scripts` and the payload adapter type assertions.
+
+## Performance measurements
+
+`mise run bench:perf` runs the [offline benchmark](../scripts/bench_perf.py)
+after environment setup. Each group discards one warmup and records seven
+samples by default. Use an idle machine, the same interpreter, lockfile and
+power settings on both revisions. Avoid concurrent builds and tests.
+
+```sh
+uv run --no-sync python scripts/bench_perf.py --repeat 20 --output .evals/before.json
+# After changing the implementation, keep the same benchmark and fixture.
+uv run --no-sync python scripts/bench_perf.py --repeat 20 --baseline .evals/before.json --output .evals/after.json
+uv run --no-sync python scripts/bench_perf.py --group core --repeat 3 --profile .evals/profiles
+uv run --no-sync python -m pstats .evals/profiles/core.prof
+```
+
+| Group | Timed work |
+|---|---|
+| `cli` | Complete child process lifetime for an empty interpreter, `--help` and `rpc catalog`. Each command starts a fresh interpreter. OS and bytecode caches may be warm. |
+| `core` | Sequential imports, initial admission with a local fixture provider, catalog, session creation, two governed `read` turns in one session, shutdown, then a same-process reopen. The provider checks that each tool's distinct file content reached the next request. |
+| `files` | Real `files` dispatch over a fixed 256-file tree with 98,304 lines. Includes a capped glob and full scans for literal and regex-with-context queries. Fixture generation is outside the timer. |
+| `runtime` | One transaction with 500 events, selection and decoding of the last 200, and incremental rendering of 40 Markdown updates at simulated 150 ms intervals. |
+
+Repeat `--group` to select multiple groups. Every sample has a private workspace,
+home and state directory. The benchmark uses no model credentials. It rejects
+failed or incomplete workloads. The JSON report includes raw milliseconds,
+environment details, medians and nearest-rank p95 for 20 or more samples.
+Positive changes indicate a slowdown. `--json` prints the report, and
+`--fail-above 15` with `--baseline` exits 1 for median slowdowns over 15%.
+Use thresholds only for stable workloads. The profile option runs an extra
+pass outside the sample set. Capture a new baseline after fixture or timing
+changes, including the move from the older single-sample script.
 
 ## Optional plugin checks
 

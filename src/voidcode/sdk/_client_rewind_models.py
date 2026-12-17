@@ -6,8 +6,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import TypeAdapter
-
 from ._client_common import SessionRow, _decode
 from .provider import ImageAttachment
 
@@ -46,10 +44,7 @@ class RewindPoint:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> RewindPoint:
-        return _decode(_REWIND_POINT_ADAPTER, payload, "rewind point")
-
-
-_REWIND_POINT_ADAPTER: TypeAdapter[RewindPoint] = TypeAdapter(RewindPoint)
+        return _decode(RewindPoint, payload, "rewind point")
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,10 +162,7 @@ class RewindEffectSummary:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> RewindEffectSummary:
-        return _decode(_REWIND_EFFECT_SUMMARY_ADAPTER, payload, "rewind effect summary")
-
-
-_REWIND_EFFECT_SUMMARY_ADAPTER: TypeAdapter[RewindEffectSummary] = TypeAdapter(RewindEffectSummary)
+        return _decode(RewindEffectSummary, payload, "rewind effect summary")
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,10 +197,7 @@ class RewindPlanReceipt:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> RewindPlanReceipt:
-        return _decode(_REWIND_PLAN_ADAPTER, payload, "rewind plan")
-
-
-_REWIND_PLAN_ADAPTER: TypeAdapter[RewindPlanReceipt] = TypeAdapter(RewindPlanReceipt)
+        return _decode(RewindPlanReceipt, payload, "rewind plan")
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,7 +244,4 @@ class RewindReceipt:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> RewindReceipt:
-        return _decode(_REWIND_RECEIPT_ADAPTER, payload, "rewind receipt")
-
-
-_REWIND_RECEIPT_ADAPTER: TypeAdapter[RewindReceipt] = TypeAdapter(RewindReceipt)
+        return _decode(RewindReceipt, payload, "rewind receipt")

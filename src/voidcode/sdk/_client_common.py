@@ -6,7 +6,7 @@ import base64
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ._session_row import (
     SESSION_ID_MAX_LENGTH as SESSION_ID_MAX_LENGTH,
@@ -26,7 +26,7 @@ from ._session_row import (
 from ._session_row import (
     validated_session_id as validated_session_id,
 )
-from .codec import decode_payload as _decode
+from .json_values import decode_payload as _decode
 from .json_values import own_json_object
 from .services import ArtifactPage, ArtifactReference
 from .services.common import SHA256_PATTERN
@@ -72,7 +72,7 @@ class ArtifactPageWire(BaseModel):
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, object]) -> ArtifactPageWire:
-        return _decode(_ARTIFACT_PAGE_WIRE_ADAPTER, payload, "artifact page")
+        return _decode(ArtifactPageWire, payload, "artifact page")
 
     @classmethod
     def from_page(cls, page: ArtifactPage) -> ArtifactPageWire:
@@ -85,9 +85,6 @@ class ArtifactPageWire(BaseModel):
 
     def as_page(self) -> ArtifactPage:
         return ArtifactPage(artifact=self.artifact, offset=self.offset, data=bytes(self.data), eof=self.eof)
-
-
-_ARTIFACT_PAGE_WIRE_ADAPTER: TypeAdapter[ArtifactPageWire] = TypeAdapter(ArtifactPageWire)
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,10 +105,7 @@ class HealthModel:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> HealthModel:
-        return _decode(_HEALTH_MODEL_ADAPTER, payload, "health model")
-
-
-_HEALTH_MODEL_ADAPTER: TypeAdapter[HealthModel] = TypeAdapter(HealthModel)
+        return _decode(HealthModel, payload, "health model")
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,10 +142,7 @@ class HealthStatus:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> HealthStatus:
-        return _decode(_HEALTH_ADAPTER, payload, "health")
-
-
-_HEALTH_ADAPTER: TypeAdapter[HealthStatus] = TypeAdapter(HealthStatus)
+        return _decode(HealthStatus, payload, "health")
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,10 +154,7 @@ class ErrorEnvelope:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ErrorEnvelope:
-        return _decode(_ERROR_ADAPTER, payload, "error")
-
-
-_ERROR_ADAPTER: TypeAdapter[ErrorEnvelope] = TypeAdapter(ErrorEnvelope)
+        return _decode(ErrorEnvelope, payload, "error")
 
 
 class CoreClientError(ValueError):
@@ -228,9 +216,6 @@ class StreamEvent:
                 raise ValueError("stream event transcript must be an object or null")
             entry = decode_transcript_entry(raw_transcript)
         body = {key: value for key, value in payload.items() if key != "transcript"}
-        decoded = _decode(_STREAM_EVENT_ADAPTER, body, "stream event")
+        decoded = _decode(StreamEvent, body, "stream event")
         object.__setattr__(decoded, "transcript", entry)
         return decoded
-
-
-_STREAM_EVENT_ADAPTER: TypeAdapter[StreamEvent] = TypeAdapter(StreamEvent)

@@ -242,35 +242,41 @@ class GrepTool(PydanticTool[GrepArgs]):
         *,
         relative_path: str,
         pattern: re.Pattern[str],
-        context: int,
+        args: GrepArgs,
         invocation: ToolContext,
     ) -> Iterator[GrepResultMatch]:
+        context = args.context
         before: deque[tuple[int, str]] = deque(maxlen=context)
+        signal = invocation.abort_signal
+        literal = args.pattern if not (args.regex or args.ignore_case or context) else None
 
         def lines() -> Iterator[tuple[int, str]]:
-            if invocation.abort_signal is not None and invocation.abort_signal.cancelled:
+            if signal is not None and signal.cancelled:
                 return
             with path.open("r", encoding="utf-8", newline="") as stream:
-                for line_number, raw_line in enumerate(iter(lambda: stream.readline(_MAX_LINE_CHARS + 1), ""), 1):
-                    if invocation.abort_signal is not None and invocation.abort_signal.cancelled:
+                line_number = 0
+                while raw_line := stream.readline(_MAX_LINE_CHARS + 1):
+                    line_number += 1
+                    if signal is not None and signal.cancelled:
                         return
                     if len(raw_line) > _MAX_LINE_CHARS:
                         raise _LineTooLongError(relative_path, line_number)
+                    if literal is not None and literal not in raw_line:
+                        continue
                     yield line_number, raw_line.rstrip("\r\n")
 
-        remaining = iter(lines())
+        remaining = lines()
         following = deque(islice(remaining, context + 1))
         while following:
-            if invocation.abort_signal is not None and invocation.abort_signal.cancelled:
+            if signal is not None and signal.cancelled:
                 return
             current = following.popleft()
-            columns = tuple(match.start() + 1 for match in pattern.finditer(current[1]))
-            if columns:
+            if pattern.search(current[1]) is not None:
                 yield GrepResultMatch(
                     relative_path,
                     current[0],
                     current[1],
-                    columns,
+                    tuple(match.start() + 1 for match in pattern.finditer(current[1])),
                     tuple(before),
                     tuple(following),
                 )
@@ -546,7 +552,7 @@ class GrepTool(PydanticTool[GrepArgs]):
                 else:
                     file_display = target.relative_to(workspace_root).as_posix()
                 try:
-                    for match in self._iter_matches(target, relative_path=file_display, pattern=pattern, context=args.context, invocation=context):
+                    for match in self._iter_matches(target, relative_path=file_display, pattern=pattern, args=args, invocation=context):
                         result_index += 1
                         if result_index < args.offset:
                             continue

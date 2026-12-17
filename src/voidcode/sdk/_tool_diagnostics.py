@@ -8,8 +8,6 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Final, Literal, TypeIs, get_args
 
-from pydantic import TypeAdapter
-
 from .json_values import decode_payload, json_wire_object
 
 DIAGNOSTIC_DEPTH: Final[int] = 8
@@ -100,7 +98,4 @@ class ToolDiagnostics:
     def from_payload(cls, payload: object) -> ToolDiagnostics:
         if not isinstance(payload, Mapping):
             raise ValueError("diagnostics payload must be an object")
-        return decode_payload(_TOOL_DIAGNOSTICS_ADAPTER, payload, "diagnostics")
-
-
-_TOOL_DIAGNOSTICS_ADAPTER: TypeAdapter[ToolDiagnostics] = TypeAdapter(ToolDiagnostics)
+        return decode_payload(ToolDiagnostics, payload, "diagnostics")

@@ -135,10 +135,7 @@ class Change:
     def from_payload(cls, payload: object) -> Change:
         if not isinstance(payload, Mapping):
             raise ValueError("change payload must be an object")
-        return decode_payload(_CHANGE_ADAPTER, payload, "change")
-
-
-_CHANGE_ADAPTER: TypeAdapter[Change] = TypeAdapter(Change)
+        return decode_payload(Change, payload, "change")
 
 
 @dataclass(frozen=True, slots=True)

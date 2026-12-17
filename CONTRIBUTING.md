@@ -45,11 +45,17 @@ mise run audit:dead-code # Review unused code candidates with Vulture
 # Testing
 mise run test            # Run unit and integration tests
 mise run test:coverage   # Run tests with terminal coverage
+mise run bench:perf      # Measure offline CLI, Core, search, SQLite and TUI workloads
+mise run build:sandbox   # Optional native helper for system isolation
 
 # Full Verification
 mise run check           # Run lint, typecheck, and Python tests
 mise run pre-commit      # Run all pre-commit hooks
 ```
+
+See [performance measurements](./docs/testing.md#performance-measurements)
+for baselines and profiling. To run the optional isolation tests, follow
+the [sandbox setup](./docs/configuration.md#sandbox) before running pytest.
 
 The dead-code audit is opt-in. Review its findings before deleting code:
 plugin entry points, callbacks, and other dynamically used names may look unused.

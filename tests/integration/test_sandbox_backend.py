@@ -19,6 +19,7 @@ import pytest
 from tests.fixtures.core_factory import register_core
 from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
+from voidcode._cli_doctor import inspect_doctor
 from voidcode.bootstrap import locate_sandbox_helper, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
@@ -33,6 +34,26 @@ def _helper_available() -> bool:
 
 
 needs_helper = pytest.mark.skipif(not _helper_available(), reason="sandbox helper or bwrap unavailable on this host")
+
+
+def test_missing_explicit_helper_fails_only_when_sandbox_is_configured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VOIDCODE_SANDBOX_HELPER", str(tmp_path / "missing-helper"))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state = tmp_path / "state"
+
+    def sandbox_check() -> dict[str, object]:
+        checks = as_sequence(inspect_doctor(workspace, state)["checks"], what="doctor checks")
+        by_name = [as_mapping(check, what="doctor check") for check in checks]
+        return dict(next(check for check in by_name if check["name"] == "sandbox"))
+
+    assert sandbox_check()["status"] == "ok"
+    (workspace / "voidcode.toml").write_text('schema_version = 1\n[sandbox]\nmode = "read-only"\n', encoding="utf-8")
+    check = sandbox_check()
+    assert check["status"] == "error" and "VOIDCODE_SANDBOX_HELPER" in str(check["hint"])
+    with pytest.raises(ValueError, match="VOIDCODE_SANDBOX_HELPER"):
+        with open_core(workspace, state_dir=state):
+            pytest.fail("Core opened without the configured sandbox helper")
 
 
 def _core(tmp_path: Path, *, sandbox: dict | None, extra: dict | None = None) -> Core:

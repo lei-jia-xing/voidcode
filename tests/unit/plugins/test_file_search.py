@@ -1,5 +1,6 @@
 """Shared search tools validate once and preserve real file-search behavior."""
 
+import io
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,8 @@ from tests.fixtures.narrowing import as_mapping, as_sequence
 from voidcode.capabilities.files.glob_tool import GlobTool
 from voidcode.capabilities.files.grep_tool import GrepTool
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.provider import AbortSignal
+from voidcode.sdk.testing import make_tool_context
 from voidcode.sdk.tools import ToolCall, ToolFailure
 
 
@@ -102,6 +105,45 @@ def test_grep_offset_pages_matching_lines(tmp_path: Path) -> None:
     assert payload["matches"][0]["text"] == "needle second"
     assert payload["next_offset"] == 3
     assert payload["truncated"] is True
+
+
+@pytest.mark.parametrize("context", [0, 2])
+def test_grep_zero_width_columns_and_overlapping_context(tmp_path: Path, context: int) -> None:
+    (tmp_path / "lines.txt").write_bytes("one\r\n文aa\ra\nlast".encode())
+    result = invoke(GrepTool(), tmp_path, {"pattern": "(?=a)|a", "regex": True, "context": context})
+    assert result.status == "ok"
+    first, second, last = result.body.matches
+    assert [(m.line, m.columns) for m in result.body.matches] == [(2, (2, 2, 3, 3)), (3, (1, 1)), (4, (2, 2))]
+    if context:
+        assert first.after == ((3, "a"), (4, "last"))
+        assert second.before == ((1, "one"), (2, "文aa"))
+        assert last.before == ((2, "文aa"), (3, "a"))
+        assert last.after == ()
+    else:
+        assert all(not m.before and not m.after for m in result.body.matches)
+
+
+def test_grep_cancel_during_lookahead_does_not_return_partial_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    signal = AbortSignal()
+    path = tmp_path / "target.txt"
+    path.touch()
+    original = Path.open
+
+    class CancellingFile(io.StringIO):
+        def readline(self, size: int = -1) -> str:
+            if self.tell():
+                signal.set_cancelled(True)
+            return super().readline(size)
+
+    def open_file(self: Path, *args, **kwargs):
+        return CancellingFile("hit\nafter\n") if self == path else original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    ctx = make_tool_context(workspace=tmp_path, abort_signal=signal)
+    call = ToolCall("grep", {"pattern": "hit", "context": 2})
+    result = GrepTool().invoke(call, context=ctx, services=None)
+    assert isinstance(result, ToolFailure) and result.execution is not None
+    assert result.output.bounds.partial
 
 
 @pytest.mark.parametrize("tool,pattern", [(GlobTool(), "*.txt"), (GrepTool(), "needle")])

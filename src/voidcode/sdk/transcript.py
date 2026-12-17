@@ -116,7 +116,7 @@ class ContextHistory:
 
 
 class TranscriptWireModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid", strict=True, defer_build=True)
 
 
 class TranscriptToolWire(TranscriptWireModel):
@@ -165,7 +165,7 @@ class TranscriptChildWire(TranscriptWireModel):
 
 
 class TranscriptInterruptedWire(TranscriptWireModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid", strict=True, defer_build=True)
 
 
 class TranscriptMessageWire(TranscriptWireModel):
@@ -243,10 +243,7 @@ class ContextHistoryWire(TranscriptWireModel):
     reached_end: bool
 
 
-_PAGE_WIRE = TypeAdapter(TranscriptPageWire)
-_HISTORY_WIRE = TypeAdapter(ContextHistoryWire)
-_ENTRY_WIRE = TypeAdapter(TranscriptEntryWire)
-_CONTENT_WIRE = TypeAdapter(TranscriptContentWire)
+_CONTENT_WIRE = TypeAdapter(TranscriptContentWire, config=ConfigDict(defer_build=True))
 
 
 def encode_transcript_content(content: TranscriptContent) -> dict[str, object]:
@@ -371,7 +368,7 @@ def _content_wire_to_domain(
 
 
 def decode_transcript_entry(payload: Mapping[str, object]) -> TranscriptEntry:
-    wire = decode_payload(_ENTRY_WIRE, payload, "transcript entry")
+    wire = decode_payload(TranscriptEntryWire, payload, "transcript entry")
     return TranscriptEntry(
         wire.sequence,
         wire.run_id,
@@ -392,7 +389,7 @@ def encode_transcript_page(page: TranscriptPage) -> dict[str, object]:
 
 
 def decode_transcript_page(payload: Mapping[str, object]) -> TranscriptPage:
-    wire = decode_payload(_PAGE_WIRE, payload, "transcript page")
+    wire = decode_payload(TranscriptPageWire, payload, "transcript page")
     return TranscriptPage(
         tuple(
             TranscriptEntry(
@@ -438,7 +435,7 @@ def _decode_entry_wire(item: TranscriptEntryWire) -> TranscriptEntry:
 
 
 def decode_context_history(payload: Mapping[str, object]) -> ContextHistory:
-    wire = decode_payload(_HISTORY_WIRE, payload, "context history")
+    wire = decode_payload(ContextHistoryWire, payload, "context history")
     return ContextHistory(
         tuple(
             ContextRecord(item.sequence, item.payload_bytes, item.safe_boundary, None if item.entry is None else _decode_entry_wire(item.entry))

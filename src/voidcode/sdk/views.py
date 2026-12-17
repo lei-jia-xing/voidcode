@@ -5,15 +5,11 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
-from typing import Any, Literal, Protocol, runtime_checkable
-
-from pydantic import TypeAdapter
+from typing import Literal, Protocol, runtime_checkable
 
 from ._tool_outputs import normalized_table
-from ._ui_nodes import ui_view_adapter
-from .codec import decode_payload
 from .commands import CommandCatalog, ConfirmationUIType
-from .json_values import json_wire_object, own_json_object
+from .json_values import decode_payload, json_wire_object, own_json_object
 from .services import ArtifactReference, PluginServices
 from .tools import ToolEffect
 from .ui import (
@@ -52,7 +48,7 @@ class NoticeViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> NoticeViewData:
-        return decode_payload(_VIEW_ADAPTERS["notice"], payload, "view data")
+        return decode_payload(NoticeViewData, payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +59,7 @@ class MarkdownViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> MarkdownViewData:
-        return decode_payload(_VIEW_ADAPTERS["markdown"], payload, "view data")
+        return decode_payload(MarkdownViewData, payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,7 +69,7 @@ class FieldsViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> FieldsViewData:
-        return decode_payload(_VIEW_ADAPTERS["fields"], payload, "view data")
+        return decode_payload(FieldsViewData, payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,7 +107,7 @@ class ChoicesViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ChoicesViewData:
-        return decode_payload(_VIEW_ADAPTERS["choices"], payload, "view data")
+        return decode_payload(ChoicesViewData, payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,7 +119,7 @@ class ConfirmationViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ConfirmationViewData:
-        return decode_payload(_VIEW_ADAPTERS["confirmation"], payload, "view data")
+        return decode_payload(ConfirmationViewData, payload, "view data")
 
 
 FormFieldType = Literal["text", "multiline", "integer", "number", "boolean"]
@@ -165,7 +161,7 @@ class FormViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> FormViewData:
-        return decode_payload(_VIEW_ADAPTERS["form"], payload, "view data")
+        return decode_payload(FormViewData, payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,7 +173,7 @@ class DiffViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> DiffViewData:
-        return decode_payload(_VIEW_ADAPTERS["diff"], payload, "view data")
+        return decode_payload(DiffViewData, payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,7 +184,7 @@ class StatusViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> StatusViewData:
-        return decode_payload(_VIEW_ADAPTERS["status"], payload, "view data")
+        return decode_payload(StatusViewData, payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -215,7 +211,7 @@ class TableViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> TableViewData:
-        return decode_payload(_VIEW_ADAPTERS["table"], payload, "view data")
+        return decode_payload(TableViewData, payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,7 +231,7 @@ class JsonViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> JsonViewData:
-        return decode_payload(_VIEW_ADAPTERS["json"], payload, "view data")
+        return decode_payload(JsonViewData, payload, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,28 +251,7 @@ class MediaViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> MediaViewData:
-        return decode_payload(_VIEW_ADAPTERS["media"], payload, "view data")
-
-
-_VIEW_ADAPTERS: dict[str, TypeAdapter[Any]] = {
-    "notice": TypeAdapter(NoticeViewData),
-    "markdown": TypeAdapter(MarkdownViewData),
-    "fields": TypeAdapter(FieldsViewData),
-    "choices": TypeAdapter(ChoicesViewData),
-    "confirmation": TypeAdapter(ConfirmationViewData),
-    "form": TypeAdapter(FormViewData),
-    "diff": TypeAdapter(DiffViewData),
-    "status": TypeAdapter(StatusViewData),
-    "table": TypeAdapter(TableViewData),
-    "json": TypeAdapter(JsonViewData),
-    "media": TypeAdapter(MediaViewData),
-}
-
-
-def _view_adapter(view_type: ConfirmationUIType) -> TypeAdapter[Any] | None:
-    if view_type == "ui":
-        return ui_view_adapter()
-    return _VIEW_ADAPTERS.get(view_type)
+        return decode_payload(MediaViewData, payload, "view data")
 
 
 MAX_VIEW_DATA_BYTES = 64 * 1024
@@ -284,13 +259,7 @@ MAX_VIEW_DATA_BYTES = 64 * 1024
 
 def _validate_and_parse_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]) -> tuple[Mapping[str, object], ViewData]:
     """Validate and decode view data in one pass, failing visibly on mismatch."""
-    adapter = _view_adapter(view_type)
-    if adapter is None:
-        raise ValueError(f"Unknown view_type: {view_type}")
-    if not isinstance(data, Mapping):
-        raise ValueError(f"View data for {view_type} must be an object")
-    raw_json = json.dumps(json_wire_object(data), allow_nan=False)
-    parsed: ViewData = adapter.validate_json(raw_json, strict=True, extra="forbid")
+    parsed = parse_view_data(view_type, data)
     canonical = asdict(parsed)
     if isinstance(parsed, ChoicesViewData):
         for option in canonical["options"]:
@@ -332,14 +301,28 @@ type ViewData = (
 )
 
 
+_VIEW_MODELS: dict[ConfirmationUIType, type[ViewData]] = {
+    "notice": NoticeViewData,
+    "markdown": MarkdownViewData,
+    "fields": FieldsViewData,
+    "choices": ChoicesViewData,
+    "confirmation": ConfirmationViewData,
+    "form": FormViewData,
+    "diff": DiffViewData,
+    "status": StatusViewData,
+    "table": TableViewData,
+    "json": JsonViewData,
+    "media": MediaViewData,
+    "ui": UiViewData,
+}
+
+
 def parse_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]) -> ViewData:
     """Decode owned view data through the same strict adapters as admission."""
-    adapter = _view_adapter(view_type)
-    if adapter is None:
+    model = _VIEW_MODELS.get(view_type)
+    if model is None:
         raise ValueError(f"Unknown view_type: {view_type}")
-    if not isinstance(data, Mapping):
-        raise ValueError("view data payload must be an object")
-    return adapter.validate_json(json.dumps(json_wire_object(data), allow_nan=False), strict=True, extra="forbid")
+    return decode_payload(model, data, "view data")
 
 
 @dataclass(frozen=True, slots=True)
@@ -419,12 +402,7 @@ class PluginViewDescriptor:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> PluginViewDescriptor:
-        if not isinstance(payload, Mapping):
-            raise ValueError("view descriptor payload must be an object")
-        return _DESCRIPTOR_ADAPTER.validate_json(json.dumps(json_wire_object(payload), allow_nan=False), strict=True, extra="forbid")
-
-
-_DESCRIPTOR_ADAPTER: TypeAdapter[PluginViewDescriptor] = TypeAdapter(PluginViewDescriptor)
+        return decode_payload(PluginViewDescriptor, payload, "view descriptor")
 
 
 @dataclass(frozen=True, slots=True)
@@ -451,12 +429,7 @@ class ViewsSnapshot:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ViewsSnapshot:
-        if not isinstance(payload, Mapping):
-            raise ValueError("views snapshot payload must be an object")
-        return _SNAPSHOT_ADAPTER.validate_json(json.dumps(json_wire_object(payload), allow_nan=False), strict=True, extra="forbid")
-
-
-_SNAPSHOT_ADAPTER: TypeAdapter[ViewsSnapshot] = TypeAdapter(ViewsSnapshot)
+        return decode_payload(ViewsSnapshot, payload, "views snapshot")
 
 
 @runtime_checkable

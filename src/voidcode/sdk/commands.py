@@ -8,12 +8,11 @@ from dataclasses import dataclass, field
 from string import punctuation
 from typing import Annotated, Literal, Protocol, runtime_checkable
 
-from pydantic import Field, TypeAdapter, ValidationError
+from pydantic import Field, ValidationError
 
 from .arguments import Arguments, validation_error_message
-from .codec import decode_payload
 from .invocation import ToolContext
-from .json_values import json_wire_object, own_json_object
+from .json_values import decode_payload, json_wire_object, own_json_object
 from .services import PluginServices
 from .tools import ToolEffect
 
@@ -90,7 +89,7 @@ class ConfirmationRequest:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ConfirmationRequest:
-        return decode_payload(_CONFIRMATION_REQUEST_ADAPTER, payload, "confirmation request")
+        return decode_payload(ConfirmationRequest, payload, "confirmation request")
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,7 +212,7 @@ class CommandDescriptor:
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> CommandDescriptor:
         _require_entry_payload(payload)
-        return decode_payload(_DESCRIPTOR_ADAPTER, payload, "command descriptor")
+        return decode_payload(CommandDescriptor, payload, "command descriptor")
 
 
 @dataclass(frozen=True, slots=True)
@@ -278,7 +277,7 @@ class CommandCatalog:
             raise ValueError("command catalog payload commands must be a sequence")
         for command in commands:
             _require_entry_payload(command)
-        return decode_payload(_CATALOG_ADAPTER, payload, "command catalog")
+        return decode_payload(CommandCatalog, payload, "command catalog")
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,7 +327,7 @@ class CommandInputSnapshot:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> CommandInputSnapshot:
-        return decode_payload(_INPUT_ADAPTER, payload, "command input")
+        return decode_payload(CommandInputSnapshot, payload, "command input")
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,14 +370,7 @@ class CommandResult:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> CommandResult:
-        return decode_payload(_RESULT_ADAPTER, payload, "command result")
-
-
-_CONFIRMATION_REQUEST_ADAPTER: TypeAdapter[ConfirmationRequest] = TypeAdapter(ConfirmationRequest)
-_DESCRIPTOR_ADAPTER: TypeAdapter[CommandDescriptor] = TypeAdapter(CommandDescriptor)
-_CATALOG_ADAPTER: TypeAdapter[CommandCatalog] = TypeAdapter(CommandCatalog)
-_RESULT_ADAPTER: TypeAdapter[CommandResult] = TypeAdapter(CommandResult)
-_INPUT_ADAPTER: TypeAdapter[CommandInputSnapshot] = TypeAdapter(CommandInputSnapshot)
+        return decode_payload(CommandResult, payload, "command result")
 
 
 @dataclass(frozen=True, slots=True)

@@ -6,8 +6,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
-from pydantic import TypeAdapter
-
 from ..json_values import decode_payload, json_wire_object, own_json_object
 from .budgets import BudgetExhaustion
 
@@ -33,10 +31,7 @@ class ArtifactReference:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ArtifactReference:
-        return decode_payload(_ARTIFACT_REFERENCE_ADAPTER, payload, "artifact reference")
-
-
-_ARTIFACT_REFERENCE_ADAPTER: TypeAdapter[ArtifactReference] = TypeAdapter(ArtifactReference)
+        return decode_payload(ArtifactReference, payload, "artifact reference")
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,10 +138,7 @@ class ContinuationResult:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> ContinuationResult:
-        return decode_payload(_CONTINUATION_ADAPTER, payload, "continuation result")
-
-
-_CONTINUATION_ADAPTER: TypeAdapter[ContinuationResult] = TypeAdapter(ContinuationResult)
+        return decode_payload(ContinuationResult, payload, "continuation result")
 
 
 @dataclass(frozen=True, slots=True)

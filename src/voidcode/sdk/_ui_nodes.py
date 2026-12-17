@@ -3,10 +3,9 @@
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from functools import lru_cache
 from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter
+from pydantic import Field
 
 from ._ui_theme import ComponentStyle, HighlightGroup, StyleColor
 from .json_values import decode_payload, json_wire_object
@@ -394,9 +393,4 @@ class UiViewData:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> UiViewData:
-        return decode_payload(ui_view_adapter(), payload, "ui view data")
-
-
-@lru_cache(maxsize=1)
-def ui_view_adapter() -> TypeAdapter[UiViewData]:
-    return TypeAdapter(UiViewData)
+        return decode_payload(UiViewData, payload, "ui view data")
