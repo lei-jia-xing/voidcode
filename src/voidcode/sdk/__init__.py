@@ -182,6 +182,7 @@ _EXPORTS = {
     "validate_reasoning_effort": "provider",
     "wait_for_abort": "provider",
     "ResourceContractError": "resources",
+    "ResourceDependencyUnavailable": "resources",
     "ResourceEnumEntry": "resources",
     "ResourceEnumPage": "resources",
     "ResourceEnumRequest": "resources",

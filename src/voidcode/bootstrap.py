@@ -77,6 +77,9 @@ BUNDLED_PLUGIN_IDS = (
 #: Shipped resource/optional plugins left disabled unless explicitly enabled in voidcode.toml.
 OPTIONAL_BUNDLED_PLUGIN_IDS = (
     "archive",
+    "browser",
+    "forge",
+    "repo_map",
     "sqlite",
     "ssh",
 )

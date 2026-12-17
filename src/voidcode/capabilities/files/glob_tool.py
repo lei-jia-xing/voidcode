@@ -90,6 +90,7 @@ class GlobResultBody:
     matches: tuple[str, ...]
     search_error: str | None = None
     next_offset: int | None = None
+    partial_reason: str | None = None
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -103,6 +104,8 @@ class GlobResultBody:
             payload["next_offset"] = self.next_offset
         if self.search_error is not None:
             payload["search_error"] = self.search_error
+        if self.partial_reason is not None:
+            payload["partial_reason"] = self.partial_reason
         return payload
 
 
@@ -273,19 +276,22 @@ class GlobTool(PydanticTool[GlobArgs]):
         if isinstance(page, ToolFailure):
             return page
         matches = tuple(entry.uri for entry in page.entries if fnmatchcase(entry.uri.partition("://")[2], args.pattern))
-        more = page.next_offset is not None
+        partial = page.next_offset is not None or page.partial_reason is not None
         body = GlobResultBody(
             pattern=args.pattern,
             path=target_path,
             count=len(matches),
-            truncated=more,
+            truncated=partial,
             matches=matches,
             next_offset=page.next_offset,
+            partial_reason=page.partial_reason,
         )
         text = "\n".join(matches) or "No matching URIs on this page."
-        if more:
+        if page.next_offset is not None:
             text += f"\nContinue with offset={page.next_offset}."
-        return ToolSuccess("glob", TextOutput(text, bounds=OutputBounds(truncated=more, partial=more or args.offset > 1)), body=body)
+        if page.partial_reason:
+            text += f"\n{page.partial_reason}"
+        return ToolSuccess("glob", TextOutput(text, bounds=OutputBounds(truncated=partial, partial=partial or args.offset > 1)), body=body)
 
     def _glob_local(
         self,

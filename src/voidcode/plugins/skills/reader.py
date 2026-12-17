@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import codecs
-import re
 from collections.abc import Iterator
 
 from voidcode.sdk.resources import (
@@ -223,11 +222,6 @@ def _skill_enum_entry(skill: SkillMetadata) -> ResourceEnumEntry:
     return ResourceEnumEntry(f"{SKILL_URI_PREFIX}{skill.name}", label)
 
 
-def _search_expression(request: ResourceSearchRequest) -> re.Pattern[str]:
-    source = request.pattern if request.regex else re.escape(request.pattern)
-    return re.compile(source, re.IGNORECASE if request.ignore_case else 0)
-
-
 class SkillReader:
     """The ``skill://`` namespace: inventory, enumeration, search, and per-skill SKILL.md reads."""
 
@@ -289,15 +283,10 @@ class SkillReader:
         _ = services
         raise_if_cancelled(caller)
         registry = build_registry(workspace=caller.workspace, config=self._config)
-        expression = _search_expression(request)
         suffix = request.uri[len(SKILL_URI_PREFIX) :].strip()
 
         def match_skill(skill: SkillMetadata) -> Iterator[ResourceSearchMatch]:
-            uri = f"{SKILL_URI_PREFIX}{skill.name}"
-            for line_no, line in enumerate(_skill_rendered_content(skill).splitlines(), start=1):
-                raise_if_cancelled(caller)
-                if expression.search(line):
-                    yield ResourceSearchMatch(uri, line, line=line_no)
+            return request.matching_lines(_skill_rendered_content(skill), caller, uri=f"{SKILL_URI_PREFIX}{skill.name}")
 
         if suffix:
             skill = registry.skills.get(suffix)

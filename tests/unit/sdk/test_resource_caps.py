@@ -16,6 +16,8 @@ from voidcode.sdk.resources import (
     ResourceSearchPage,
     ResourceSearchRequest,
     ResourceUnsupported,
+    enumeration_page,
+    search_page,
 )
 
 
@@ -161,3 +163,17 @@ def test_resource_requests_and_pages_have_shared_hard_bounds() -> None:
     )
     with pytest.raises(ValueError, match="UTF-8 resource payload limit"):
         ResourceSearchPage(matches=search_matches, next_offset=None)
+
+
+def test_partial_scope_is_distinct_from_page_continuation() -> None:
+    reason = "Some files could not be indexed."
+    partial = search_page(ResourceSearchRequest("sym://", "x"), (), partial_reason=reason)
+    assert partial.truncated and partial.next_offset is None and partial.partial_reason == reason
+    files = (ResourceEnumEntry("sym://a"), ResourceEnumEntry("sym://b"))
+    listing = enumeration_page(ResourceEnumRequest("sym://", limit=1), files, partial_reason=reason)
+    assert listing.next_offset == 2 and listing.total_count is None and listing.partial_reason == reason
+    with pytest.raises(ValueError, match="truncated"):
+        ResourceSearchPage((), None, partial_reason=reason)
+    for invalid in ("", " ", "字" * 171):
+        with pytest.raises(ValueError, match="partial_reason"):
+            ResourceEnumPage((), None, partial_reason=invalid)

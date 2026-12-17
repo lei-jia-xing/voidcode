@@ -127,6 +127,7 @@ class GrepResultBody:
     skipped_undecodable: int = 0
     skipped_long_lines: int = 0
     next_offset: int | None = None
+    partial_reason: str | None = None
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -145,6 +146,8 @@ class GrepResultBody:
             payload["skipped_long_lines"] = self.skipped_long_lines
         if self.next_offset is not None:
             payload["next_offset"] = self.next_offset
+        if self.partial_reason is not None:
+            payload["partial_reason"] = self.partial_reason
         return payload
 
 
@@ -311,6 +314,7 @@ class GrepTool(PydanticTool[GrepArgs]):
         matches: list[GrepResultMatch],
         truncated: bool,
         next_offset: int | None = None,
+        partial_reason: str | None = None,
         skipped_undecodable: int = 0,
         skipped_long_lines: int = 0,
     ) -> ToolSuccess[GrepResultBody]:
@@ -339,6 +343,10 @@ class GrepTool(PydanticTool[GrepArgs]):
         summary = f"Found {total_occurrences} match(es) for {args.pattern!r} in {path_display}"
         if next_offset is not None:
             summary += f"\nContinue with offset={next_offset}."
+        if partial_reason:
+            summary += f"\n{partial_reason}"
+        elif truncated and next_offset is None and "://" in args.target_path:
+            summary += "\nThe resource search covered only part of the scope. Read the scope for details or narrow the path."
         if rendered_lines:
             summary += "\n" + "\n".join(rendered_lines)
         if skipped_undecodable:
@@ -358,13 +366,12 @@ class GrepTool(PydanticTool[GrepArgs]):
             skipped_undecodable=skipped_undecodable,
             skipped_long_lines=skipped_long_lines,
             next_offset=next_offset,
+            partial_reason=partial_reason,
         )
         file_count = len({match.file for match in matches})
-        presentation = (
-            f"{total_occurrences} match(es) in {file_count} file(s)" + (" (truncated)" if truncated else "")
-            if total_occurrences
-            else "No matches found."
-        )
+        presentation = f"{total_occurrences} match(es) in {file_count} file(s)" if total_occurrences else "No matches found."
+        if truncated:
+            presentation += f" {partial_reason}" if partial_reason else " (truncated)"
         return ToolSuccess(
             tool_name="grep",
             output=TextOutput(summary, presentation=presentation, bounds=OutputBounds(truncated=truncated, partial=truncated)),
@@ -424,6 +431,7 @@ class GrepTool(PydanticTool[GrepArgs]):
             matches=matches,
             truncated=page.truncated or page.next_offset is not None,
             next_offset=page.next_offset,
+            partial_reason=page.partial_reason,
         )
 
     @expected_failures

@@ -62,7 +62,10 @@ dev = [
 ]
 syntax = [
     "tree-sitter>=0.24",
-    "tree-sitter-language-pack>=0.4",
+    "tree-sitter-language-pack>=1.20",
+]
+browser = [
+    "playwright>=1.49",
 ]
 
 [project.scripts]
@@ -128,6 +131,17 @@ error-on-warning = true
 
 [tool.ty.src]
 exclude = ["scripts"]
+
+# These optional imports are guarded at runtime. CI installs both extras for type checking.
+[[tool.ty.overrides]]
+include = ["src/voidcode/plugins/browser/worker.py"]
+[tool.ty.overrides.analysis]
+allowed-unresolved-imports = ["playwright.async_api"]
+
+[[tool.ty.overrides]]
+include = ["src/voidcode/plugins/repo_map/extractor.py"]
+[tool.ty.overrides.analysis]
+allowed-unresolved-imports = ["tree_sitter_language_pack"]
 
 [tool.pytest.ini_options]
 addopts = "-p no:langsmith"

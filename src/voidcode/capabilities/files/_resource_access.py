@@ -7,6 +7,7 @@ from typing import Never
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import (
     ResourceContractError,
+    ResourceDependencyUnavailable,
     ResourceEnumPage,
     ResourcePage,
     ResourceSearchPage,
@@ -34,6 +35,8 @@ def resource_page[Page: (ResourcePage, ResourceEnumPage, ResourceSearchPage)](
             raise CancelledError
     except CancelledError:
         return ToolFailure(tool, error=f"{tool} cancelled", execution=CONFIRMED_CANCELLED_STOP)
+    except ResourceDependencyUnavailable as exc:
+        fail("resource_dependency_unavailable", str(exc), "Check the reader's dependencies before retrying.", "tool_environment_error")
     except ResourceUnavailable:
         fail("unsupported_resource_uri", f"unsupported resource URI: {uri}", "Check info://resources for admitted schemes.")
     except ResourceUnsupported as exc:

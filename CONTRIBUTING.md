@@ -21,7 +21,7 @@ Welcome, and thank you for your interest in contributing to VoidCode! VoidCode i
 2. Install toolchain versions and Python dependencies:
    ```bash
    mise install
-   uv sync --extra dev --extra syntax
+   uv sync --extra dev --extra syntax --extra browser
    ```
 
 3. Install pre-commit hooks (optional but recommended):

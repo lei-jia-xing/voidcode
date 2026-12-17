@@ -73,6 +73,7 @@ type ToolDiagnosticReason = Literal[
     "range_reversed",
     "resource_access_denied",
     "resource_contract_violation",
+    "resource_dependency_unavailable",
     "resource_operation_unsupported",
     "resource_search_arguments_unsupported",
     "resource_io_error",

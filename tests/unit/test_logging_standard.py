@@ -11,6 +11,7 @@ import pytest
 
 from voidcode import cli
 from voidcode.bootstrap import bundled_sources, open_core
+from voidcode.capabilities.network import safe_log_url
 from voidcode.config import dumps_toml
 from voidcode.core.log_context import LogContext, LogContextFilter, bind_log_context, current_log_context
 from voidcode.log_config import (
@@ -21,7 +22,6 @@ from voidcode.log_config import (
     redact_log_text,
     reset_logging,
 )
-from voidcode.plugins.web.web_fetch import _safe_log_url
 
 _PROBE_PLUGIN = """
 from __future__ import annotations
@@ -141,8 +141,8 @@ def test_redact_log_text_and_web_fetch_safe_url() -> None:
     assert "https://[REDACTED]@proxy.example.com:8443/path" in cleaned
     assert "plain=ok" in cleaned
 
-    assert _safe_log_url("https://user:pass@example.com:8443/v1/docs?token=secret#frag") == "https://example.com:8443/v1/docs"
-    assert _safe_log_url("http://[::1") == "<invalid-url>"
+    assert safe_log_url("https://user:pass@example.com:8443/v1/docs?token=secret#frag") == "https://example.com:8443/v1/docs"
+    assert safe_log_url("http://[::1") == "<invalid-url>"
 
     # JSON-shaped logs: quoted keys must redact exactly like kv pairs.
     jsonish = '{"api_key": "sk-json-secret", "nested": {"access_token": "tok-json"}, "plain": "ok"}'

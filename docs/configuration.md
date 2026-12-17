@@ -2,9 +2,9 @@
 
 VoidCode is configured by exactly one file per workspace: `voidcode.toml` at the workspace root, read by the product layer at startup. There is no configuration CLI, no user-level configuration file, and no per-run override.
 
-A fresh state directory (no database or adopted revision) starts with bundled plugins enabled and no selected model; supported environment credentials can supply providers without a file. It never creates `voidcode.toml`. Restarts restore the recorded configuration and private snapshot without reading new environment keys or the live file. The live file is required for explicit `/reload`, or when a database exists without an adopted revision. Command suggestions and TUI controls work without a model; model turns require a selected `model.model` and an available provider.
+A fresh state directory (no database or adopted revision) starts with the default bundled plugins enabled and no selected model; supported environment credentials can supply providers without a file. It never creates `voidcode.toml`. Restarts restore the recorded configuration and private snapshot without reading new environment keys or the live file. The live file is required for explicit `/reload`, or when a database exists without an adopted revision. Command suggestions and TUI controls work without a model; model turns require a selected `model.model` and an available provider.
 
-Configuration is adopted as a *revision*. To apply an edited `voidcode.toml` or changed environment credentials, run `/reload` on an idle session (`voidcode invoke <session_id> reload --expected-revision <revision_id>` from the CLI). It re-admits the live file and commits a new revision; busy sessions and `policy.read_only` refuse the reload. A new `--state-dir` adopts the current file and environment as a fresh first revision. Note: TUI model/theme switching edits `voidcode.toml` surgically (only the target assignment changes; comments and formatting elsewhere survive) and refuses visibly when the target section is written as an inline table or dotted keys instead of a `[table]` — convert such sections to table form first.
+Configuration is adopted as a *revision*. To apply an edited `voidcode.toml` or changed environment credentials, run `/reload` on an idle session (`voidcode rpc invoke <session_id> reload --expected-revision <revision_id>` from the CLI). It re-admits the live file and commits a new revision; busy sessions and `policy.read_only` refuse the reload. A new `--state-dir` adopts the current file and environment as a fresh first revision. Note: TUI model/theme switching edits `voidcode.toml` surgically (only the target assignment changes; comments and formatting elsewhere survive) and refuses visibly when the target section is written as an inline table or dotted keys instead of a `[table]` — convert such sections to table form first.
 Before upgrading from a build that bundles `effectiveness`, set `plugins.effectiveness.enabled` to `false` in `voidcode.toml`, then run `/reload` and confirm the revision commits while still on the old build. Editing the file alone is insufficient: restart restores the recorded revision, not the live file.
 
 Plugins may additionally read their own resources (for example agent profiles under `$XDG_CONFIG_HOME/voidcode/agents`), but that never overrides `voidcode.toml`.
@@ -213,7 +213,29 @@ Each key is a plugin id matching `[a-z][a-z0-9_-]*`.
 | `path` | string | Optional. A source directory resolved relative to the workspace, for plugins that do not ship with the product. A non-bundled id without a `path` is refused. |
 | `config` | object | Plugin-owned configuration, validated by the plugin itself. Provider credentials belong in the root `providers` section; the product layer injects those into every factory under the reserved `providers` key, which plugin-owned config must never use. |
 
-Bundled plugin ids (those shipped in `src/voidcode/plugins/`) need no entry at all: they are enabled with an empty configuration by default, and an entry only exists to disable one, configure it, or point it at a different source.
+Default bundled plugins are enabled with empty configuration. The optional
+bundled plugins below stay disabled until you add an entry. Each ships with
+VoidCode and needs no `path` override.
+
+| Plugin | Configuration and scope |
+|---|---|
+| `archive` | Read ZIP and tar archives via `archive://` |
+| [`browser`](../src/voidcode/plugins/browser/README.md) | Install the `browser` extra and Chromium. Enable `allow_loopback` only for trusted local testing. |
+| [`forge`](../src/voidcode/plugins/forge/README.md) | Select GitHub or GitLab, the repository and an optional token environment variable name. Network reads are available in `/plan`. |
+| [`repo_map`](../src/voidcode/plugins/repo_map/README.md) | Install the `syntax` extra and the desired local grammars for `sym://`. |
+| `sqlite` | Inspect a database via `sqlite://` |
+| `ssh` | Configure explicit aliases under `[plugins.ssh.config.hosts.<alias>]` for `ssh://` and `ssh_exec`. |
+
+For example, enable only the symbol reader in addition to the defaults.
+
+```toml
+[plugins.repo_map]
+enabled = true
+
+[plugins.repo_map.config]
+max_files = 200
+respect_gitignore = true
+```
 
 Workspace-local plugins are also discovered without any entry: a directory `.voidcode/plugins/<id>/` containing `__init__.py` is admitted enabled (an explicit entry for the same id, including `enabled = false`, always overrides discovery). An optional `plugin.json` (`name`/`version`/`description`) in any plugin directory is display-only metadata shown by `catalog`.
 
@@ -367,14 +389,14 @@ $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 
 `--state-dir PATH` overrides the derived directory. The state directory must not be inside the workspace: the core refuses a state directory that the workspace's file tools could write to.
 
-Sessions are per-workspace: `voidcode sessions` and `voidcode show` only report sessions whose stored workspace matches, and a session belonging to another workspace is refused.
-`voidcode sessions` reads the last committed state directly from SQLite, so it works alongside a running Core or without a usable configuration. A fresh workspace returns an empty list. Pending startup recovery takes effect the next time a command opens the Core.
+Sessions are per-workspace: `voidcode session list` and `voidcode session show` only report sessions whose stored workspace matches, and a session belonging to another workspace is refused.
+`voidcode session list` reads the last committed state directly from SQLite, so it works alongside a running Core or without a usable configuration. A fresh workspace returns an empty list. Pending startup recovery takes effect the next time a command opens the Core.
 
-`voidcode archive SESSION` hides a settled branch and its delegated children from the default session list. Use `sessions --include-archived` to find it and `show SESSION` to inspect its history. `voidcode unarchive SESSION` restores access for work. Archived branches retain their queued work, which becomes eligible again after restoration. A branch with active work must settle first. Rewind forks remain independent branches. The CLI mutations require an offline workspace. Use `/session archive [id]` and `/session unarchive [id]` inside a running TUI.
+`voidcode session archive SESSION` hides a settled branch and its delegated children from the default session list. Use `voidcode session list --include-archived` to find it and `voidcode session show SESSION` to inspect its history. `voidcode session unarchive SESSION` restores access for work. Archived branches retain their queued work, which becomes eligible again after restoration. A branch with active work must settle first. Rewind forks remain independent branches. The CLI mutations require an offline workspace. Use `/session archive [id]` and `/session unarchive [id]` inside a running TUI.
 
-`voidcode prune-plan SESSION` reads one SQLite snapshot for an archived branch. The JSON reports session and event counts, stored event payload bytes, and blockers such as pending work, resumable checkpoints, rewind history, and child bindings. The plan checks persisted IDs across surviving workspaces and resource links in retained state and artifacts. In the TUI, use `/session prune-plan [id]` to see the same blockers.
+`voidcode session prune-plan SESSION` reads one SQLite snapshot for an archived branch. The JSON reports session and event counts, stored event payload bytes, and blockers such as pending work, resumable checkpoints, rewind history, and child bindings. The plan checks persisted IDs across surviving workspaces and resource links in retained state and artifacts. In the TUI, use `/session prune-plan [id]` to see the same blockers.
 
-`voidcode prune SESSION --confirm` permanently removes the archived branch's history and session-owned rows. It takes the exclusive state directory lease and recomputes blockers in the write transaction. It leaves a minimal receipt that reserves the branch's old IDs and makes retrying the same command safe. Use `state-compact` to reclaim SQLite pages after pruning.
+`voidcode session prune SESSION --confirm` permanently removes the archived branch's history and session-owned rows. It takes the exclusive state directory lease and recomputes blockers in the write transaction. It leaves a minimal receipt that reserves the branch's old IDs and makes retrying the same command safe. Use `voidcode state compact` to reclaim SQLite pages after pruning.
 
 `voidcode state usage` reports file counts and logical bytes for the whole state directory. It includes SQLite sidecars, artifacts, process spool, and other files. It skips symbolic links and reports SQLite free-page bytes separately. An absent state directory produces an empty report without creating the directory.
 
@@ -392,7 +414,11 @@ This build opens schema v13. Earlier databases, including v12, are refused witho
 
 The core has no built-in tools or fallback providers: files, execution, and model providers are ordinary plugins. Disabling `files`, `exec`, or `providers` genuinely disables those model-facing capabilities without fallback. `user_shell` is an independent human shell surface: disabling `exec` removes the model-facing shell/background tools but not the `!` escape; disable both to remove shell execution.
 
-`plugins: {}` keeps the default-enabled bundled set (`BUNDLED_PLUGIN_IDS`); optional bundled plugins (`OPTIONAL_BUNDLED_PLUGIN_IDS`: `archive`, `sqlite`, `ssh`) stay disabled until explicitly enabled with `[plugins.<id>] enabled = true`. For `ssh`, configure explicit host aliases under `[plugins.ssh.config.hosts.<alias>]` (`host`, optional `user`, `port`, `identity_file`, `known_hosts_file`, `connect_timeout`, `default_cwd`, `read_only`). To admit none at all, set `enabled: false` for each bundled id listed in `bootstrap.py` (`BUNDLED_PLUGIN_IDS`). A zero-plugin core manages sessions and SQLite persistence only, with no assumption of file, shell, or model execution.
+Omitting `[plugins]` keeps the default set (`BUNDLED_PLUGIN_IDS`). To disable
+all bundled plugins, set `enabled = false` for each default id in `bootstrap.py`.
+A zero-plugin core manages sessions and SQLite persistence only. The optional
+`ssh` plugin takes `host` plus optional `user`, `port`, `identity_file`,
+`known_hosts_file`, `connect_timeout`, `default_cwd` and `read_only` per alias.
 
 ## Model catalog updates
 

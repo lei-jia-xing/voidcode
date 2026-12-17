@@ -21,6 +21,17 @@
   - [x] 在 Core `delegation` 与 SDK [`DescendantNode`](sdk/services/projections.py) / [`ChildOutcome`](sdk/services/projections.py) 区分 `waiting_kind: Literal["approval", "ask"] | None`、`pending_request_id` 与 `pending_title`（保留 `awaiting_approval` 向后兼容）。
   - [x] 在 SDK [`ViewActionKind`](sdk/_ui_nodes.py) 新增 `"switch_session"` 动作并在 TUI [`overlay_actions.py`](tui/overlay_actions.py) 接通，使 `subagents` live strip、`wait` 与 `Alt+A` monitor 可直接区分 `ask` 与 `approval` 并一键切入子会话回答或审批。
 
+## Batch H：垂直能力插件（按需启用）
+
+三个插件均已注册到 [`OPTIONAL_BUNDLED_PLUGIN_IDS`](bootstrap.py)，默认禁用。
+
+- [x] **[研发协同 `forge`](plugins/forge/README.md)** 支持 GitHub 与 GitLab 的 `pr://`、`issue://` 和 `ci://`。
+  - [x] 通过 `gh api` 或 `httpx` 读取讨论、变更和失败任务日志。环境令牌按操作解析，配置只记录变量名。`/plan` 可用 `read`、`grep`、`glob` 分页查询。
+- [x] **[无头浏览器 `browser`](plugins/browser/README.md)** 通过 [`browser`](../../pyproject.toml) extra 安装 Playwright。
+  - [x] 通过 `spawn_query_service_process` 托管会话内的浏览器上下文。受治理工具支持导航、元素交互、DOM 可访问性快照和 PNG 附件，`console://` 与 `netlog://` 只读。显式开启回环调试后仍拦截云元数据地址。
+- [x] **[跨语言符号索引 `repo_map`](plugins/repo_map/README.md)** 通过 [`syntax`](../../pyproject.toml) extra 读取本地 tree-sitter 语法包，无需 LSP。
+  - [x] `sym://` 支持按文件或目录读取、枚举和搜索，缺少依赖时返回 `ResourceDependencyUnavailable`。移除 `edit`、`range_edit` 和 `ast_grep_replace` 的自动语法检查。
+
 ## 架构保留边界（暂不动）
 
 - **Core 暂不拆出的强耦合不变量**：`processes/` + `sandbox.py`（9 处租约/rewind/read-only 刚性不变量）、`delegation/`（`root_budgets` + `session_child_bindings` + 级联 `/rewind` 事务保护）、`foreground_composition`、`interactive_ask`、`coverage.py`、`history_renderer.py`。
@@ -38,7 +49,7 @@
 - **LSP format-on-write / `willRenameFiles` 自动接线**：无新真实误改案例不回滚/不自动改写。
 - **ACP / stdio NDJSON RPC**：WS RPC + `SessionClient` 已覆盖程序化接入，等明确编辑器宿主需求再议。
 - **Provider fallback chain**：per-role 故障转移 + 多凭证轮换（需落审计事件）。触发：真实 429/配额撞墙记录成立。
-- **其他观察项**：`pr://`/`issue://` 只读 `ResourceReader`、无头 Playwright `browser` 可选插件、advisor 式只读回合审查、`OverlayState` Minor Mode 扩展、剩余 5 个动态 schema 工具（`ask`/`lsp`/`lsp_apply`/`task`/`task_batch`）、会话书签/置顶、插件测试/脚手架检查（`doctor --plugins`）、跨 schema 版本逃生导出导入。
+- **其他观察项**：advisor 式只读回合审查、`OverlayState` Minor Mode 扩展、剩余 5 个动态 schema 工具（`ask`/`lsp`/`lsp_apply`/`task`/`task_batch`）、会话书签/置顶、插件测试/脚手架检查（`doctor --plugins`）、跨 schema 版本逃生导出导入；`container://` 仅在 `/plan` 只读模式下频繁需要免 `EXECUTE` 查容器日志时再议（常规场景直接用 `shell_exec` + `artifact://`）。
 
 ### 已排除的方案
 

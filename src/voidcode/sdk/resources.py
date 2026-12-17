@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import CancelledError
 from dataclasses import KW_ONLY, dataclass, field
 from fnmatch import fnmatchcase
@@ -96,6 +96,11 @@ def _validate_resource_text_payload(values: Iterable[str], *, name: str) -> None
             raise ValueError(f"{name} exceeds the {MAX_RESOURCE_PAGE_BYTES}-byte UTF-8 resource payload limit")
 
 
+def _check_partial_reason(reason: str | None) -> None:
+    if reason is not None and (not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 512):
+        raise ValueError("partial_reason must be nonempty text of at most 512 UTF-8 bytes")
+
+
 class ResourceContractError(ValueError):
     """A reader answered, but its page violated the resource contract.
 
@@ -107,7 +112,11 @@ class ResourceContractError(ValueError):
 
 
 class ResourceUnavailable(ValueError):
-    """No admitted plugin in this runtime generation reads the URI scheme."""
+    """The scheme has no admitted reader or its backend is unavailable."""
+
+
+class ResourceDependencyUnavailable(ResourceUnavailable):
+    """An admitted reader lacks a required package, executable, or local data."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +235,10 @@ class ResourceEnumRequest:
         values = (self.uri,) if self.pattern is None else (self.uri, self.pattern)
         _validate_resource_text_payload(values, name="resource enum request")
 
+    def matches(self, uri: str) -> bool:
+        """Match a candidate URI's suffix before expensive discovery or paging."""
+        return self.pattern is None or fnmatchcase(uri.partition("://")[2], self.pattern)
+
     @property
     def scheme(self) -> str:
         """The lowercased URI scheme used for runtime lookup."""
@@ -255,8 +268,10 @@ class ResourceEnumPage:
     entries: tuple[ResourceEnumEntry, ...]
     next_offset: int | None
     total_count: int | None = None
+    partial_reason: str | None = None
 
     def __post_init__(self) -> None:
+        _check_partial_reason(self.partial_reason)
         entries = _bounded_resource_items(self.entries, name="resource enum page")
         object.__setattr__(self, "entries", entries)
         if any(not isinstance(entry, ResourceEnumEntry) for entry in entries):
@@ -301,6 +316,31 @@ class ResourceSearchRequest:
         scheme, _, _ = self.uri.partition("://")
         return scheme.lower()
 
+    def compile_pattern(self) -> re.Pattern[str]:
+        """Compile the requested literal or regular expression for local matching."""
+        try:
+            return re.compile(self.pattern if self.regex else re.escape(self.pattern), re.IGNORECASE if self.ignore_case else 0)
+        except re.PatternError as exc:
+            raise ValueError(f"invalid resource search pattern: {exc.msg}") from exc
+
+    def matching_lines(
+        self, text: str | Iterable[str], caller: ResourceReadCaller, *, uri: str | None = None, start: int = 1
+    ) -> Iterator[ResourceSearchMatch]:
+        """Search a document or an iterable of lines without terminators. Line numbers are 1-based."""
+        raise_if_cancelled(caller)
+        if type(start) is not int or start < 1:
+            raise ValueError("resource search start must be a positive line number")
+        expression = self.compile_pattern()
+        target = self.uri if uri is None else uri
+        max_text = MAX_RESOURCE_PAGE_BYTES - len(target.encode("utf-8"))
+        lines = text.splitlines() if isinstance(text, str) else text
+        for number, line in enumerate(lines, start=start):
+            raise_if_cancelled(caller)
+            if expression.search(line):
+                if len(line.encode("utf-8")) > max_text:
+                    raise ResourceUnsupported(f"search match on line {number} exceeds the resource page byte limit")
+                yield ResourceSearchMatch(target, line, line=number)
+
 
 @dataclass(frozen=True, slots=True)
 class ResourceSearchMatch:
@@ -329,8 +369,12 @@ class ResourceSearchPage:
     matches: tuple[ResourceSearchMatch, ...]
     next_offset: int | None
     truncated: bool = False
+    partial_reason: str | None = None
 
     def __post_init__(self) -> None:
+        _check_partial_reason(self.partial_reason)
+        if self.partial_reason is not None and not self.truncated:
+            raise ValueError("a search with a partial_reason must be marked truncated")
         matches = _bounded_resource_items(self.matches, name="resource search page")
         object.__setattr__(self, "matches", matches)
         if any(not isinstance(match, ResourceSearchMatch) for match in matches):
@@ -552,23 +596,26 @@ def _page_items[Item: (ResourceEnumEntry, ResourceSearchMatch)](
 
 def enumeration_page(
     request: ResourceEnumRequest,
-    entries: Sequence[ResourceEnumEntry],
+    entries: Iterable[ResourceEnumEntry],
     *,
     total_count: int | None | _UnsetType = _UNSET,
     apply_pattern: bool = False,
+    partial_reason: str | None = None,
 ) -> ResourceEnumPage:
     """Slice ``entries`` into one bounded ``ResourceEnumPage`` honoring cursor and byte cap.
 
-    When ``apply_pattern=True`` and ``request.pattern`` is provided, entries are filtered
-    against ``fnmatchcase(uri_suffix, request.pattern)`` before paging.
+    Filter URI suffixes before paging when requested. Sequences report the exact
+    total by default. Iterators consume at most one extra match and omit the total.
     """
-    filtered: Sequence[ResourceEnumEntry] = entries
+    filtered = entries
     if apply_pattern and request.pattern is not None:
-        pattern = request.pattern
-        filtered = tuple(entry for entry in entries if fnmatchcase(entry.uri.partition("://")[2], pattern))
+        filtered = (entry for entry in entries if request.matches(entry.uri))
+        if isinstance(entries, Sequence) and isinstance(total_count, _UnsetType):
+            filtered = tuple(filtered)
     page, cursor = _page_items(request, filtered)
-    resolved_total = len(filtered) if isinstance(total_count, _UnsetType) else total_count
-    return ResourceEnumPage(page, cursor, total_count=resolved_total)
+    if isinstance(total_count, _UnsetType):
+        total_count = len(filtered) if isinstance(filtered, Sequence) and partial_reason is None else None
+    return ResourceEnumPage(page, cursor, total_count=total_count, partial_reason=partial_reason)
 
 
 def search_page(
@@ -576,10 +623,13 @@ def search_page(
     matches: Iterable[ResourceSearchMatch],
     *,
     force_truncated: bool = False,
+    partial_reason: str | None = None,
 ) -> ResourceSearchPage:
     """Slice ``matches`` into one bounded ``ResourceSearchPage`` honoring cursor and byte cap."""
     page, cursor = _page_items(request, matches)
-    return ResourceSearchPage(page, cursor, truncated=force_truncated or cursor is not None)
+    return ResourceSearchPage(
+        page, cursor, truncated=force_truncated or cursor is not None or partial_reason is not None, partial_reason=partial_reason
+    )
 
 
 def format_resource_text(
@@ -619,6 +669,7 @@ def render_text_window_page(
     total_lines: int | None = None,
     summary_prefix: str | None = None,
     extra_body: Mapping[str, object] | None = None,
+    partial_reason: str | None = None,
 ) -> ResourcePage:
     """Render one bounded line page from a pre-sliced UTF-8 window starting at 1-based ``offset``."""
     if type(offset) is not int or offset < 1:
@@ -627,26 +678,15 @@ def render_text_window_page(
     if type(page_limit) is not int or page_limit < 1:
         raise ValueError("resource read limit must be a positive integer")
 
+    _check_partial_reason(partial_reason)
     lines = text.splitlines(keepends=True)
     if not lines:
         if offset > 1:
             detail = f" ({total_lines} lines)" if total_lines is not None else ""
             raise ValueError(f"Offset {offset} is out of range for {uri}{detail}")
-        body: dict[str, object] = {
-            "path": uri,
-            "type": resource_type,
-            "offset": 1,
-            "limit": page_limit,
-            "next_offset": None,
-            "truncated": False,
-            "partial": False,
-            "byte_count": 0,
-            "line_count": 0,
-            "raw_content": "",
-            **(dict(extra_body) if extra_body else {}),
-        }
-        summary = summary_prefix or f"Read 0 lines from {uri}."
-        return ResourcePage(output=format_resource_text(summary, bounds=OutputBounds(source=uri)), body=body)
+        summary_prefix = summary_prefix or f"Read 0 lines from {uri}."
+        total_lines = 0
+        has_more_remote = False
 
     window_has_more = has_more_remote or len(lines) > page_limit
     candidate_lines = lines[:page_limit]
@@ -666,34 +706,35 @@ def render_text_window_page(
         bytes_used += len(encoded)
 
     more_lines_remain = window_has_more or len(shown) < len(candidate_lines)
-    has_more = more_lines_remain or clipped
+    truncated = more_lines_remain or clipped or partial_reason is not None
     next_offset = offset + len(shown) if more_lines_remain else None
-    partial = offset > 1 or has_more
+    partial = offset > 1 or truncated
     raw_content = "".join(shown)
     label = summary_prefix or f"Read {len(shown)} line(s) from {uri}"
     if summary_prefix is None:
         label += f"; continue with offset={next_offset}." if next_offset is not None else (" (truncated)." if clipped else ".")
-    body = {
+    body: dict[str, object] = {
         "path": uri,
         "type": resource_type,
         "offset": offset,
         "limit": page_limit,
         "next_offset": next_offset,
-        "truncated": has_more,
+        "truncated": truncated,
         "partial": partial,
         "byte_count": bytes_used,
         "line_count": total_lines if total_lines is not None else len(shown),
         "raw_content": raw_content,
         **(dict(extra_body) if extra_body else {}),
     }
+    if partial_reason is not None:
+        label += f"\n{partial_reason}"
+        body["partial_reason"] = partial_reason
     return ResourcePage(
         output=format_resource_text(
             label,
             raw_content=raw_content,
             next_offset=next_offset,
-            truncated=has_more,
-            partial=partial,
-            bounds=OutputBounds(truncated=has_more, partial=partial, source=uri),
+            bounds=OutputBounds(truncated=truncated, partial=partial, source=uri),
         ),
         body=body,
     )
@@ -708,6 +749,7 @@ def render_text_resource_page(
     limit: int | None = None,
     summary_prefix: str | None = None,
     extra_body: Mapping[str, object] | None = None,
+    partial_reason: str | None = None,
 ) -> ResourcePage:
     """Render one bounded line page of an already-decoded full UTF-8 resource string."""
     if type(offset) is not int or offset < 1:
@@ -717,18 +759,7 @@ def render_text_resource_page(
         raise ValueError("resource read limit must be a positive integer")
 
     lines = text.splitlines(keepends=True)
-    if not lines:
-        return render_text_window_page(
-            uri=uri,
-            text="",
-            resource_type=resource_type,
-            offset=offset,
-            limit=page_limit,
-            total_lines=0,
-            summary_prefix=summary_prefix,
-            extra_body=extra_body,
-        )
-    if offset > len(lines):
+    if offset > max(1, len(lines)):
         raise ValueError(f"Offset {offset} is out of range for {uri} ({len(lines)} lines)")
     slice_end = offset - 1 + page_limit
     window_text = "".join(lines[offset - 1 : slice_end])
@@ -742,4 +773,5 @@ def render_text_resource_page(
         total_lines=len(lines),
         summary_prefix=summary_prefix,
         extra_body=extra_body,
+        partial_reason=partial_reason,
     )

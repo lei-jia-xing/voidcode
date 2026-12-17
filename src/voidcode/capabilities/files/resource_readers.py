@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import parse_qs
@@ -163,18 +162,6 @@ def read_tool_documentation(request: ResourceReadRequest, caller: ResourceReadCa
     )
 
 
-def _matching_lines(uri: str, content: str, expression: re.Pattern[str], caller: ResourceReadCaller) -> Iterator[ResourceSearchMatch]:
-    for number, line in enumerate(content.splitlines(), start=1):
-        raise_if_cancelled(caller)
-        if expression.search(line):
-            yield ResourceSearchMatch(uri, line, line=number)
-
-
-def _search_expression(request: ResourceSearchRequest) -> re.Pattern[str]:
-    source = request.pattern if request.regex else re.escape(request.pattern)
-    return re.compile(source, re.IGNORECASE if request.ignore_case else 0)
-
-
 def _tool_entry(definition: ToolDefinition) -> ResourceEnumEntry:
     label = definition.description.splitlines()[0][:100] if definition.description else None
     return ResourceEnumEntry(f"tool://{definition.name}", label)
@@ -192,15 +179,15 @@ def enumerate_tool_resources(request: ResourceEnumRequest, caller: ResourceReadC
 
 
 def search_tool_resource(request: ResourceSearchRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourceSearchPage | None:
-    expression = _search_expression(request)
     suffix = request.uri.partition("://")[2]
 
     def named_matches(definition: ToolDefinition) -> Iterator[ResourceSearchMatch]:
         uri = f"tool://{definition.name}"
         content = _tool_documentation_content(definition, services.tool_owner(definition.name))[0]
-        yield from _matching_lines(uri, content, expression, caller)
+        yield from request.matching_lines(content, caller, uri=uri)
 
     def catalog_matches() -> Iterator[ResourceSearchMatch]:
+        expression = request.compile_pattern()
         for definition in services.list_tools():
             raise_if_cancelled(caller)
             uri = f"tool://{definition.name}"
@@ -248,7 +235,7 @@ def search_artifact_resource(
     if not (media_type.startswith("text/") or media_type == "application/json" or media_type.endswith("+json")):
         raise ResourceUnsupported("artifact search requires text or JSON content")
 
-    expression = _search_expression(request)
+    expression = request.compile_pattern()
     max_text = MAX_RESOURCE_PAGE_BYTES - len(request.uri.encode("utf-8"))
 
     def matches() -> Iterator[ResourceSearchMatch]:
@@ -347,13 +334,12 @@ def search_info(request: ResourceSearchRequest, caller: ResourceReadCaller, serv
     scope = request.uri.partition("://")[2]
     if scope not in PAGES:
         return None
-    expression = _search_expression(request)
 
     def matches() -> Iterator[ResourceSearchMatch]:
         for name, (_, render) in PAGES.items():
             if not scope or name == scope:
                 raise_if_cancelled(caller)
-                yield from _matching_lines(f"info://{name}", render(services), expression, caller)
+                yield from request.matching_lines(render(services), caller, uri=f"info://{name}")
 
     return search_page(request, matches())
 
@@ -446,7 +432,6 @@ def enumerate_local_resources(request: ResourceEnumRequest, caller: ResourceRead
 def search_local_resource(request: ResourceSearchRequest, caller: ResourceReadCaller, services: ResourceReaderServices) -> ResourceSearchPage | None:
     raise_if_cancelled(caller)
     root, target = _resolve_local_resource(request.uri, services)
-    expression = _search_expression(request)
     if not target.exists():
         return search_page(request, ()) if target == root else None
 
@@ -456,7 +441,7 @@ def search_local_resource(request: ResourceSearchRequest, caller: ResourceReadCa
                 text = path.read_text(encoding="utf-8")
             except UnicodeDecodeError:
                 continue
-            yield from _matching_lines(uri, text, expression, caller)
+            yield from request.matching_lines(text, caller, uri=uri)
 
     return search_page(request, matches())
 

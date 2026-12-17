@@ -51,7 +51,6 @@ from .paths import (
     resolve_target_path,
     summarize_diff,
 )
-from .syntax_check import tree_sitter_warnings
 
 _TOOL_NAME = "range_edit"
 
@@ -132,32 +131,25 @@ class RangeEditFileResult:
     byte_count: int
     content_hash: str
     diff: str
-    warnings: tuple[str, ...] = ()
 
     def as_payload(self) -> dict[str, object]:
-        payload: dict[str, object] = {
+        return {
             "path": self.path,
             "byte_count": self.byte_count,
             "content_hash": self.content_hash,
             "diff": self.diff,
         }
-        if self.warnings:
-            payload["warnings"] = list(self.warnings)
-        return payload
 
 
 @dataclass(frozen=True, slots=True)
 class RangeEditResultBody:
     paths: tuple[str, ...]
     files: tuple[RangeEditFileResult, ...] = ()
-    warnings: tuple[str, ...] = ()
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {"paths": list(self.paths)}
         if self.files:
             payload["files"] = [json_wire_object(item.as_payload()) for item in self.files]
-        if self.warnings:
-            payload["warnings"] = list(self.warnings)
         return payload
 
 
@@ -424,7 +416,6 @@ def apply_range_edits(
         final_text = encode_line_endings(final_lf, endings[path])
         final_bytes = final_text.encode("utf-8")
         display_path = display_by_path[path]
-        syntax_warnings = tree_sitter_warnings(display_path, final_text)
         prepared.append(
             _PreparedEdit(
                 path=path,
@@ -435,7 +426,6 @@ def apply_range_edits(
                     byte_count=len(final_bytes),
                     content_hash=hashlib.sha256(final_bytes).hexdigest(),
                     diff=summarize_diff(path=display_path, before=state.text, after=final_text)[0],
-                    warnings=syntax_warnings,
                 ),
             )
         )
@@ -473,10 +463,8 @@ def apply_range_edits(
 
     applied_files_by_path = {item.path: item for item in applied_files}
     ordered_paths = tuple(sorted(applied_files_by_path))
-    all_warnings = tuple(dict.fromkeys(warn for path in ordered_paths for warn in applied_files_by_path[path].warnings))
     content = [f"Applied {len(args.edits)} range edit(s) across {len(ordered_paths)} file(s)."]
     content.extend(f"SHA-256 content hash ({path}): {applied_files_by_path[path].content_hash}" for path in ordered_paths)
-    content.extend(f"Warning: {warn}" for warn in all_warnings)
     return ToolSuccess(
         tool_name=_TOOL_NAME,
         output=TextOutput("\n".join(content)),
@@ -484,7 +472,6 @@ def apply_range_edits(
         body=RangeEditResultBody(
             paths=ordered_paths,
             files=tuple(applied_files_by_path[path] for path in ordered_paths),
-            warnings=all_warnings,
         ),
     )
 

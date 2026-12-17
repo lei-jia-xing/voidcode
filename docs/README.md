@@ -21,18 +21,21 @@ Each bundled plugin documents its own surface, configuration, behavior, and limi
 |---|---|
 | `ask` | [README](../src/voidcode/plugins/ask/README.md) |
 | `ast_grep` | [README](../src/voidcode/plugins/ast_grep/README.md) |
+| `browser` | [README](../src/voidcode/plugins/browser/README.md) |
 | `btw` | [README](../src/voidcode/plugins/btw/README.md) |
 | `compaction` | [README](../src/voidcode/plugins/compaction/README.md) |
 | `eval` | [README](../src/voidcode/plugins/eval/README.md) |
 | `exec` | [README](../src/voidcode/plugins/exec/README.md) |
 | `files` | [README](../src/voidcode/plugins/files/README.md) |
 | `find` | [README](../src/voidcode/plugins/find/README.md) |
+| `forge` | [README](../src/voidcode/plugins/forge/README.md) |
 | `goal` | [README](../src/voidcode/plugins/goal/README.md) |
 | `hooks` | [README](../src/voidcode/plugins/hooks/README.md) |
 | `lsp` | [README](../src/voidcode/plugins/lsp/README.md) |
 | `mcp` | [README](../src/voidcode/plugins/mcp/README.md) |
 | `plan` | [README](../src/voidcode/plugins/plan/README.md) |
 | `providers` | [README](../src/voidcode/plugins/providers/README.md) |
+| `repo_map` | [README](../src/voidcode/plugins/repo_map/README.md) |
 | `review` | [README](../src/voidcode/plugins/review/README.md) |
 | `skills` | [README](../src/voidcode/plugins/skills/README.md) |
 | `snapshots` | [README](../src/voidcode/plugins/snapshots/README.md) |

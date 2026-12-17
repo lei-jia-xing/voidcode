@@ -10,3 +10,9 @@
   - `SubagentStatusView`、`wait`、`agent://` 与 `subagents.monitor` 消费 `DescendantNode`/`ChildOutcome` 的 `waiting_kind`、`pending_request_id` 与 `pending_title`，并在 `monitor` 详情提供一键切换子会话解决的 `ViewAction(kind="switch_session")`。
 - [x] **文档补全（Batch F）**：
   - 检查并在 [`docs/README.md`](../../../docs/README.md) 与 [`docs/architecture.md`](../../../docs/architecture.md) 补齐 `eval`/`loop_guard`/`ssh`/`archive`/`sqlite` 插件条目。
+
+## Batch H：垂直能力插件（按需启用）
+
+- [x] **[`forge`](forge/README.md)（`pr://` / `issue://` / `ci://` 只读 `ResourceReader`）**：接入 `OPTIONAL_BUNDLED_PLUGIN_IDS`，只读分页/搜索 PR、Issue 与失败 CI 日志。
+- [x] **[`browser`](browser/README.md)（无头 Playwright 可选插件）**：托管浏览器服务进程，提供 `browser` 工具（含 `AttachmentOutput` 截图）与 `console://`/`netlog://` 只读日志流。
+- [x] **[`repo_map`](repo_map/README.md)（`sym://` 只读符号索引）**：基于现有 `tree-sitter`（`syntax` extra）提供无 LSP 下的跨语言符号与结构导航。

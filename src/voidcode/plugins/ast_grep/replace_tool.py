@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from voidcode.capabilities.files.paths import MAX_MUTATION_CONTENT_BYTES
-from voidcode.capabilities.files.syntax_check import tree_sitter_warnings
 from voidcode.capabilities.tool_errors import expected_failures, raise_tool_diagnostic
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
@@ -196,8 +195,7 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
         reported = _parse_applied_count(applied.stdout)
         if reported is not None and reported != len(matches):
             apply_warnings += (f"ast-grep reported {reported} applied change(s) but preview found {len(matches)} match(es).",)
-        syntax_warnings = tree_sitter_warnings(display_path, final.original_text, language=lang) if final.original_text is not None else ()
-        all_warnings = warnings + apply_warnings + syntax_warnings
+        all_warnings = warnings + apply_warnings
         header = f"Applied {len(matches)} AST replacement(s) in {display_path}"
         preview, rendered_matches, budget_truncated = _select_matches_for_budget(matches, header_text=header, rewrite=args.rewrite)
         if budget_truncated:
@@ -410,13 +408,10 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
 
         file_entries: list[dict[str, Any]] = []
         changes: list[Change] = []
-        syntax_warnings: list[str] = []
         for target in matched_targets:
             final = _load_replace_target(target.path, target.display_path)
             if final.source_hash != target.source_hash:
                 changes.append(Change(target.display_path, content_hash=final.source_hash))
-                if final.original_text is not None:
-                    syntax_warnings.extend(tree_sitter_warnings(target.display_path, final.original_text, language=lang))
             entry: dict[str, Any] = {
                 "path": target.display_path,
                 "source_hash": target.source_hash,
@@ -454,7 +449,7 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
         reported = _parse_applied_count(applied.stdout)
         if reported is not None and reported != len(matches):
             apply_warnings += (f"ast-grep reported {reported} applied change(s) but preview found {len(matches)} match(es).",)
-        all_warnings = warnings + apply_warnings + tuple(dict.fromkeys(syntax_warnings))
+        all_warnings = warnings + apply_warnings
         header = f"Applied {len(matches)} AST replacement(s) across {len(changes)} file(s)"
         preview, rendered_matches, budget_truncated = _select_matches_for_budget(matches, header_text=header, rewrite=args.rewrite)
         if budget_truncated:

@@ -3,12 +3,32 @@
 VoidCode uses Python tests (`pytest`) orchestrated by `mise` to defend core contracts, plugin boundaries, execution lifecycles, and user-facing behavior.
 
 Ruff lint covers source and test Python: `mise run lint` checks `src`, `scripts`,
-and `examples`, while `mise run test:lint` checks `tests`. `mise run typecheck`
-continues to run ty on `src` only. A baseline `ty check src tests` emitted 2,396
+`examples` and `evals`, while `mise run test:lint` checks `tests`. `mise run typecheck`
+runs ty on `src` and `evals`. A baseline `ty check src tests` emitted 2,396
 test diagnostics; gradual typing remains future work and is not suppressed.
 Commit hooks lint and format only the selected Python files. `pre-commit run
 --all-files`, CI, and `mise run check` retain their project-wide check scopes;
 the ty hook still checks `src` as a whole.
+
+## Optional plugin checks
+
+The default suite uses scripted forge responses, parser fixtures and supervised
+test processes. `tests/integration/test_optional_context_plugins.py` exercises
+resource access in plan mode, token redaction and approval denial with a local
+provider. No forge login is required.
+
+For real parser and headless browser checks, install the optional dependencies
+once. The Chromium test serves a local form and runs only with an explicit
+`PLAYWRIGHT_BROWSERS_PATH`. The parser check uses cached Python and TypeScript
+grammars. Both tests can run offline after installation.
+
+```sh
+uv sync --extra dev --extra syntax --extra browser
+uv run python -c 'import tree_sitter_language_pack as pack; pack.download(["python", "typescript"])'
+export PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright"
+uv run python -m playwright install chromium --only-shell
+uv run pytest tests/unit/plugins/test_browser.py tests/unit/plugins/test_repo_map.py
+```
 
 ## Test Suite Structure
 

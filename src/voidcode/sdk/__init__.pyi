@@ -216,6 +216,7 @@ from .provider import (
 )
 from .resources import (
     ResourceContractError as ResourceContractError,
+    ResourceDependencyUnavailable as ResourceDependencyUnavailable,
     ResourceEnumEntry as ResourceEnumEntry,
     ResourceEnumPage as ResourceEnumPage,
     ResourceEnumRequest as ResourceEnumRequest,

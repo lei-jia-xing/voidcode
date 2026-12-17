@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator
 
 from voidcode.capabilities.worktrees import (
@@ -159,15 +158,6 @@ def search_conflict_resources(
     """Search preserved worktree conflict summaries and file diffs."""
     raise_if_cancelled(caller)
     worktree_id, rel_path = _parse_conflict_uri(request.uri)
-    source = request.pattern if request.regex else re.escape(request.pattern)
-    expr = re.compile(source, re.IGNORECASE if request.ignore_case else 0)
-
-    def _emit_lines(uri: str, text: str) -> Iterator[ResourceSearchMatch]:
-        for line_no, line in enumerate(text.splitlines(), start=1):
-            raise_if_cancelled(caller)
-            if expr.search(line):
-                yield ResourceSearchMatch(uri, line, line=line_no)
-
     if worktree_id is not None:
         record = load_conflict_worktree(caller.workspace, worktree_id)
         if record is None:
@@ -176,7 +166,7 @@ def search_conflict_resources(
             text = render_conflict_file(record, rel_path)
             if text is None:
                 return None
-            return search_page(request, _emit_lines(request.uri, text))
+            return search_page(request, request.matching_lines(text, caller))
         targets: tuple[WorktreeRecord, ...] = (record,)
     else:
         targets = list_conflict_worktrees(caller.workspace)
@@ -185,11 +175,11 @@ def search_conflict_resources(
         for record in targets:
             raise_if_cancelled(caller)
             summary_uri = f"conflict://{record.worktree_id}"
-            yield from _emit_lines(summary_uri, render_conflict_summary(record))
+            yield from request.matching_lines(render_conflict_summary(record), caller, uri=summary_uri)
             for file_path in conflict_file_paths(record):
                 text = render_conflict_file(record, file_path)
                 if text is not None:
-                    yield from _emit_lines(f"{summary_uri}/{file_path}", text)
+                    yield from request.matching_lines(text, caller, uri=f"{summary_uri}/{file_path}")
 
     return search_page(request, _matches())
 

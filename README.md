@@ -26,8 +26,14 @@ Python 3.14 with [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
 mise install
-uv sync --extra dev --extra syntax
+uv sync --extra dev
 ```
+
+Ordinary edits work without a parser. Enable [repo_map](./src/voidcode/plugins/repo_map/README.md)
+for local `sym://` outlines, [forge](./src/voidcode/plugins/forge/README.md)
+for pull requests, issues and CI logs, or [browser](./src/voidcode/plugins/browser/README.md)
+for governed Playwright actions and screenshots. These plugins are disabled
+by default.
 
 ### Configure a workspace
 

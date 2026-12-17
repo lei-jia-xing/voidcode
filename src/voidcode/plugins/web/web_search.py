@@ -12,6 +12,14 @@ from urllib.parse import quote
 import httpx
 from pydantic import Field, field_validator
 
+from voidcode.capabilities.http_body import (
+    BodyCancelledError,
+    BodyTooLargeError,
+    CorruptedCompressedBodyError,
+    TruncatedCompressedBodyError,
+    UnsupportedEncodingError,
+    read_bounded_http_bytes,
+)
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
@@ -26,15 +34,6 @@ from voidcode.sdk.tools import (
     ToolFailure,
     ToolResult,
     ToolSuccess,
-)
-
-from ._bounded_decode import (
-    BodyCancelledError,
-    BodyTooLargeError,
-    CorruptedCompressedBodyError,
-    TruncatedCompressedBodyError,
-    UnsupportedEncodingError,
-    read_bounded_http_bytes,
 )
 
 logger = logging.getLogger(__name__)

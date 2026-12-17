@@ -20,6 +20,7 @@ from httpcore._backends.base import SOCKET_OPTION
 from tests.fixtures.fake_services import FakeServices
 from voidcode.bootstrap import open_core
 from voidcode.capabilities.files.read_tool import ReadResultBody
+from voidcode.capabilities.network import PinnedPublicTransport
 from voidcode.config import dumps_toml
 from voidcode.core.coverage import project_tool_result
 from voidcode.plugins.web import create_plugin
@@ -39,7 +40,7 @@ def _public_test_dns(monkeypatch: pytest.MonkeyPatch) -> None:
     def resolver(host: str, port: object, *args: object, **kwargs: object) -> list[tuple[int, int, int, str, tuple[str, int]]]:
         return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", 0))]
 
-    monkeypatch.setattr("voidcode.plugins.web.web_fetch.socket.getaddrinfo", resolver)
+    monkeypatch.setattr(socket, "getaddrinfo", resolver)
 
 
 @pytest.fixture
@@ -69,12 +70,7 @@ def _tool() -> WebFetchTool:
 
 
 def _mock_transport(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]) -> None:
-    client_type = httpx.Client
-    transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(
-        "voidcode.plugins.web.web_fetch.httpx.Client",
-        lambda *args, **kwargs: client_type(*args, transport=transport, **kwargs),
-    )
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda _transport, request: handler(request))
 
 
 def _body(result: ToolSuccess[WebFetchResultBody]) -> WebFetchResultBody:
@@ -528,7 +524,7 @@ def test_webfetch_fails_closed_when_dns_resolution_fails(tool_context: ToolConte
     def fail(host: str, port: object, *args: object, **kwargs: object) -> None:
         raise socket.gaierror("unresolvable")
 
-    monkeypatch.setattr("voidcode.plugins.web.web_fetch.socket.getaddrinfo", fail)
+    monkeypatch.setattr(socket, "getaddrinfo", fail)
     result = _run(tool_context, FakeServices(), {"url": "http://unresolvable.example/page"})
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None and result.diagnostics.kind == "tool_input_validation"
@@ -568,13 +564,15 @@ def test_webfetch_disables_proxy_environment(tool_context: ToolContext, monkeypa
 
     def factory(*args: object, **kwargs: object) -> httpx.Client:
         seen["trust_env"] = kwargs.get("trust_env")
-        return original(*args, transport=transport, **kwargs)  # ty: ignore[invalid-argument-type]
+        seen["transport"] = kwargs["transport"]
+        return original(transport=transport, trust_env=False)
 
     monkeypatch.setattr("voidcode.plugins.web.web_fetch.httpx.Client", factory)
     services = FakeServices()
     result = _ok(tool_context, services, "http://example.com/page")
 
     assert seen["trust_env"] is False
+    assert isinstance(seen["transport"], PinnedPublicTransport)
     assert services.artifacts[_body(result).artifact.sha256] == b"direct"
 
 
@@ -590,7 +588,7 @@ def test_webfetch_connect_time_dns_rebinding_is_blocked(tool_context: ToolContex
     def forbid_connect(*args: object, **kwargs: object) -> object:
         raise AssertionError("must never connect when connect-time DNS rebinds to loopback")
 
-    monkeypatch.setattr("voidcode.plugins.web.web_fetch.socket.getaddrinfo", rebinding_resolver)
+    monkeypatch.setattr(socket, "getaddrinfo", rebinding_resolver)
     monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", forbid_connect)
     services = FakeServices()
     result = _run(tool_context, services, {"url": "http://rebind.example/secret"})

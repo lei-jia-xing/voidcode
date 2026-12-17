@@ -23,6 +23,7 @@ from voidcode.sdk import (
     ResourceSchemeCaps,
     ResourceSearchMatch,
     ResourceSearchRequest,
+    ResourceUnsupported,
     TextOutput,
     ToolCall,
     ToolContext,
@@ -283,3 +284,50 @@ def test_sdk_testing_memory_doubles_dispatch_reader_without_core() -> None:
     reader_services = MemoryResourceReaderServices(owner="demo-plugin", read_only=True)
     assert reader_services.session_read_only() is True
     assert reader_services.get_state() == (None, 0)
+
+
+def test_lazy_enumeration_filters_before_paging_and_only_reads_one_match_ahead() -> None:
+    def entries():
+        yield ResourceEnumEntry("demo://skip")
+        yield ResourceEnumEntry("demo://1.py")
+        yield ResourceEnumEntry("demo://2.py")
+        yield ResourceEnumEntry("demo://3.py")
+        pytest.fail("enumeration drained later pages")
+
+    page = enumeration_page(ResourceEnumRequest("demo://", pattern="*.py", offset=2, limit=1), entries(), apply_pattern=True)
+    assert page.entries == (ResourceEnumEntry("demo://2.py"),)
+    assert page.next_offset == 3
+    assert page.total_count is None
+
+
+def test_search_matches_addressed_lines_and_checks_cancellation_between_matches() -> None:
+    signal = AbortSignal()
+    caller = make_resource_caller(abort_signal=signal)
+    request = ResourceSearchRequest("demo://", "a.b", ignore_case=True)
+    matches = request.matching_lines("axb\r\nA.B\na.b", caller, uri="demo://sample")
+    assert next(matches) == ResourceSearchMatch("demo://sample", "A.B", line=2)
+    signal.set_cancelled(True)
+    with pytest.raises(CancelledError):
+        next(matches)
+    assert ResourceSearchRequest("demo://", "a.b", regex=True).compile_pattern().search("axb")
+    with pytest.raises(ValueError, match="invalid resource search pattern"):
+        ResourceSearchRequest("demo://", "[", regex=True).compile_pattern()
+
+
+@pytest.mark.parametrize("text", ["", "only captured line\n"])
+def test_partial_resource_page_has_a_reason_without_fabricating_a_cursor(text: str) -> None:
+    reason = "Remote capture reached its byte limit."
+    page = render_text_resource_page(uri="demo://logs", resource_type="logs", text=text, partial_reason=reason)
+    assert page.output.bounds.partial and page.output.bounds.truncated
+    assert page.body["partial_reason"] == reason and reason in page.output.text
+    assert page.body["raw_content"] == text and page.body["next_offset"] is None
+
+
+def test_matching_lines_streams_a_window_and_rejects_oversized_matches() -> None:
+    caller = make_resource_caller()
+    request = ResourceSearchRequest("demo://doc", "x")
+    lines = iter(("other", "x", "x" * 50000))
+    matches = request.matching_lines(lines, caller, start=8)
+    assert next(matches) == ResourceSearchMatch("demo://doc", "x", line=9)
+    with pytest.raises(ResourceUnsupported, match="line 10"):
+        next(matches)

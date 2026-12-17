@@ -49,26 +49,23 @@ def test_eval_and_mcp_declare_prepare_deactivate_and_validate_cleanly() -> None:
     )
 
 
-def test_optional_bundled_archive_and_sqlite_plugins_default_disabled_and_opt_in(tmp_path: Path) -> None:
-    assert OPTIONAL_BUNDLED_PLUGIN_IDS == ("archive", "sqlite", "ssh")
+def test_optional_bundled_plugins_default_disabled_and_opt_in(tmp_path: Path) -> None:
+    assert OPTIONAL_BUNDLED_PLUGIN_IDS == ("archive", "browser", "forge", "repo_map", "sqlite", "ssh")
     sources = bundled_sources()
     assert set(sources) == set(BUNDLED_PLUGIN_IDS) | set(OPTIONAL_BUNDLED_PLUGIN_IDS)
 
     defaults = merged_entries(Config(), sources)
-    assert defaults["archive"].enabled is False
-    assert defaults["sqlite"].enabled is False
-    assert defaults["ssh"].enabled is False
+    assert all(not defaults[name].enabled for name in OPTIONAL_BUNDLED_PLUGIN_IDS)
     assert defaults["files"].enabled is True
 
-    # Default open_core does NOT admit archive:// or sqlite:// readers.
+    optional_schemes = {"archive", "console", "netlog", "pr", "issue", "ci", "sym", "sqlite", "ssh"}
     ws_default = tmp_path / "ws-default"
     ws_default.mkdir()
     core_default = open_core_for_test(ws_default)
     default_schemes = {cap.scheme for cap in core_default.plugin_runtime.resource_capabilities()}
-    assert "archive" not in default_schemes
-    assert "sqlite" not in default_schemes
+    assert optional_schemes.isdisjoint(default_schemes)
 
-    # Enabling archive & sqlite in voidcode.toml works without explicit path overrides.
+    # All optional plugins admit without extra packages, credentials, or path overrides.
     ws_opt = tmp_path / "ws-opt"
     ws_opt.mkdir()
     with zipfile.ZipFile(ws_opt / "demo.zip", "w") as zf:
@@ -79,17 +76,13 @@ def test_optional_bundled_archive_and_sqlite_plugins_default_disabled_and_opt_in
         conn.commit()
     cfg = {
         "schema_version": 1,
-        "plugins": {
-            "archive": {"enabled": True},
-            "sqlite": {"enabled": True},
-        },
+        "plugins": {name: {"enabled": True} for name in OPTIONAL_BUNDLED_PLUGIN_IDS},
     }
     (ws_opt / "voidcode.toml").write_text(dumps_toml(cfg), encoding="utf-8")
     core_opt = register_core(open_core(ws_opt, state_dir=tmp_path / "state-opt"))
     try:
         opt_schemes = {cap.scheme for cap in core_opt.plugin_runtime.resource_capabilities()}
-        assert "archive" in opt_schemes
-        assert "sqlite" in opt_schemes
+        assert optional_schemes <= opt_schemes
     finally:
         core_opt.close()
         discard_core(core_opt)

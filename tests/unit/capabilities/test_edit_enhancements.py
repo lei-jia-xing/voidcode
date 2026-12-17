@@ -1,18 +1,13 @@
-"""Unit tests for whole-line range edits and optional tree-sitter warnings."""
+"""Unit tests for whole-line range edits and exact replacements."""
 
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
 from pathlib import Path
 
-import pytest
-
 from tests.fixtures.fake_services import FakeServices
-from voidcode.capabilities.files import syntax_check
 from voidcode.capabilities.files.edit_tool import EditTool
 from voidcode.capabilities.files.range_edit import RangeEditTool
-from voidcode.capabilities.files.syntax_check import tree_sitter_warnings
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolSuccess
 
@@ -84,41 +79,7 @@ def test_range_edit_whole_line_interval_replaces_lines_and_preserves_crlf(tmp_pa
     assert isinstance(bad, ToolFailure)
 
 
-def test_tree_sitter_parse_warning_warns_without_blocking_or_rewriting(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    @dataclass(frozen=True)
-    class _Point:
-        row: int
-        column: int
-
-    @dataclass(frozen=True)
-    class _Node:
-        type: str
-        has_error: bool
-        is_error: bool
-        is_missing: bool
-        start_point: _Point
-        children: tuple[_Node, ...] = ()
-
-    class _Tree:
-        def __init__(self, root: _Node) -> None:
-            self.root_node = root
-
-    class _Parser:
-        def parse(self, source: bytes) -> _Tree:
-            _ = source
-            bad_leaf = _Node("ERROR", True, True, False, _Point(0, 8), ())
-            root = _Node("module", True, False, False, _Point(0, 0), (bad_leaf,))
-            return _Tree(root)
-
-    monkeypatch.setattr(syntax_check, "_load_parser", lambda lang: _Parser() if lang == "python" else None)
-
-    warnings = tree_sitter_warnings("broken.py", "def bad(:\n    pass\n")
-    assert len(warnings) == 1
-    assert "broken.py:1:9" in warnings[0]
-
+def test_edit_preserves_an_in_progress_change_and_reports_its_actual_hash(tmp_path: Path) -> None:
     target = tmp_path / "broken.py"
     target.write_text("def ok():\n    pass\n", encoding="utf-8")
     broken_source = "def ok(:\n    pass\n"
@@ -135,10 +96,10 @@ def test_tree_sitter_parse_warning_warns_without_blocking_or_rewriting(
         services=_NoopServices(),
     )
     assert isinstance(res, ToolSuccess)
-    # Warn-only, NEVER auto-rewrites broken syntax:
     assert target.read_text(encoding="utf-8") == broken_source
     output = res.output
     assert isinstance(output, TextOutput)
-    assert "Warning: syntax warning (python)" in output.text
+    assert _sha256(target) in output.text
     assert res.body is not None
-    assert "warnings" in res.body.as_payload()
+    assert res.body.as_payload()["content_hash"] == _sha256(target)
+    assert "warnings" not in res.body.as_payload()

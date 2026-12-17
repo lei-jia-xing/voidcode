@@ -407,7 +407,10 @@ never reconstruct a cursor from trimmed display text.
   - Handlers receive `ResourceReaderServices` on a read-only lease that binds
     the registering owner to the caller's session, workspace, revision,
     visible tools and cancellation. `get_state` reads the owner's state.
-  - Unknown schemes raise `ResourceUnavailable`. Unsupported operations raise
+  - Unknown schemes raise `ResourceUnavailable`. An admitted reader with a missing
+    package, executable or grammar raises its subclass `ResourceDependencyUnavailable`
+    with an actionable message. The files tools surface it as an environment
+    diagnostic with reason `resource_dependency_unavailable`. Unsupported operations raise
     `ResourceUnsupported`. Return `None` for a missing resource or scope and
     an empty page for an existing scope with no results. Malformed responses
     raise `ResourceContractError`. Backend failures propagate to the caller.
@@ -422,6 +425,20 @@ never reconstruct a cursor from trimmed display text.
   strings share that byte cap. Honor smaller request limits; when more results
   remain, return a `next_offset` strictly greater than the request's offset.
   Core rejects oversized pages and non-advancing cursors.
+  - `enumeration_page(request, entries, apply_pattern=True)` filters URI suffixes
+    before paging. A sequence reports the filtered count by default. A lazy
+    iterable consumes at most one additional match and leaves the count unknown.
+    Use `ResourceEnumRequest.matches(uri)` to filter earlier during discovery.
+  - A reader that skipped part of its scope can supply `partial_reason` on
+    enumeration or search pages and in `render_text_resource_page` or
+    `render_text_window_page` (up to 512 UTF-8 bytes). The files tools show
+    that reason even with zero matches. Keep `next_offset` for an actual next
+    page. The `search_page` helper marks partial searches as truncated.
+  - `ResourceSearchRequest.matching_lines(text, caller, uri=..., start=1)`
+    accepts a string or an iterable of lines without terminators. It respects
+    literal, regex and case options and checks cancellation. Pass the combined
+    iterator to `search_page` once per scope. Use `request.compile_pattern()`
+    to apply the same matching rules to index entries.
 - Managed service processes (`spawn_service_process` + `write_process` /
   `read_process_output` / `cancel_process` / `list_processes`) run in their own
   foster-owned session group (never the core's group) and stop at runtime
@@ -440,20 +457,14 @@ never reconstruct a cursor from trimmed display text.
   readers and closes stdin, while Core continues draining stdout into the spool.
   Poll `ToolContext.abort_signal` and cancel explicitly; never retain a
   `PluginServices` object past its invocation.
-- Long-running owner drivers: `Plugin.background_action` registers one callback
-  the core runs per claimed background action, outside any model turn. The driver
-  keeps only its `BackgroundContext` (action id, immutable payload, abort event);
-  each `context.invoke(callback)` runs the callback exactly once under a fresh
-  owner/revision-bound lease and commits its staged work atomically, so progress
-  is durable invoke by invoke. Services from one invoke must never escape into
-  another. `PluginServices.invoke_tool` returns a receipt; only the driver may
-  call `context.wait_tool(receipt)`, after that callback lease has returned. See
-  the [typed wait contract](./background-actions.md#awaiting-a-deferred-tool)
-  and [background actions](./background-actions.md) for its result, scope,
-  approval, cancellation, and liveness semantics.
-- Sessions are commit-once ledgers over append-only facts: no fork, undo,
-  revert, or import. `read_only` and approval are SDK invocation contracts
-  over declared effects — not OS isolation.
+  Use `spawn_query_service_process` for a generation-owned service that
+  can operate with a read-only filesystem profile. When a sandbox is
+  configured, Core removes writable roots for the service. Keep user-visible
+  effects on the invoking tool. For example, the [browser plugin](../../src/voidcode/plugins/browser/README.md)
+  declares `EXECUTE` and `NETWORK` for page interactions.
+- Sessions retain append-only facts. Rewind creates a derived branch and
+  preserves the original session. The `read_only` and approval rules apply
+  to declared effects. Operating-system isolation requires a sandbox.
 
 ## 8. Executable diagnostics
 
@@ -464,11 +475,11 @@ Run these in order; each step's failure names the layer at fault.
    definition errors, and strict parsers rejecting the reserved key all
    surface here with no core. Observer/`observed_facts` wiring is
    validated when the runtime loads the registration catalog.
-2. **Catalog** — `voidcode catalog` (plus `--workspace`/`--state-dir` as
+2. **Catalog** — `voidcode rpc catalog` (plus `--workspace`/`--state-dir` as
    needed). Admission failures print the exact refusal: missing source,
    factory error, unknown config key, reserved-name or cross-plugin
    collision.
-3. **Command smoke** — `create-session`, then `invoke <sid> <cmd>
+3. **Command smoke** — `voidcode session new`, then `voidcode rpc invoke <sid> <cmd>
    --arguments '{...}' --expected-revision <rev from catalog>`. Stale
    revision, busy session, missing client capability, schema failure, and
    read-only denial each return their own message; handler input errors
@@ -479,7 +490,7 @@ Run these in order; each step's failure names the layer at fault.
    drives the tool; assert durable behavior (committed state, completion
    event, second dispatch billed), not message wording
    (`tests/integration/test_tally_example.py` is the working template).
-5. **Views** — `views <sid>` renders every contributed view under one
+5. **Views** — `voidcode rpc views <sid>` renders every contributed view under one
    captured revision; a failing view degrades to a `notice` naming the
    view, never a missing payload. Plugin authors keep constructing
    `PluginViewDescriptor(..., data={...})` with plain mappings; clients

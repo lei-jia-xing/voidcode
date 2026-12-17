@@ -283,9 +283,8 @@ def make_ssh_reader(cfg: SshPluginConfig, *, pool: SshSessionPool | None = None)
             raw_lines = raw_lines[:-1]
         paths = [_normalize_emitted_path(line, is_absolute=is_abs) for line in raw_lines if line]
         entries = [ResourceEnumEntry(uri=_format_uri(alias, item)) for item in sorted(paths) if item]
-        if capped:
-            return enumeration_page(request, entries, total_count=None, apply_pattern=True)
-        return enumeration_page(request, entries, apply_pattern=True)
+        reason = "Remote listing reached the output limit. Narrow the directory." if capped else None
+        return enumeration_page(request, entries, apply_pattern=True, partial_reason=reason)
 
     def search_ssh_resources(
         request: ResourceSearchRequest,
@@ -344,7 +343,8 @@ def make_ssh_reader(cfg: SshPluginConfig, *, pool: SshSessionPool | None = None)
                     text=matched.group(3)[:400],
                 )
             )
-        return search_page(request, matches, force_truncated=res.stdout_truncated)
+        reason = "Remote search reached the output limit. Narrow the directory or pattern." if res.stdout_truncated else None
+        return search_page(request, matches, partial_reason=reason)
 
     return ResourceReader(
         scheme="ssh",

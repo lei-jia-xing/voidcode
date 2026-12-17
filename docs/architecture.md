@@ -51,7 +51,7 @@ graph TD
     subgraph Plugins["Bundled plugins (src/voidcode/plugins/)"]
         Files["files · ast_grep · find · eval · exec"]
         Model["providers"]
-        Product["ask · goal · plan · todo · skills · snapshots · review · subagents · loop_guard · btw · compaction · hooks · user_shell · mcp · lsp · web<br/><i>opt-in:</i> archive · sqlite · ssh"]
+        Product["ask · goal · plan · todo · skills · snapshots · review · subagents · loop_guard · btw · compaction · hooks · user_shell · mcp · lsp · web<br/><i>opt-in:</i> archive · browser · forge · repo_map · sqlite · ssh"]
     end
 
     SDK["SDK contracts (src/voidcode/sdk/): plugin · tools · commands · services · provider · hooks · views · invocation · history · queries"]
@@ -135,6 +135,9 @@ Each plugin directory is a Python package admitted by the same rules as a third-
 | `user_shell` | `!` user shell escape (command id `shell`, not a slash command) |
 | `goal` | thread goal tools and `/goal` panel (`goal.set`/`edit`/`pause`/`resume`/`clear` via panel actions or canonical ID) |
 | `archive` | *(optional bundled, disabled by default)* read-only `archive://` zip/tar reader |
+| [`browser`](../src/voidcode/plugins/browser/README.md) | *(optional)* governed Playwright actions and PNG attachments, read-only `console://` and `netlog://` |
+| [`forge`](../src/voidcode/plugins/forge/README.md) | *(optional)* GitHub and GitLab readers for `pr://`, `issue://` and `ci://` |
+| [`repo_map`](../src/voidcode/plugins/repo_map/README.md) | *(optional)* local `sym://` tree-sitter outlines and definition search |
 | `sqlite` | *(optional bundled, disabled by default)* read-only `sqlite://` DB inspector |
 | `ssh` | *(optional bundled, disabled by default)* explicit-allowlist `ssh://` reader and `ssh_exec` tool |
 

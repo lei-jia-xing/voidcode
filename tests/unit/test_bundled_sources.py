@@ -64,6 +64,8 @@ def test_bundled_registry_matches_shipped_plugin_directories() -> None:
     """
     sources = bundled_sources()
     assert set(sources) == set(BUNDLED_PLUGIN_IDS) | set(OPTIONAL_BUNDLED_PLUGIN_IDS)
+    plugins = Path(__file__).resolve().parents[2] / "src" / "voidcode" / "plugins"
+    assert set(sources.values()) == {path.parent for path in plugins.glob("*/__init__.py")}
     for plugin_id, root in sources.items():
         assert root.is_dir(), f"bundled plugin {plugin_id} missing at {root}"
         assert (root / "__init__.py").is_file(), f"bundled plugin {plugin_id} has no __init__.py"

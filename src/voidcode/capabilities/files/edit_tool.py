@@ -42,7 +42,6 @@ from .paths import (
     resolve_target_path,
     summarize_diff,
 )
-from .syntax_check import tree_sitter_warnings
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,7 +52,6 @@ class EditResultBody:
     match_count: int
     diff: str
     content_hash: str | None = None
-    warnings: tuple[str, ...] = ()
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -65,8 +63,6 @@ class EditResultBody:
         }
         if self.content_hash is not None:
             payload["content_hash"] = self.content_hash
-        if self.warnings:
-            payload["warnings"] = list(self.warnings)
         return payload
 
 
@@ -226,20 +222,14 @@ class EditTool(PydanticTool[_EditArgs]):
             )
         replace_file(candidate, final_bytes, expected_content=state.raw)
 
-        syntax_warnings = tree_sitter_warnings(display_path, final_text)
-
         content = "Edit applied successfully."
         if match_count > 1:
             content += f" ({match_count} occurrences replaced)"
         content += f"\nSHA-256 content hash: {final_disk_hash}"
-        for warn in syntax_warnings:
-            content += f"\nWarning: {warn}"
-
-        presentation = "\n".join(f"Warning: {warn}" for warn in syntax_warnings)
 
         return ToolSuccess(
             self.definition.name,
-            output=TextOutput(content, presentation=presentation),
+            output=TextOutput(content, presentation=""),
             changes=(Change(display_path, content_hash=final_disk_hash, scratch=is_local),),
             body=EditResultBody(
                 path=display_path,
@@ -248,7 +238,6 @@ class EditTool(PydanticTool[_EditArgs]):
                 match_count=match_count,
                 diff=diff,
                 content_hash=final_disk_hash,
-                warnings=syntax_warnings,
             ),
         )
 
