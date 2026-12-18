@@ -58,6 +58,8 @@ try:
 except SystemExit as exit:
     assert exit.code == 0, exit.code
 modules = ["voidcode.bootstrap", "voidcode.core.engine", "voidcode.sdk._client_protocol", "voidcode.sdk.ui"]
+if sys.argv[-1] == "--help" or sys.argv[-2:] == ["completions", "bash"]:
+    modules.append("importlib.metadata")
 if sys.argv[-2:] != ["session", "list"]:
     modules.extend(("pydantic", "jsonschema"))
 for module in modules:
@@ -86,6 +88,15 @@ for module in modules:
         payload = json.loads(result.stdout)
         assert payload["revision_id"] == revision_id
         assert payload["events"] == []
+
+
+@pytest.mark.parametrize("flag", ["-V", "--version"])
+def test_cli_version_reports_installed_distribution(flag: str) -> None:
+    from importlib.metadata import version
+
+    result = subprocess.run([sys.executable, "-m", "voidcode", flag], capture_output=True, text=True, check=True, timeout=10)
+    assert result.stdout.strip() == version("voidcode")
+    assert not result.stderr
 
 
 def test_sessions_reads_committed_metadata_with_an_open_writer(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

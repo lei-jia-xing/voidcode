@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from . import __version__
 from ._cli_schema import CLI_SPEC, UNSET, CliCommand, CliOption, CliPositional
 from .sdk.json_values import json_wire_object, own_json_object
 
@@ -43,10 +42,19 @@ def _resolved_default(opt: CliOption, *, suppress_default: bool) -> object:
     return opt.default
 
 
+class _PrintVersion(argparse.Action):
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: object, option_string: str | None = None) -> None:
+        from . import __version__
+
+        _ = namespace, values, option_string
+        print(__version__)
+        parser.exit()
+
+
 def _add_option(target: argparse._ActionsContainer, opt: CliOption, *, suppress_default: bool = False) -> None:
     help_text = opt.help or None
     if opt.action == "version":
-        target.add_argument(*opt.flags, action="version", version=__version__, help=help_text)
+        target.add_argument(*opt.flags, action=_PrintVersion, nargs=0, dest=argparse.SUPPRESS, default=argparse.SUPPRESS, help=help_text)
         return
     dest = opt.dest if opt.dest is not None else _default_dest(opt.flags)
     default_value = _resolved_default(opt, suppress_default=suppress_default)
