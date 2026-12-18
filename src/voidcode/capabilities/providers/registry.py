@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final, Literal, TypeIs
+from typing import Final, Literal, TypeIs, assert_never
 
 type ProviderWire = Literal["openai-completions", "anthropic-messages", "google-generative-ai"]
+type ProviderConfigKind = Literal["openai", "anthropic", "google", "copilot", "endpoint", "openai_compatible"]
 
 
 _WIRES: Final[tuple[ProviderWire, ...]] = ("openai-completions", "anthropic-messages", "google-generative-ai")
@@ -38,10 +39,21 @@ class ProviderTableRow:
 
     id: str
     label: str
-    wire: ProviderWire
+    config_kind: ProviderConfigKind
     default_base_url: str
     env_vars: tuple[str, ...]
     models_dev_keys: tuple[str, ...]
+
+    @property
+    def wire(self) -> ProviderWire:
+        match self.config_kind:
+            case "anthropic":
+                return "anthropic-messages"
+            case "google":
+                return "google-generative-ai"
+            case "openai" | "copilot" | "endpoint" | "openai_compatible":
+                return "openai-completions"
+        assert_never(self.config_kind)
 
 
 def _build_table(rows: tuple[ProviderTableRow, ...]) -> tuple[ProviderTableRow, ...]:
@@ -61,7 +73,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="openai",
             label="OpenAI",
-            wire="openai-completions",
+            config_kind="openai",
             default_base_url="https://api.openai.com/v1",
             env_vars=("OPENAI_API_KEY",),
             models_dev_keys=("openai",),
@@ -73,7 +85,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="anthropic",
             label="Anthropic",
-            wire="anthropic-messages",
+            config_kind="anthropic",
             default_base_url="https://api.anthropic.com",
             env_vars=("ANTHROPIC_API_KEY",),
             models_dev_keys=("anthropic",),
@@ -83,7 +95,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="google",
             label="Google",
-            wire="google-generative-ai",
+            config_kind="google",
             default_base_url="https://generativelanguage.googleapis.com",
             env_vars=("GOOGLE_API_KEY",),
             models_dev_keys=("google",),
@@ -91,7 +103,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="deepseek",
             label="DeepSeek",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.deepseek.com",
             env_vars=("DEEPSEEK_API_KEY",),
             models_dev_keys=("deepseek",),
@@ -102,7 +114,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="xai",
             label="xAI",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.x.ai",
             env_vars=("XAI_API_KEY",),
             models_dev_keys=("xai",),
@@ -112,7 +124,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="qwen",
             label="Qwen",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://dashscope.aliyuncs.com/compatible-mode",
             env_vars=("DASHSCOPE_API_KEY",),
             models_dev_keys=("alibaba-cn",),
@@ -122,7 +134,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="zai",
             label="Z.AI",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.z.ai/api/paas/v4",
             env_vars=("ZAI_API_KEY",),
             models_dev_keys=("zai",),
@@ -132,7 +144,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="zhipuai",
             label="ZhipuAI",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://open.bigmodel.cn/api/paas/v4",
             env_vars=("ZHIPU_API_KEY", "ZAI_API_KEY"),
             models_dev_keys=("zhipuai",),
@@ -141,7 +153,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="moonshot",
             label="Moonshot",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.moonshot.ai",
             env_vars=("MOONSHOT_API_KEY", "KIMI_API_KEY"),
             models_dev_keys=("moonshotai",),
@@ -151,7 +163,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="minimax",
             label="MiniMax",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.minimax.io",
             env_vars=("MINIMAX_API_KEY",),
             models_dev_keys=("minimax",),
@@ -162,7 +174,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="minimax-cn",
             label="MiniMax CN",
-            wire="anthropic-messages",
+            config_kind="anthropic",
             default_base_url="https://api.minimaxi.com/anthropic",
             env_vars=("MINIMAX_CN_API_KEY",),
             models_dev_keys=("minimax-cn",),
@@ -172,7 +184,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="opencode-zen",
             label="OpenCode Zen",
-            wire="openai-completions",
+            config_kind="endpoint",
             default_base_url="https://opencode.ai/inference/openai/v1",
             env_vars=("OPENCODE_API_KEY",),
             models_dev_keys=("opencode",),
@@ -182,7 +194,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="opencode-go",
             label="OpenCode Go",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://opencode.ai/inference/openai/v1",
             env_vars=("OPENCODE_API_KEY",),
             models_dev_keys=("opencode-go",),
@@ -198,7 +210,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="github-copilot",
             label="GitHub Copilot",
-            wire="openai-completions",
+            config_kind="copilot",
             default_base_url="https://api.individual.githubcopilot.com",
             env_vars=("GITHUB_COPILOT_TOKEN",),
             models_dev_keys=("github-copilot",),
@@ -206,7 +218,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="groq",
             label="Groq",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.groq.com/openai/v1",
             env_vars=("GROQ_API_KEY",),
             models_dev_keys=("groq",),
@@ -215,7 +227,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="together",
             label="Together",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.together.ai/v1",
             env_vars=("TOGETHER_API_KEY",),
             models_dev_keys=("togetherai",),
@@ -225,7 +237,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="fireworks",
             label="Fireworks",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.fireworks.ai/inference/v1",
             env_vars=("FIREWORKS_API_KEY",),
             models_dev_keys=("fireworks-ai",),
@@ -233,7 +245,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="mistral",
             label="Mistral",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.mistral.ai/v1",
             env_vars=("MISTRAL_API_KEY",),
             models_dev_keys=("mistral",),
@@ -244,7 +256,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="openrouter",
             label="OpenRouter",
-            wire="openai-completions",
+            config_kind="endpoint",
             default_base_url="https://openrouter.ai/api/v1",
             env_vars=("OPENROUTER_API_KEY",),
             models_dev_keys=(),
@@ -253,7 +265,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="endpoint",
             label="Endpoint",
-            wire="openai-completions",
+            config_kind="endpoint",
             default_base_url="http://127.0.0.1:4000/v1",
             env_vars=("ENDPOINT_API_KEY", "ENDPOINT_BASE_URL"),
             models_dev_keys=(),
@@ -266,7 +278,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="kimi-code",
             label="Kimi For Coding",
-            wire="anthropic-messages",
+            config_kind="anthropic",
             default_base_url="https://api.kimi.com/coding",
             env_vars=("KIMI_CODING_API_KEY",),
             models_dev_keys=(),
@@ -278,7 +290,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="aiand",
             label="ai&",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.aiand.com/v1",
             env_vars=("AIAND_API_KEY",),
             models_dev_keys=("aiand",),
@@ -291,7 +303,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="alibaba-token-plan",
             label="Alibaba Token Plan",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
             env_vars=("ALIBABA_TOKEN_PLAN_API_KEY",),
             models_dev_keys=("alibaba-token-plan",),
@@ -303,7 +315,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="baseten",
             label="Baseten",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://inference.baseten.co/v1",
             env_vars=("BASETEN_API_KEY",),
             models_dev_keys=("baseten",),
@@ -315,7 +327,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="cline-pass",
             label="ClinePass",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.cline.bot/api/v1",
             env_vars=("CLINE_API_KEY",),
             models_dev_keys=("cline-pass",),
@@ -328,7 +340,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="coreweave",
             label="CoreWeave",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.inference.wandb.ai/v1",
             env_vars=("COREWEAVE_API_KEY", "WANDB_API_KEY"),
             models_dev_keys=("wandb",),
@@ -340,7 +352,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="gmi-cloud",
             label="GMI Cloud",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.gmi-serving.com/v1",
             env_vars=("GMI_API_KEY", "GMICLOUD_API_KEY"),
             models_dev_keys=("gmicloud",),
@@ -352,7 +364,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="huggingface",
             label="Hugging Face",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://router.huggingface.co/v1",
             env_vars=("HUGGINGFACE_HUB_TOKEN", "HF_TOKEN"),
             models_dev_keys=("huggingface",),
@@ -364,7 +376,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="kilo",
             label="Kilo Gateway",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.kilo.ai/api/gateway",
             env_vars=("KILO_API_KEY",),
             models_dev_keys=("kilo",),
@@ -376,7 +388,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="novita",
             label="NovitaAI",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.novita.ai/openai/v1",
             env_vars=("NOVITA_API_KEY",),
             models_dev_keys=("novita-ai",),
@@ -388,7 +400,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="nvidia",
             label="Nvidia",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://integrate.api.nvidia.com/v1",
             env_vars=("NVIDIA_API_KEY",),
             models_dev_keys=("nvidia",),
@@ -400,7 +412,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="venice",
             label="Venice AI",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.venice.ai/api/v1",
             env_vars=("VENICE_API_KEY",),
             models_dev_keys=("venice",),
@@ -412,7 +424,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="wafer-serverless",
             label="Wafer",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://pass.wafer.ai/v1",
             env_vars=("WAFER_SERVERLESS_API_KEY", "WAFER_API_KEY"),
             models_dev_keys=("wafer.ai",),
@@ -424,7 +436,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="xiaomi",
             label="Xiaomi",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.xiaomimimo.com/v1",
             env_vars=("XIAOMI_API_KEY",),
             models_dev_keys=("xiaomi",),
@@ -436,7 +448,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="xiaomi-token-plan-ams",
             label="Xiaomi Token Plan (Europe)",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://token-plan-ams.xiaomimimo.com/v1",
             env_vars=("XIAOMI_TOKEN_PLAN_AMS_API_KEY", "XIAOMI_API_KEY"),
             models_dev_keys=("xiaomi-token-plan-ams",),
@@ -448,7 +460,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="xiaomi-token-plan-cn",
             label="Xiaomi Token Plan (China)",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://token-plan-cn.xiaomimimo.com/v1",
             env_vars=("XIAOMI_TOKEN_PLAN_CN_API_KEY", "XIAOMI_API_KEY"),
             models_dev_keys=("xiaomi-token-plan-cn",),
@@ -460,7 +472,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="xiaomi-token-plan-sgp",
             label="Xiaomi Token Plan (Singapore)",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://token-plan-sgp.xiaomimimo.com/v1",
             env_vars=("XIAOMI_TOKEN_PLAN_SGP_API_KEY", "XIAOMI_API_KEY"),
             models_dev_keys=("xiaomi-token-plan-sgp",),
@@ -474,7 +486,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="zenmux",
             label="ZenMux",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://zenmux.ai/api/v1",
             env_vars=("ZENMUX_API_KEY",),
             models_dev_keys=("zenmux",),
@@ -485,7 +497,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="aimlapi",
             label="AI/ML API",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.aimlapi.com/v1",
             env_vars=("AIMLAPI_API_KEY",),
             models_dev_keys=("aimlapi",),
@@ -497,7 +509,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="alibaba-coding-plan",
             label="Alibaba Coding Plan",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://coding-intl.dashscope.aliyuncs.com/v1",
             env_vars=("ALIBABA_CODING_PLAN_API_KEY",),
             models_dev_keys=("alibaba-coding-plan",),
@@ -508,7 +520,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="cerebras",
             label="Cerebras",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.cerebras.ai/v1",
             env_vars=("CEREBRAS_API_KEY",),
             models_dev_keys=("cerebras",),
@@ -519,7 +531,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="chutes",
             label="Chutes",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://llm.chutes.ai/v1",
             env_vars=("CHUTES_API_KEY",),
             models_dev_keys=("chutes",),
@@ -531,7 +543,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="commandcode",
             label="CommandCode",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.commandcode.ai/provider/v1",
             env_vars=("COMMAND_CODE_API_KEY", "COMMANDCODE_API_KEY", "CMD_API_KEY"),
             models_dev_keys=("commandcode",),
@@ -543,7 +555,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="coralbricks",
             label="CoralBricks",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://inference.coralbricks.ai/v1",
             env_vars=("CORAL_API_KEY", "CORALBRICKS_API_KEY"),
             models_dev_keys=("coralbricks",),
@@ -555,7 +567,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="deepinfra",
             label="Deep Infra",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.deepinfra.com/v1/openai",
             env_vars=("DEEPINFRA_API_KEY",),
             models_dev_keys=("deepinfra",),
@@ -567,7 +579,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="inception",
             label="Inception",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.inceptionlabs.ai/v1",
             env_vars=("INCEPTION_API_KEY",),
             models_dev_keys=("inception",),
@@ -579,7 +591,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="liquid",
             label="Architect Inference",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://router.inference.ai.exchange/v1",
             env_vars=("LIQUID_API_KEY",),
             models_dev_keys=("liquid",),
@@ -590,7 +602,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="meta",
             label="Meta",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.meta.ai/v1",
             env_vars=("MODEL_API_KEY", "META_API_KEY", "META_MODEL_API_KEY"),
             models_dev_keys=("meta",),
@@ -602,7 +614,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="modal",
             label="Modal",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://inference.us-west.modal.direct/v1",
             env_vars=("MODAL_PROXY_TOKEN",),
             models_dev_keys=("modal",),
@@ -614,7 +626,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="modular",
             label="Modular",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.modular.com/v1",
             env_vars=("MODULAR_API_KEY",),
             models_dev_keys=("modular",),
@@ -625,7 +637,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="ollama-cloud",
             label="Ollama Cloud",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://ollama.com/v1",
             env_vars=("OLLAMA_CLOUD_API_KEY", "OLLAMA_API_KEY"),
             models_dev_keys=("ollama-cloud",),
@@ -637,7 +649,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="refuseless",
             label="Refuseless",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.refuseless.com/v1",
             env_vars=("REFUSELESS_API_KEY",),
             models_dev_keys=("refuseless",),
@@ -648,7 +660,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="sakana",
             label="Sakana AI",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.sakana.ai/v1",
             env_vars=("SAKANA_API_KEY", "FUGU_API_KEY"),
             models_dev_keys=("sakana",),
@@ -659,7 +671,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="sambanova",
             label="SambaNova",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.sambanova.ai/v1",
             env_vars=("SAMBANOVA_API_KEY",),
             models_dev_keys=("sambanova",),
@@ -671,7 +683,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="scaleway",
             label="Scaleway",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.scaleway.ai/v1",
             env_vars=("SCW_SECRET_KEY", "SCW_API_KEY", "SCALEWAY_API_KEY"),
             models_dev_keys=("scaleway",),
@@ -683,7 +695,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="siliconflow",
             label="SiliconFlow",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.siliconflow.com/v1",
             env_vars=("SILICONFLOW_API_KEY",),
             models_dev_keys=("siliconflow",),
@@ -695,7 +707,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="siliconflow-cn",
             label="SiliconFlow (China)",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.siliconflow.cn/v1",
             env_vars=("SILICONFLOW_CN_API_KEY",),
             models_dev_keys=("siliconflow-cn",),
@@ -707,7 +719,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="stepfun",
             label="StepFun (China)",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.stepfun.com/v1",
             env_vars=("STEPFUN_API_KEY",),
             models_dev_keys=("stepfun",),
@@ -719,7 +731,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="synthetic",
             label="Synthetic",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.synthetic.new/openai/v1",
             env_vars=("SYNTHETIC_API_KEY",),
             models_dev_keys=("synthetic",),
@@ -731,7 +743,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="verda",
             label="Verda",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://inference.verda.com/v1",
             env_vars=("VERDA_INFERENCE_API_KEY",),
             models_dev_keys=("verda",),
@@ -743,7 +755,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="vercel-ai-gateway",
             label="Vercel AI Gateway",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://ai-gateway.vercel.sh/v1",
             env_vars=("AI_GATEWAY_API_KEY", "VERCEL_AI_GATEWAY_API_KEY"),
             models_dev_keys=("vercel",),
@@ -754,7 +766,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="arkanecloud",
             label="ArkaneCloud",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://console.arkanecloud.com/api/v2",
             env_vars=("ARKANECLOUD_API_KEY",),
             models_dev_keys=(),
@@ -765,7 +777,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="charm-hyper",
             label="Charm Hyper",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://hyper.charm.land/v1",
             env_vars=("CHARM_HYPER_API_KEY", "HYPER_API_KEY"),
             models_dev_keys=(),
@@ -776,7 +788,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="firepass",
             label="FirePass",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.fireworks.ai/inference/v1",
             env_vars=("FIREPASS_API_KEY",),
             models_dev_keys=(),
@@ -786,7 +798,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="helmcode",
             label="Helmcode",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.helmcode.com/v1",
             env_vars=("HELMCODE_API_KEY",),
             models_dev_keys=(),
@@ -796,7 +808,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="minimax-code",
             label="MiniMax Code",
-            wire="anthropic-messages",
+            config_kind="anthropic",
             default_base_url="https://api.minimax.io/anthropic",
             env_vars=("MINIMAX_CODE_API_KEY",),
             models_dev_keys=(),
@@ -807,7 +819,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="minimax-code-cn",
             label="MiniMax Code CN",
-            wire="anthropic-messages",
+            config_kind="anthropic",
             default_base_url="https://api.minimaxi.com/anthropic",
             env_vars=("MINIMAX_CODE_CN_API_KEY",),
             models_dev_keys=(),
@@ -817,7 +829,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="moonshotai-cn",
             label="Moonshot AI (China)",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.moonshot.cn/v1",
             env_vars=("MOONSHOT_API_KEY",),
             models_dev_keys=("moonshotai-cn",),
@@ -827,7 +839,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="nanogpt",
             label="NanoGPT",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://nano-gpt.com/api/v1",
             env_vars=("NANO_GPT_API_KEY",),
             models_dev_keys=(),
@@ -837,7 +849,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="otari",
             label="Otari",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.otari.ai/api/v1",
             env_vars=("OTARI_API_KEY",),
             models_dev_keys=(),
@@ -847,7 +859,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="qianfan",
             label="Qianfan",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://qianfan.baidubce.com/v2",
             env_vars=("QIANFAN_API_KEY",),
             models_dev_keys=(),
@@ -858,7 +870,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="qwen-portal",
             label="Qwen Portal",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://portal.qwen.ai/v1",
             env_vars=("QWEN_OAUTH_TOKEN", "QWEN_PORTAL_API_KEY"),
             models_dev_keys=(),
@@ -868,7 +880,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="singularityapi-dev",
             label="SingularityAPI",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.singularityapi.dev/v1",
             env_vars=("SINGULARITYAPI_DEV_API_KEY",),
             models_dev_keys=(),
@@ -878,7 +890,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="singularityapi-tech",
             label="SingularityAPI Tech",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.singularityapi.tech/v1",
             env_vars=("SINGULARITYAPI_TECH_API_KEY",),
             models_dev_keys=(),
@@ -888,7 +900,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="umans",
             label="Umans AI",
-            wire="anthropic-messages",
+            config_kind="anthropic",
             default_base_url="https://api.code.umans.ai",
             env_vars=("UMANS_AI_CODING_PLAN_API_KEY",),
             models_dev_keys=(),
@@ -898,7 +910,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="yolo-auto",
             label="Yolo-Auto",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://yolo-auto.com/v1",
             env_vars=("YOLO_AUTO_API_KEY",),
             models_dev_keys=(),
@@ -908,7 +920,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="zai-coding-cn",
             label="Z.AI Coding Plan (CN)",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://api.z.ai/api/coding/paas/v4",
             env_vars=("ZAI_CODING_CN_API_KEY",),
             models_dev_keys=("zai-coding-plan",),
@@ -918,7 +930,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="zhipu-coding-plan",
             label="Zhipu Coding Plan",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="https://open.bigmodel.cn/api/coding/paas/v4",
             env_vars=("ZHIPU_API_KEY",),
             models_dev_keys=(),
@@ -929,7 +941,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="google-vertex",
             label="Google Vertex AI",
-            wire="google-generative-ai",
+            config_kind="google",
             default_base_url="https://aiplatform.googleapis.com",
             env_vars=("GOOGLE_CLOUD_API_KEY",),
             models_dev_keys=("google-vertex",),
@@ -940,7 +952,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="ollama",
             label="Ollama",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="http://127.0.0.1:11434/v1",
             env_vars=("OLLAMA_API_KEY",),
             models_dev_keys=(),
@@ -950,7 +962,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="lm-studio",
             label="LM Studio",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="http://127.0.0.1:1234/v1",
             env_vars=("LM_STUDIO_API_KEY",),
             models_dev_keys=(),
@@ -960,7 +972,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="llama.cpp",
             label="llama.cpp",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="http://127.0.0.1:8080/v1",
             env_vars=("LLAMA_CPP_API_KEY",),
             models_dev_keys=(),
@@ -970,7 +982,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="vllm",
             label="vLLM",
-            wire="openai-completions",
+            config_kind="openai_compatible",
             default_base_url="http://127.0.0.1:8000/v1",
             env_vars=("VLLM_API_KEY",),
             models_dev_keys=(),
@@ -981,7 +993,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="litellm",
             label="LiteLLM",
-            wire="openai-completions",
+            config_kind="endpoint",
             default_base_url="http://localhost:4000/v1",
             env_vars=("LITELLM_API_KEY",),
             models_dev_keys=(),
@@ -991,7 +1003,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="bifrost",
             label="Bifrost",
-            wire="openai-completions",
+            config_kind="endpoint",
             default_base_url="http://localhost:8080/v1",
             env_vars=("BIFROST_API_KEY",),
             models_dev_keys=(),
@@ -1003,7 +1015,7 @@ PROVIDER_TABLE: Final[tuple[ProviderTableRow, ...]] = _build_table(
         ProviderTableRow(
             id="abliteration",
             label="Abliteration",
-            wire="openai-completions",
+            config_kind="endpoint",
             default_base_url="https://api.abliteration.ai/v1",
             env_vars=("ABLITERATION_API_KEY", "ABLIT_KEY"),
             models_dev_keys=(),
@@ -1029,6 +1041,7 @@ def require_provider_id(provider_id: str, *, source: str) -> str:
 __all__ = [
     "PROVIDER_TABLE",
     "PROVIDER_TABLE_BY_ID",
+    "ProviderConfigKind",
     "ProviderTableRow",
     "ProviderWire",
     "is_provider_wire",

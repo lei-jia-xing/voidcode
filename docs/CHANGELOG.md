@@ -6,6 +6,11 @@ Historical verification entries describe the tree at the time. References to the
 
 ## Unreleased
 
+### Provider configuration and startup
+
+- The provider registry now selects the configuration model for each built-in provider. Admission validates configured entries and loads the model catalog on demand. The `voidcode.toml` format and plugin SDK are unchanged.
+- For code using internal modules, replace `ProviderConfigsPayload.model_validate(data)` with `parse_provider_configs_payload(data, source="providers")` from `voidcode.capabilities.providers.native.config`. Read a built-in entry with `configs.entry(name)`. The canonical provider id is the configuration key. The old `PROVIDER_CONFIG_FIELDS`, `PROVIDER_CONFIG_PAYLOAD_KEYS` and `PROVIDER_WIRES` maps have been removed. Use `PROVIDER_TABLE_BY_ID[name].config_kind` in `voidcode.capabilities.providers.registry` for the configuration type and `.wire` for the protocol.
+
 ### Batches A–E: Core slimming, evals, CLI schema, UX & plugin convergence
 - **Core slimming & surface pruning**: moved `ToolCallLoopGuard` (`plugins/loop_guard`), offline state maintenance (`voidcode.maintenance`), `/rewind` branch summarization (`projections/rewind.py`), provider retries (`capabilities/providers/retry.py`), and scoped approval patterns (`sdk/_approval_patterns.py`) out of `core/`; added `Plugin.before_turn` and `Plugin.context_overflow` hooks. Removed `cron` + `wakeups` and `workflows` + plugin-side `background_actions` while preserving `foreground_composition` (`eval` and `mcp` elicitation) and upgrading SQLite to schema v13 (with `session_search_fts` FTS5 full-text search from v12).
 - **Performance, evals & prompt-cache stability**: cut cold `open_core` startup ~4x via lazy provider/PIL/markdownify/schema validation and cached JSON meta-schema checks (`sdk/_schema_cache.py`); added `scripts/bench_perf.py`, `tests/unit/core/test_prompt_cache_stability.py`, and the out-of-core `evals/` harness (`ledger.py`, `edit_bench.py`, `compaction_bench.py`).

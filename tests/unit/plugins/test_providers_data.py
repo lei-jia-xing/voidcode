@@ -23,6 +23,18 @@ def test_provider_table_ids_are_unique_and_every_row_has_an_endpoint() -> None:
     assert all(row.env_vars for row in PROVIDER_TABLE)
 
 
+def test_provider_registry_drives_admission_for_every_builtin() -> None:
+    from voidcode.capabilities.providers.dispatch import provider_configs
+
+    raw = {row.id.upper(): {"base_url": row.default_base_url, "api_key": "fixture"} for row in PROVIDER_TABLE}
+    configs = provider_configs({"providers": raw})
+    assert not configs.custom
+    assert set(configs.entries) == {row.id for row in PROVIDER_TABLE}
+    for row in PROVIDER_TABLE:
+        entry = configs.entry(row.id)
+        assert entry is not None and entry.base_url == row.default_base_url
+
+
 def test_deepseek_requires_authentic_reasoning_for_tool_calls() -> None:
     rule = thinking_rule_for("deepseek", "deepseek-chat")
 

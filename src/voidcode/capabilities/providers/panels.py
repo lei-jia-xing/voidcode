@@ -17,7 +17,7 @@ from voidcode.sdk.transcript import TranscriptDispatch
 from voidcode.sdk.views import PluginViewDescriptor
 
 from .dispatch import RegisteredProvider
-from .native.model_catalog import static_catalog_model_ids
+from .native.model_catalog import static_catalog_model_count, static_catalog_model_ids
 from .native.naming import canonical_provider_id, provider_label, unknown_provider_id_message
 from .registry import PROVIDER_TABLE, PROVIDER_TABLE_BY_ID, ProviderTableRow, ProviderWire
 
@@ -29,7 +29,10 @@ class ConfiguredProvider:
     name: str
     label: str
     wire: ProviderWire | None
-    models: int
+
+    @property
+    def models(self) -> int:
+        return 0 if self.wire is None else static_catalog_model_count(self.name)
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -64,7 +67,6 @@ def _configured_provider(name: str) -> ConfiguredProvider:
         name=canonical,
         label=provider_label(canonical),
         wire=None if row is None else row.wire,
-        models=len(static_catalog_model_ids(canonical)),
     )
 
 
@@ -209,7 +211,7 @@ class ModelCommand(PydanticCommand[_ModelArgs]):
             provider = self._providers.get(name)
             if provider is None:
                 return CommandResult(status="error", error=unknown_provider_id_message(name))
-            if not static_catalog_model_ids(name):
+            if not static_catalog_model_count(name):
                 if name not in self._configured:
                     return CommandResult(status="error", error=f"provider '{name}' is not configured in this workspace")
                 try:

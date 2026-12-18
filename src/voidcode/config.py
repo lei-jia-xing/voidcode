@@ -424,18 +424,18 @@ def _stored_oauth_resolution(
     """
     explicit_base_url = None if entry is None else entry.base_url
     entry_extra: Mapping[str, object] = {} if entry is None else entry.extra
-    if name in ("google", "google-vertex"):
+    row = PROVIDER_TABLE_BY_ID.get(name)
+    if row is not None and row.config_kind == "google":
         return None, {"auth": {"method": "oauth", "access_token": credential.access}}, None
-    if name == "github-copilot":
+    if row is not None and row.config_kind == "copilot":
         if explicit_base_url is not None:
             base_url_override = None
         else:
             from .capabilities.providers.native.oauth_copilot import copilot_base_url
 
             enterprise_raw = credential.extra.get("enterpriseUrl")
-            row = PROVIDER_TABLE_BY_ID.get(name)
             derived = copilot_base_url(credential.access, enterprise_raw if isinstance(enterprise_raw, str) else None)
-            base_url_override = derived if row is None or derived != row.default_base_url else None
+            base_url_override = derived if derived != row.default_base_url else None
         return None, {"auth": {"method": "oauth", "token": credential.access}}, base_url_override
     if name in ("anthropic", "kimi-code"):
         # Bearer-token providers on the Anthropic wire: send the access token
@@ -457,10 +457,7 @@ def _stored_oauth_resolution(
             if "stream_only" not in entry_extra:
                 updates["stream_only"] = True
         return credential.access, updates, None
-    from .capabilities.providers.native.config import PROVIDER_WIRES
-
-    wire = PROVIDER_WIRES.get(name)
-    if wire is not None and wire.shape in ("openai_compatible", "endpoint"):
+    if row is not None and row.config_kind in ("openai_compatible", "endpoint"):
         return credential.access, {}, None
     raise ValueError(
         f"stored OAuth credential for provider {name!r} has no native auth shape yet; "

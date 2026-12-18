@@ -174,6 +174,11 @@ def static_catalog_model_ids(provider_name: str) -> tuple[str, ...]:
     return tuple(sorted(_load_raw_static_catalog().get(provider_name.strip().lower(), {})))
 
 
+def static_catalog_model_count(provider_name: str) -> int:
+    """Count shipped models without sorting ids or decoding per-model metadata."""
+    return len(_load_raw_static_catalog().get(provider_name.strip().lower(), {}))
+
+
 def catalog_model_limits(provider_name: str, model_name: str) -> ModelContextLimits | None:
     """Neutral context limits for one catalog entry; ``None`` when absent or unadvertised.
 

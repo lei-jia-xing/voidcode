@@ -150,8 +150,6 @@ def test_google_oauth_still_rejects_an_explicit_api_key():
 
 
 def test_provider_config_representations_omit_credentials():
-    from voidcode.capabilities.providers.native.config import ProviderConfigsPayload
-
     secret = "credential-sentinel-do-not-print"
     raw = {
         "openai": {"api_key": secret},
@@ -162,10 +160,9 @@ def test_provider_config_representations_omit_credentials():
         "deepseek": {"api_key": secret},
         "custom": {"gateway": {"api_key": secret}},
     }
-    payload = ProviderConfigsPayload.model_validate(raw)
     configs = _configs(raw)
-    assert secret not in repr(payload)
     assert secret not in repr(configs)
+    assert all(secret not in repr(entry) for entry in (*configs.entries.values(), *configs.custom.values()))
     from voidcode.capabilities.providers.native.config import CopilotProviderConfig, GoogleProviderConfig, OpenAIProviderConfig
 
     openai = configs.entry("openai")
@@ -178,14 +175,17 @@ def test_provider_config_representations_omit_credentials():
     assert copilot.auth.token == secret
 
 
-def test_invalid_provider_config_traceback_omits_credential_input():
+@pytest.mark.parametrize("provider", ["openai", "google", "custom"])
+def test_invalid_provider_config_traceback_omits_credential_input(provider: str):
     import traceback
 
     from voidcode.capabilities.providers.native.config import parse_provider_configs_payload
 
     secret = "credential-sentinel-do-not-print"
-    with pytest.raises(ValueError) as caught:
-        parse_provider_configs_payload({"openai": {"api_key": {"unexpected": secret}}}, source="test")
+    entry = {"api_key": {"unexpected": secret}}
+    raw = {provider: {"gateway": entry} if provider == "custom" else entry}
+    with pytest.raises(ValueError, match=rf"test\.{provider}.*\.api_key") as caught:
+        parse_provider_configs_payload(raw, source="test")
     assert secret not in "".join(traceback.format_exception(caught.value))
 
 

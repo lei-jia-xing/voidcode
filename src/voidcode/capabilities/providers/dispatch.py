@@ -28,8 +28,6 @@ from voidcode.sdk.provider import (
 
 from .native._wire_common import cancelled_events
 from .native.config import (
-    PROVIDER_CONFIG_PAYLOAD_KEYS,
-    PROVIDER_WIRES,
     AnthropicProviderConfig,
     CopilotProviderConfig,
     GoogleProviderConfig,
@@ -54,25 +52,22 @@ from .registry import PROVIDER_TABLE, PROVIDER_TABLE_BY_ID
 #: the core never learns which vendor policy answers it.
 DECLARED_PROVIDER_NAMES: tuple[str, ...] = tuple(sorted(row.id for row in PROVIDER_TABLE))
 
-#: Vendors whose configuration nests its credential under ``auth``. The core's
-#: provider entry carries a flat credential + endpoint, so the plugin maps that
-#: pair into the vendor's own shape before the shape parser validates it.
-_CREDENTIAL_FIELD_BY_PROVIDER: Mapping[str, str] = {"google": "api_key", "google-vertex": "api_key", "github-copilot": "token"}
-
 
 def _entry_payload(provider_name: str, entry: Mapping[str, object]) -> dict[str, object]:
     """One configured provider entry in the vendor's own configuration shape."""
     payload = dict(entry)
-    if provider_name not in _CREDENTIAL_FIELD_BY_PROVIDER:
+    row = PROVIDER_TABLE_BY_ID.get(provider_name)
+    if row is None or row.config_kind not in ("google", "copilot"):
         return payload
     credential = payload.pop("api_key", None)
     if "auth" in payload:
         if credential is not None:
             raise ValueError(f"provider '{provider_name}' must not combine api_key with explicit auth")
         return payload
-    auth: dict[str, object] = {"method": "api_key" if provider_name in ("google", "google-vertex") else "token"}
+    field = "api_key" if row.config_kind == "google" else "token"
+    auth: dict[str, object] = {"method": field}
     if credential is not None:
-        auth[_CREDENTIAL_FIELD_BY_PROVIDER[provider_name]] = credential
+        auth[field] = credential
     payload["auth"] = auth
     return payload
 
@@ -101,11 +96,10 @@ def provider_configs(config: Mapping[str, object]) -> ProviderConfigs:
         if not isinstance(raw_entry, Mapping):
             raise ValueError(f"provider '{name}' config must be an object")
         entry = _entry_payload(name, raw_entry)
-        payload_key = PROVIDER_CONFIG_PAYLOAD_KEYS.get(name)
-        if payload_key is None:
-            custom[name] = entry
+        if name in PROVIDER_TABLE_BY_ID:
+            payload[name] = entry
         else:
-            payload[payload_key] = entry
+            custom[name] = entry
     if custom:
         payload["custom"] = custom
     parsed = parse_provider_configs_payload(payload, source="providers config")
@@ -171,13 +165,13 @@ def _materialize(provider_name: str, configuration: ProviderConfigEntry | None) 
             return OpenCodeGoModelProvider(config=entry).turn_provider()
         case "opencode-zen" | "openai" | "google" | "github-copilot" | "endpoint" | "openrouter" | "opencode-go" | "abliteration":
             raise ValueError(f"provider configuration has the wrong type for {provider_name!r}")
-    wire = PROVIDER_WIRES.get(provider_name)
-    if wire is not None:
-        if wire.shape == "anthropic" and (entry is None or isinstance(entry, AnthropicProviderConfig)):
+    row = PROVIDER_TABLE_BY_ID.get(provider_name)
+    if row is not None:
+        if row.config_kind == "anthropic" and (entry is None or isinstance(entry, AnthropicProviderConfig)):
             from .native.anthropic_native import AnthropicMessagesProvider
 
             return AnthropicMessagesProvider(name=provider_name, config=entry)
-        if wire.shape == "openai_compatible" and (entry is None or isinstance(entry, OpenAICompatibleProviderConfig)):
+        if row.config_kind == "openai_compatible" and (entry is None or isinstance(entry, OpenAICompatibleProviderConfig)):
             from .native.openai_native import OpenAIChatCompletionsProvider
 
             return OpenAIChatCompletionsProvider(name=provider_name, config=openai_compatible_endpoint_config(provider_name, entry))
@@ -238,19 +232,13 @@ class _OAuthProviderTrack:
 
 
 def _extract_raw_access_token(provider_name: str, entry: Mapping[str, object]) -> str | None:
-    if provider_name in ("google", "google-vertex"):
+    row = PROVIDER_TABLE_BY_ID.get(provider_name)
+    if row is not None and row.config_kind in ("google", "copilot"):
         auth = entry.get("auth")
-        if isinstance(auth, Mapping):
-            token = auth.get("access_token")
-            return token if isinstance(token, str) and token else None
-        return None
-    if provider_name == "github-copilot":
-        auth = entry.get("auth")
-        if isinstance(auth, Mapping):
-            token = auth.get("token")
-            return token if isinstance(token, str) and token else None
-        return None
-    key = entry.get("api_key")
+        field = "access_token" if row.config_kind == "google" else "token"
+        key = auth.get(field) if isinstance(auth, Mapping) else None
+    else:
+        key = entry.get("api_key")
     return key if isinstance(key, str) and key else None
 
 
@@ -263,11 +251,12 @@ def _apply_refreshed_oauth_token(
 ) -> dict[str, object]:
     """Update one raw provider config dict with a newly refreshed OAuth access token."""
     updated = dict(entry)
-    if provider_name in ("google", "google-vertex"):
+    row = PROVIDER_TABLE_BY_ID.get(provider_name)
+    if row is not None and row.config_kind == "google":
         updated["api_key"] = None
         updated["auth"] = {"method": "oauth", "access_token": credential.access}
         return updated
-    if provider_name == "github-copilot":
+    if row is not None and row.config_kind == "copilot":
         updated["api_key"] = None
         updated["auth"] = {"method": "oauth", "token": credential.access}
         if not explicit_base_url:

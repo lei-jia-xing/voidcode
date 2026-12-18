@@ -132,6 +132,22 @@ def _configured_names(result: CommandResult) -> list[str]:
 # --- providers ---
 
 
+def test_admission_does_not_read_the_model_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    from voidcode.capabilities.providers.native import model_catalog
+
+    def missing_catalog() -> None:
+        raise FileNotFoundError("missing model catalog")
+
+    monkeypatch.setattr(model_catalog, "_load_raw_static_catalog", missing_catalog)
+    plugin = _plugin()
+    assert _invoke(plugin, "model", _services()).status == "ok"
+    with pytest.raises(FileNotFoundError, match="missing model catalog"):
+        _invoke(plugin, "providers", _services())
+
+    custom = _plugin({"providers": {"custom-api": {"base_url": "http://127.0.0.1:1234/v1"}}})
+    assert _configured_names(_invoke(custom, "providers", _services())) == ["custom-api"]
+
+
 def test_providers_joins_the_configured_entries_with_the_shipped_table() -> None:
     result = _invoke(_plugin(), "providers", _services())
 

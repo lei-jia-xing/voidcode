@@ -3,11 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from ..registry import PROVIDER_TABLE, PROVIDER_TABLE_BY_ID
-from .config import (
-    PROVIDER_WIRES,
-    CopilotProviderConfig,
-    ProviderEndpointConfig,
-)
+from .config import CopilotProviderConfig, ProviderEndpointConfig
 
 # Vendor defaults for the providers whose wire is the OpenAI chat protocol, read
 # from the provider table: OpenAI itself, Copilot, and every shared
@@ -16,9 +12,7 @@ from .config import (
 # config that names no ``base_url`` for one of them is rejected instead of
 # guessed at.
 _DEFAULT_OPENAI_WIRE_BASE_URLS: dict[str, str] = {
-    provider_id: PROVIDER_TABLE_BY_ID[provider_id].default_base_url
-    for provider_id, wire in PROVIDER_WIRES.items()
-    if wire.shape in ("openai", "copilot", "openai_compatible")
+    row.id: row.default_base_url for row in PROVIDER_TABLE if row.config_kind in ("openai", "copilot", "openai_compatible")
 }
 
 # Vendor defaults for the providers whose wire is the Anthropic Messages
