@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter
+import pytest
+from pydantic import Field, JsonValue, TypeAdapter
 
 from tests.fixtures.fake_services import FakeServices
+from voidcode.core.plugins import EffectiveTool
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand
 from voidcode.sdk.invocation import ToolContext
@@ -82,6 +85,47 @@ def test_tool_model_drives_schema_parsing_and_typed_rejection() -> None:
     assert failure.diagnostics.kind == "tool_input_validation"
     assert failure.diagnostics.details["reason"] == "invalid_arguments"
     assert "count" in failure.error
+
+
+def test_inferred_schema_is_reused_without_sharing_mutable_data() -> None:
+    calls = 0
+
+    def describe_count(schema: dict[str, JsonValue]) -> None:
+        nonlocal calls
+        calls += 1
+        schema["description"] = "Number of items"
+
+    class DescribedArgs(_CountArgs):
+        count: int = Field(ge=1, le=3, json_schema_extra=describe_count)
+
+    class DescribedTool(_CountTool):
+        args_model = DescribedArgs
+        definition = ToolDefinition(name="described", description="Count items.")
+
+    tool = DescribedTool()
+    schema = tool.argument_schema()
+    schema["properties"]["count"]["description"] = "Changed by caller"
+    EffectiveTool(tool.definition, tool, "fixture", "described")
+    assert tool.argument_schema()["properties"]["count"]["description"] == "Number of items"
+    assert calls == 1
+
+
+def test_inferred_schema_does_not_mask_a_changed_model_or_definition() -> None:
+    class InferredTool(_CountTool):
+        definition = ToolDefinition(name="inferred", description="Count items.")
+
+    class NamedArgs(_CountArgs):
+        name: str
+
+    tool = InferredTool()
+    wrong = replace(tool.definition, input_schema={"type": "object"})
+    with pytest.raises(ValueError, match="must match its Pydantic declaration"):
+        EffectiveTool(wrong, tool, "fixture", "inferred")
+
+    tool.args_model = NamedArgs
+    assert tool.argument_schema() == NamedArgs.model_json_schema()
+    with pytest.raises(ValueError, match="must match its Pydantic declaration"):
+        EffectiveTool(tool.definition, tool, "fixture", "inferred")
 
 
 def test_command_model_drives_schema_parsing_and_typed_rejection() -> None:

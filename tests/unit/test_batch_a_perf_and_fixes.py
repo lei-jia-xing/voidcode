@@ -12,7 +12,7 @@ from voidcode.capabilities.files.glob_tool import GlobTool
 from voidcode.capabilities.files.grep_tool import GrepTool
 from voidcode.core.storage.store import SqliteStore
 from voidcode.plugins.compaction.compaction_plugin import CompactionConfig, compaction_observer
-from voidcode.sdk import ProviderTokenUsage, ToolCall, ToolFailure, ToolSuccess, UsageFact
+from voidcode.sdk import ProviderTokenUsage, TextOutput, ToolCall, ToolFailure, ToolSuccess, UsageFact
 from voidcode.sdk.testing import make_tool_context
 
 
@@ -28,10 +28,11 @@ with open_core(ws, state_dir=Path({str(tmp_path / "state")!r})) as core:
     limits = core.plugin_runtime.provider_model_limits("openai", "gpt-4o")
     assert limits is not None and limits.context_window is not None
 
-for heavy in ("openai", "anthropic", "google.genai", "PIL", "markdownify"):
+for heavy in ("openai", "anthropic", "google.genai", "PIL", "markdownify", "httpx", "httpcore", "voidcode.capabilities.providers.native.oauth_flows"):
     assert heavy not in sys.modules, f"{{heavy}} was eagerly imported during open_core"
 """
-    subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=30, check=True)
+    env = {**os.environ, "XDG_STATE_HOME": str(tmp_path / "xdg")}
+    subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, timeout=30, check=True)
 
 
 def test_grep_skips_oversized_lines_in_directory_search_but_errors_on_direct_file(tmp_path: Path) -> None:
@@ -48,6 +49,7 @@ def test_grep_skips_oversized_lines_in_directory_search_but_errors_on_direct_fil
     payload = dir_res.body.as_payload()
     assert payload["match_count"] == 1
     assert payload["skipped_long_lines"] == 1
+    assert isinstance(dir_res.output, TextOutput)
     assert "Skipped 1 file(s) containing lines longer" in dir_res.output.text
 
     file_res = tool.invoke(ToolCall("grep", {"path": "minified.js", "pattern": "NEEDLE"}), context=ctx, services=services)

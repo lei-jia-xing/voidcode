@@ -5,7 +5,8 @@ VoidCode uses Python tests (`pytest`) orchestrated by `mise` to defend core cont
 Ruff lint covers source and test Python: `mise run lint` checks `src`, `scripts`,
 `examples` and `evals`, while `mise run test:lint` checks `tests`. The commit
 hook, CI and `mise run typecheck` use the same ty scope in `pyproject.toml`.
-It covers `src`, `evals`, `scripts` and the payload adapter type assertions.
+It covers `src`, `evals`, `scripts`, shared fixtures in `tests/fixtures` and all
+SDK contract tests in `tests/unit/sdk`.
 
 ## Performance measurements
 

@@ -9,14 +9,14 @@ from tests.fixtures.core_factory import governance_host, tool_snapshot
 from voidcode.core.engine.governance import ToolGovernance, _deferred_stub
 from voidcode.core.execution import _Cursor, _Execution
 from voidcode.core.plugins import EffectiveTool, PluginRuntime
-from voidcode.core.storage.store import SessionRecord, SessionStatus
+from voidcode.core.storage.store import SessionRecord, SessionStatus, canonical_json
 from voidcode.sdk.codec import decode_tool_definition, encode_tool_definition
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.tools import ToolDefinition, ToolEffect
 
 _DEFERRED = ToolDefinition(
     name="probe_tool",
-    description="Probe with a word.",
+    description="Probe with a word. 查询",
     input_schema={
         "type": "object",
         "properties": {"word": {"type": "string"}},
@@ -110,6 +110,7 @@ def test_visible_tools_stubs_deferred_until_documented(tmp_path: Path) -> None:
     assert before_by_name["probe_tool"].input_schema == {"type": "object"}
     assert "tool://probe_tool" in before_by_name["probe_tool"].description
     assert before_by_name["inspect_resource"] == _RESOURCE_READER
+    assert snapshot.catalog.tool_schema_characters(before) == sum(len(canonical_json(encode_tool_definition(tool))) for tool in before)
 
     digest = snapshot.catalog.bindings[_DEFERRED.name].digest
     stale = SimpleNamespace(event_type="core.tool_completed", payload={"documented_tool_digest": "old-binding"})
@@ -117,9 +118,9 @@ def test_visible_tools_stubs_deferred_until_documented(tmp_path: Path) -> None:
     assert governance.model_tools(_execution(tmp_path, [stale, unrelated]), snapshot, snapshot.catalog) == before
 
     loaded = SimpleNamespace(event_type="core.tool_completed", payload={"documented_tool_digest": digest})
-    after = {tool.name: tool for tool in governance.model_tools(_execution(tmp_path, [loaded]), snapshot, snapshot.catalog)}
-    assert after["probe_tool"].input_schema == _DEFERRED.input_schema
-    assert after["probe_tool"].description == _DEFERRED.description
+    after = governance.model_tools(_execution(tmp_path, [loaded]), snapshot, snapshot.catalog)
+    assert after == (_DEFERRED, _RESOURCE_READER)
+    assert snapshot.catalog.tool_schema_characters(after) == sum(len(canonical_json(encode_tool_definition(tool))) for tool in after)
 
 
 def test_deferred_tools_advertise_full_contract_without_visible_resource_reader(tmp_path: Path) -> None:

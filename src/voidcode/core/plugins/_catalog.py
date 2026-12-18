@@ -44,11 +44,6 @@ from ._contracts import EffectiveTool, PluginSource
 from ._state import PluginState
 
 
-def _check_model_schema(owner: str, name: str, declared: Mapping[str, object], generated: Mapping[str, object]) -> None:
-    if json_wire_object(declared) != json_wire_object(generated):
-        raise ValueError(f"Plugin {owner} {name} argument schema must match its Pydantic declaration")
-
-
 def _schema_accepts_string(schema: object) -> bool:
     if not isinstance(schema, Mapping):
         return False

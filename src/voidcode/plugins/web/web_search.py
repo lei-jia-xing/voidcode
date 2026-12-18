@@ -6,10 +6,9 @@ import logging
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import ClassVar, final
+from typing import TYPE_CHECKING, ClassVar, final
 from urllib.parse import quote
 
-import httpx
 from pydantic import Field, field_validator
 
 from voidcode.capabilities.http_body import (
@@ -35,6 +34,9 @@ from voidcode.sdk.tools import (
     ToolResult,
     ToolSuccess,
 )
+
+if TYPE_CHECKING:
+    import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +123,8 @@ class _SearchFailure(str):
 
 def _bounded_http_error(label: str, exc: httpx.HTTPError) -> _SearchFailure:
     """One bounded failure sentence per transport fault; raw details stay in the log."""
+    import httpx
+
     if isinstance(exc, httpx.TimeoutException):
         logger.warning("%s search timed out", label, exc_info=True)
         return _SearchFailure(f"{label} search timed out.", timed_out=True)
@@ -142,6 +146,8 @@ def _post_json(
     label: str,
     is_cancelled: Callable[[], bool],
 ) -> tuple[object, str | None]:
+    import httpx
+
     if is_cancelled():
         raise _SearchCancelled
     try:
@@ -162,6 +168,8 @@ def _get_json(
     label: str,
     is_cancelled: Callable[[], bool],
 ) -> tuple[object, str | None]:
+    import httpx
+
     if is_cancelled():
         raise _SearchCancelled
     try:

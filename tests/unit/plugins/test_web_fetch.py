@@ -567,7 +567,7 @@ def test_webfetch_disables_proxy_environment(tool_context: ToolContext, monkeypa
         seen["transport"] = kwargs["transport"]
         return original(transport=transport, trust_env=False)
 
-    monkeypatch.setattr("voidcode.plugins.web.web_fetch.httpx.Client", factory)
+    monkeypatch.setattr(httpx, "Client", factory)
     services = FakeServices()
     result = _ok(tool_context, services, "http://example.com/page")
 

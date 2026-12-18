@@ -16,7 +16,6 @@ from voidcode.sdk.services.common import SQLITE_INT_MAX
 
 from ...sdk._approval_patterns import matches_approval_policy_pattern
 from ...sdk._client_run_models import ApprovalPolicyRule
-from ...sdk.codec import encode_tool_definition
 from ...sdk.hooks import (
     RequestWindow,
     ToolOutputReplacement,
@@ -29,7 +28,7 @@ from ...sdk.hooks import (
 )
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object, own_json_object
-from ...sdk.provider import ProviderAbortSignal, ProviderMessage
+from ...sdk.provider import ProviderAbortSignal, ProviderTurnRequest
 from ...sdk.tools import (
     AttachmentOutput,
     CompositeOutput,
@@ -52,7 +51,7 @@ from .._snapshot_contracts import ToolSnapshot
 from ..events import EventType
 from ..execution import HookTransform, RewriteStep, _Execution
 from ..plugins import CatalogSnapshot, EffectiveTool, LeaseContext
-from ..storage.store import EventDraft, SessionRecord, SqliteStore, canonical_json
+from ..storage.store import EventDraft, SessionRecord, SqliteStore
 
 if TYPE_CHECKING:
     from ..commit_pipeline import CommitPipeline
@@ -162,15 +161,7 @@ def _hook_event(
     return EventDraft(EventType.HOOK_INVOKED, "core", "plugin", payload)
 
 
-def tool_schema_characters(tools: tuple[ToolDefinition, ...]) -> int:
-    """Characters of the core-side neutral tool encoding this dispatch advertises."""
-    return sum(len(canonical_json(encode_tool_definition(tool))) for tool in tools)
-
-
-def request_window(
-    messages: tuple[ProviderMessage, ...],
-    tools: tuple[ToolDefinition, ...],
-) -> RequestWindow:
+def request_window(request: ProviderTurnRequest, *, tool_schema_characters: int) -> RequestWindow:
     """Measure the request exactly as it is about to be sent (core truth, no estimates).
 
     Per-segment facts are character counts and digests of the literal strings, so a client
@@ -179,7 +170,7 @@ def request_window(
     """
     segments: list[WindowSegment] = []
     message_characters = 0
-    for message in messages:
+    for message in request.messages:
         content = message.content or ""
         characters = len(content)
         message_characters += characters
@@ -196,12 +187,11 @@ def request_window(
                 cache_scope=message.cache_scope,
             )
         )
-    schema_chars = tool_schema_characters(tools)
     return RequestWindow(
         message_characters=message_characters,
-        tool_schema_characters=schema_chars,
+        tool_schema_characters=tool_schema_characters,
         segments=tuple(segments),
-        tool_count=len(tools),
+        tool_count=len(request.available_tools),
     )
 
 

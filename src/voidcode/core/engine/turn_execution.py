@@ -61,7 +61,6 @@ from ._turn_provider import (
 from ._turn_provider import (
     _resolve_overlay_overrides as _resolve_overlay_overrides,
 )
-from .governance import request_window
 from .reload import pending_reload
 
 
@@ -621,7 +620,6 @@ class TurnDriver:
                     setup = self._dispatch_setup(execution, dispatch_snapshot, session_abort=session_abort, default_abort=default_abort)
                     if isinstance(setup, CoreResult):
                         return setup
-                    window = request_window(setup.request.messages, setup.request.available_tools)
                     allocation = execution.projection_allocation
                     allocation_payload: dict[str, object] | None = None
                     if allocation is not None:
@@ -643,7 +641,7 @@ class TurnDriver:
                                     "logical_turn": execution.cursor.logical_turn,
                                     # Measured inventory of this exact request: a client
                                     # panel reads facts here instead of estimating tokens.
-                                    "request_window": window.as_payload(),
+                                    "request_window": setup.window.as_payload(),
                                     "tool_catalog_digest": setup.catalog_digest,
                                     # The sizing decision behind the tool projections above.
                                     "projection_allocation": allocation_payload,

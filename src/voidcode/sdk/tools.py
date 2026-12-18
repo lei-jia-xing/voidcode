@@ -55,7 +55,7 @@ from ._tool_outputs import (
 from .arguments import validation_error_message
 from .icons import Icon
 from .invocation import ToolContext
-from .json_values import decode_payload, json_wire_object, own_json_object
+from .json_values import decode_payload, json_wire_object, model_adapter, own_json_object
 from .services import ArtifactReference, ArtifactServices, PluginServices, ToolSourceServices
 from .services.common import SHA256_PATTERN
 from .ui import UiViewData
@@ -516,14 +516,21 @@ class PydanticTool[Args](ABC):
 
     args_model: type[Args] | None = None
     args_adapter: TypeAdapter[Args] | None = None
+    _inferred_schema: tuple[TypeAdapter[Args], Mapping[str, object]] | None = None
 
     def __init_subclass__(cls, **kwargs: object) -> None:
         super().__init_subclass__(**kwargs)
         raw_def = cls.__dict__.get("definition")
-        if isinstance(raw_def, ToolDefinition) and not raw_def.input_schema and (cls.args_model is not None or cls.args_adapter is not None):
-            adapter = cls.args_adapter if cls.args_adapter is not None else TypeAdapter(cls.args_model)
-            schema = {"type": "object", **adapter.json_schema()}
-            cls.definition = replace(raw_def, input_schema=schema)
+        if not isinstance(raw_def, ToolDefinition) or raw_def.input_schema:
+            return
+        adapter = cls.args_adapter
+        if adapter is None:
+            if cls.args_model is None:
+                return
+            adapter = model_adapter(cls.args_model)
+        cls.definition = replace(raw_def, input_schema={"type": "object", **adapter.json_schema()})
+        # Keep the inferred schema independent of any later definition or adapter override.
+        cls._inferred_schema = adapter, cls.definition.input_schema
 
     @property
     @abstractmethod
@@ -534,10 +541,13 @@ class PydanticTool[Args](ABC):
             return self.args_adapter
         if self.args_model is None:
             raise TypeError(f"Tool {self.definition.name} declares no argument model")
-        return TypeAdapter(self.args_model)
+        return model_adapter(self.args_model)
 
     def argument_schema(self) -> dict[str, Any]:
-        return {"type": "object", **self.argument_adapter().json_schema()}
+        adapter = self.argument_adapter()
+        if self._inferred_schema is not None and self._inferred_schema[0] is adapter:
+            return json_wire_object(self._inferred_schema[1])
+        return {"type": "object", **adapter.json_schema()}
 
     def parse_call_arguments(self, call: ToolCall) -> Args | ToolFailure:
         """Validate tool call arguments against the declared schema or model."""

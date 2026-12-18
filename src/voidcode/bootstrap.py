@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from ._paths import state_directory as state_directory
 from .auth_store import AuthStore, auth_path
+from .capabilities.providers.native.credentials import Credential, OAuthCredential
 from .config import (
     CONFIG_FILE_NAME,
     PLUGIN_ID_PATTERN,
@@ -233,6 +234,31 @@ def _factory_config(plugin_config: Mapping[str, object], providers: Mapping[str,
     return merged
 
 
+def _live_credentials(config: Config) -> tuple[dict[str, Credential], dict[str, object] | None]:
+    """Refresh stored tokens before admission and track the ones the session will use."""
+    auth_file = auth_path()
+    store = AuthStore(auth_file)
+    stored = store.read_all()
+    if not any(isinstance(credential, OAuthCredential) for credential in stored.values()):
+        return stored, None
+
+    from .capabilities.providers.native.oauth_flows import FLOWS, refresh_stored_credentials
+
+    stored = refresh_stored_credentials(store, stored)
+    tracks: dict[str, dict[str, object]] = {}
+    for name, credential in stored.items():
+        if not isinstance(credential, OAuthCredential) or name not in FLOWS:
+            continue
+        entry = config.providers.get(name)
+        if entry is not None and ("api_key" in entry.model_fields_set or "auth" in entry.extra):
+            continue
+        tracks[name] = {
+            "expires": credential.expires,
+            "explicit_base_url": entry is not None and entry.base_url is not None,
+        }
+    return stored, {"auth_store_path": str(auth_file), "providers": tracks} if tracks else None
+
+
 def _plugin_inputs(
     config: Config,
     *,
@@ -246,37 +272,8 @@ def _plugin_inputs(
     discovered = discover_plugin_entries(workspace) if discover_plugins else None
     entries = merged_entries(config, bundled_sources, discovered)
     provider_entry = entries.get("providers")
-    # Stored logins are live credentials like environment keys: a recorded
-    # admission (use_environment=False) never reads them, and the resolved
-    # value is captured into that revision's private snapshot. An expired
-    # OAuth credential is refreshed under the store lock before resolution;
-    # a failed refresh fails admission visibly instead of dispatching on a
-    # dead token.
-    stored_credentials = None
-    oauth_refresh_payload: dict[str, object] | None = None
-    if use_environment:
-        from .capabilities.providers.native.credentials import OAuthCredential
-        from .capabilities.providers.native.oauth_flows import FLOWS, refresh_stored_credentials
-
-        auth_file = auth_path()
-        store = AuthStore(auth_file)
-        stored_credentials = refresh_stored_credentials(store, store.read_all())
-        oauth_tracks: dict[str, dict[str, object]] = {}
-        for name, credential in stored_credentials.items():
-            if not isinstance(credential, OAuthCredential) or name not in FLOWS:
-                continue
-            cfg_entry = config.providers.get(name)
-            if cfg_entry is not None and ("api_key" in cfg_entry.model_fields_set or "auth" in cfg_entry.extra):
-                continue
-            oauth_tracks[name] = {
-                "expires": credential.expires,
-                "explicit_base_url": cfg_entry is not None and cfg_entry.base_url is not None,
-            }
-        if oauth_tracks:
-            oauth_refresh_payload = {
-                "auth_store_path": str(auth_file),
-                "providers": oauth_tracks,
-            }
+    # Recorded admissions use the private snapshot and never read live credentials.
+    stored_credentials, oauth_refresh_payload = _live_credentials(config) if use_environment else (None, None)
     providers = resolve_providers(
         config,
         use_environment=use_environment,

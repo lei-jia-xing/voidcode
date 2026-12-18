@@ -161,6 +161,7 @@ class EffectiveTool:
     owner: str
     target_id: str
     digest: str = field(init=False)
+    definition_characters: int = field(init=False)
     validator: Validator | None = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -176,7 +177,9 @@ class EffectiveTool:
                 except jsonschema.SchemaError as exc:
                     raise ValueError(f"Plugin {self.owner} tool {definition.name} has an invalid {kind} schema: {exc.message}") from exc
         validator = jsonschema.Draft202012Validator(schema, registry=Registry()) if schema else None
-        payload = {"owner": self.owner, "target_id": self.target_id, "definition": encode_tool_definition(definition)}
+        encoded = encode_tool_definition(definition)
+        payload = {"owner": self.owner, "target_id": self.target_id, "definition": encoded}
+        object.__setattr__(self, "definition_characters", len(canonical_json(encoded)))
         object.__setattr__(self, "validator", validator)
         object.__setattr__(self, "digest", hashlib.sha256(canonical_json(payload).encode()).hexdigest())
 
@@ -193,6 +196,14 @@ class CatalogSnapshot:
     queries: tuple[str, ...]
     observers: tuple[ObserverCatalogEntry, ...]
     hooks: tuple[HookCatalogEntry, ...]
+
+    def tool_schema_characters(self, tools: tuple[ToolDefinition, ...]) -> int:
+        """Count full definitions at admission and measure deferred stubs as advertised."""
+        total = 0
+        for tool in tools:
+            binding = self.visible[tool.name]
+            total += binding.definition_characters if tool is binding.definition else len(canonical_json(encode_tool_definition(tool)))
+        return total
 
     @property
     def digest(self) -> str:

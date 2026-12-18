@@ -5,8 +5,10 @@ from __future__ import annotations
 import time
 import zlib
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 _STREAM_CHUNK_BYTES = 16 * 1024
 

@@ -9,10 +9,9 @@ import time
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, ClassVar, final
+from typing import TYPE_CHECKING, Any, ClassVar, final
 from urllib.parse import urljoin, urlsplit
 
-import httpx
 from pydantic import Field, field_validator
 
 from voidcode.capabilities.http_body import (
@@ -24,7 +23,6 @@ from voidcode.capabilities.http_body import (
     UnsupportedEncodingError,
     read_bounded_http_bytes,
 )
-from voidcode.capabilities.network import PinnedPublicTransport, RestrictedNetworkError, UnresolvableHostError, resolve_public_ips, safe_log_url
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
@@ -42,6 +40,9 @@ from voidcode.sdk.tools import (
     ToolResult,
     ToolSuccess,
 )
+
+if TYPE_CHECKING:
+    import httpx
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +76,11 @@ def _allow_local_network_fetch() -> bool:
 
 
 def _open_fetch_client() -> httpx.Client:
+    import httpx
+
     if not _allow_local_network_fetch():
+        from voidcode.capabilities.network import PinnedPublicTransport
+
         return httpx.Client(timeout=TIMEOUT_SECONDS, follow_redirects=False, trust_env=False, transport=PinnedPublicTransport())
     return httpx.Client(timeout=TIMEOUT_SECONDS, follow_redirects=False, trust_env=False)
 
@@ -119,6 +124,8 @@ def _validated_url(value: str) -> str:
     ``httpx.URL`` is the parser the request itself uses, so validation and
     dispatch cannot disagree about the scheme, authority, or control bytes.
     """
+    import httpx
+
     # Check the raw value: ``str.strip()`` would otherwise hide a trailing newline.
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in value):
         raise ValueError("url must be a valid http(s) URL")
@@ -136,6 +143,8 @@ def _validated_url(value: str) -> str:
     if not url.host:
         raise ValueError("url must include a host")
     if not _allow_local_network_fetch():
+        from voidcode.capabilities.network import resolve_public_ips
+
         resolve_public_ips(url.host)
     return str(url)
 
@@ -338,6 +347,10 @@ class WebFetchTool(PydanticTool[WebFetchArgs]):
     )
 
     def invoke_args(self, args: WebFetchArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        import httpx
+
+        from voidcode.capabilities.network import RestrictedNetworkError, UnresolvableHostError, safe_log_url
+
         requested_url = args.url
         tool_name = self.definition.name
         if _is_cancelled(context):

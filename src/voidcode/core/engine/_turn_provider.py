@@ -10,7 +10,7 @@ from typing import Literal
 from uuid import uuid4
 
 from ...sdk.codec import encode_provider_result
-from ...sdk.hooks import ContextContribution, TurnAbort
+from ...sdk.hooks import ContextContribution, RequestWindow, TurnAbort
 from ...sdk.provider import (
     ProviderDoneReason,
     ProviderExecutionError,
@@ -33,7 +33,7 @@ from ..storage.store import (
     SessionStatus,
 )
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult, TurnExecutionHost, TurnExecutionSnapshot
-from .governance import tool_schema_characters
+from .governance import request_window
 
 MAX_PAUSED_TURN_CONTINUATIONS = 4
 
@@ -61,6 +61,7 @@ class _ProviderDispatch:
     """One admitted provider dispatch: the request plus its billing identity."""
 
     request: ProviderTurnRequest
+    window: RequestWindow
     catalog_digest: str
     provider_name: str
     model_name: str
@@ -243,7 +244,7 @@ def setup_provider_dispatch(
     try:
         catalog = host.governance.catalog(execution, dispatch_snapshot, refresh=True)
         visible_tools = host.governance.model_tools(execution, dispatch_snapshot, catalog)
-        schema_chars = tool_schema_characters(visible_tools)
+        schema_chars = catalog.tool_schema_characters(visible_tools)
         messages = host.context_projection.messages(
             execution,
             model=model,
@@ -303,6 +304,7 @@ def setup_provider_dispatch(
 
     return _ProviderDispatch(
         request=request,
+        window=request_window(request, tool_schema_characters=schema_chars),
         catalog_digest=catalog.digest,
         provider_name=provider_name,
         model_name=model_name,

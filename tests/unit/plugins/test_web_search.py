@@ -81,7 +81,8 @@ def _mock_transport(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Re
     client_type = httpx.Client
     transport = httpx.MockTransport(handler)
     monkeypatch.setattr(
-        "voidcode.plugins.web.web_search.httpx.Client",
+        httpx,
+        "Client",
         lambda *args, **kwargs: client_type(*args, transport=transport, **kwargs),
     )
 
@@ -721,7 +722,7 @@ def test_websearch_disables_proxy_environment(tool_context: ToolContext, monkeyp
         seen["trust_env"] = trust_env
         return original(timeout=timeout, transport=transport, trust_env=trust_env)
 
-    monkeypatch.setattr("voidcode.plugins.web.web_search.httpx.Client", factory)
+    monkeypatch.setattr(httpx, "Client", factory)
     result = _run_search(tool_context, {"query": "test"})
 
     assert isinstance(result, ToolSuccess)
