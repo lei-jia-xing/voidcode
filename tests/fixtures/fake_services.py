@@ -18,6 +18,7 @@ from voidcode.core.history_renderer import HistoryPage
 from voidcode.core.storage.store import StoredEvent
 from voidcode.core.transcript import context_records
 from voidcode.sdk._ask_models import AskRequestDraft
+from voidcode.sdk.commands import CommandDescriptor
 from voidcode.sdk.foreground import CompositionDraft
 from voidcode.sdk.hooks import FactPage, PluginFact
 from voidcode.sdk.json_values import json_wire_object, own_json_object
@@ -41,9 +42,12 @@ from voidcode.sdk.services import (
     ChildOutcome,
     ChildPublicationDraft,
     ChildSendReceipt,
+    ConfigSummary,
     DescendantNode,
     EventView,
     EvictedJob,
+    HookCatalogEntry,
+    ObserverCatalogEntry,
     OverlayState,
     ParentSendReceipt,
     PluginBudget,
@@ -60,8 +64,10 @@ from voidcode.sdk.services import (
     StructuredQueryParseError,
     ToolInvocationReceipt,
 )
-from voidcode.sdk.tools import ToolDefinition
+from voidcode.sdk.tools import ToolDefinition, ToolVisibility
+from voidcode.sdk.trace import SessionTraceReport
 from voidcode.sdk.transcript import ContextHistory, TranscriptEntry, TranscriptPage
+from voidcode.sdk.views import ViewCatalogEntry
 
 
 def _event_size(event: object) -> int:
@@ -629,9 +635,9 @@ class FakeServices(PluginServices):
     def tool_definition(self, name: str) -> ToolDefinition | None:
         if name in self.unavailable_tools:
             return None
-        return self.tool_definitions.get(name, ToolDefinition(name=name, description="Test capability"))
+        return self.tool_definitions.get(name)
 
-    def tool_definition_status(self, name: str) -> str:
+    def tool_definition_status(self, name: str) -> ToolVisibility:
         if name in self.unavailable_tools:
             return "invisible"
         if name in self.tool_definitions:
@@ -641,19 +647,31 @@ class FakeServices(PluginServices):
     def list_tools(self) -> tuple[ToolDefinition, ...]:
         return tuple(d for n, d in self.tool_definitions.items() if n not in self.unavailable_tools)
 
-    def list_commands(self) -> tuple[object, ...]:
+    def tool_owner(self, name: str) -> str | None:
+        return self.owner if self.tool_definition(name) is not None else None
+
+    def config_summary(self) -> ConfigSummary:
+        return ConfigSummary(model=None, reasoning_effort=None, approval_mode="ask", read_only=self.read_only, max_root_children=0, plugins=())
+
+    def list_observers(self) -> tuple[ObserverCatalogEntry, ...]:
+        return ()
+
+    def list_hooks(self) -> tuple[HookCatalogEntry, ...]:
+        return ()
+
+    def list_commands(self) -> tuple[CommandDescriptor, ...]:
         return ()
 
     def list_providers(self) -> tuple[str, ...]:
         return ()
 
-    def list_views(self) -> tuple[object, ...]:
+    def list_views(self) -> tuple[ViewCatalogEntry, ...]:
         return ()
 
     def list_queries(self) -> tuple[str, ...]:
         return ()
 
-    def trace(self, *, since_sequence: int = 0, until_sequence: int | None = None, include_children: bool = True) -> object:
+    def trace(self, *, since_sequence: int = 0, until_sequence: int | None = None, include_children: bool = True) -> SessionTraceReport:
         _ = since_sequence, until_sequence, include_children
         raise NotImplementedError("FakeServices trace is not implemented")
 

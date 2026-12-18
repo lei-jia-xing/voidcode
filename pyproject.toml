@@ -128,7 +128,7 @@ redundant-final-classvar = "error"
 error-on-warning = true
 
 [tool.ty.src]
-include = ["src", "evals", "scripts", "tests/unit/sdk/test_payload_adapters.py"]
+include = ["src", "evals", "scripts", "tests/fixtures", "tests/unit/sdk"]
 
 # These optional imports are guarded at runtime. CI installs both extras for type checking.
 [[tool.ty.overrides]]

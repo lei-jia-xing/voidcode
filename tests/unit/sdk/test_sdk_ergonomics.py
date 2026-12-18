@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Mapping
 from concurrent.futures import CancelledError
 from typing import ClassVar
 
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from tests.fixtures.fake_services import FakeServices
 from voidcode.core.cancellation import Cancellation
 from voidcode.sdk import (
     AbortSignal,
@@ -162,6 +164,7 @@ def test_resource_page_window_and_enum_pattern_helpers() -> None:
     assert page.body["truncated"] is True
     assert page.body["partial"] is True
     assert page.body["host"] == "alpha"
+    assert isinstance(page.output, TextOutput)
     assert "Next offset: 22" in page.output.text
 
     full_page = render_text_resource_page(
@@ -246,11 +249,27 @@ def test_parse_plugin_config_and_pydantic_tool_auto_schema() -> None:
             return ToolSuccess(self.definition.name, TextOutput(args.message))
 
     assert _EchoTool.definition.input_schema["type"] == "object"
-    assert "message" in _EchoTool.definition.input_schema["properties"]
+    properties = _EchoTool.definition.input_schema["properties"]
+    assert isinstance(properties, Mapping) and "message" in properties
     tool = _EchoTool()
-    res = tool.invoke(ToolCall("echo_demo", {"message": "hi"}), context=make_tool_context(), services=None)  # type: ignore[arg-type]
+    res = tool.invoke(ToolCall("echo_demo", {"message": "hi"}), context=make_tool_context(), services=FakeServices())
     assert isinstance(res, ToolSuccess)
+    assert isinstance(res.output, TextOutput)
     assert res.output.text == "hi"
+
+
+def test_fake_services_exposes_only_registered_visible_tools() -> None:
+    visible = ToolDefinition("visible", "Visible tool")
+    hidden = ToolDefinition("hidden", "Hidden tool")
+    services = FakeServices(tool_definitions={"visible": visible, "hidden": hidden}, unavailable_tools={"hidden"})
+    assert services.list_tools() == (visible,)
+    assert services.tool_definition("visible") is visible
+    assert services.tool_definition_status("visible") == "visible"
+    assert services.tool_owner("visible") == services.owner
+    assert services.tool_definition_status("hidden") == "invisible"
+    assert services.tool_definition_status("absent") == "unknown"
+    for name in ("hidden", "absent"):
+        assert services.tool_definition(name) is services.tool_owner(name) is None
 
 
 def test_sdk_testing_memory_doubles_dispatch_reader_without_core() -> None:
@@ -275,6 +294,7 @@ def test_sdk_testing_memory_doubles_dispatch_reader_without_core() -> None:
     store = MemoryArtifactStore(readers=(reader,), owner="demo-plugin")
     page = store.read_resource(ResourceReadRequest("demo://one"))
     assert page is not None
+    assert isinstance(page.output, TextOutput)
     assert "owner=demo-plugin" in page.output.text
 
     enum_page = store.enumerate_resource(ResourceEnumRequest("demo://", pattern="*.log"))
@@ -318,6 +338,7 @@ def test_search_matches_addressed_lines_and_checks_cancellation_between_matches(
 def test_partial_resource_page_has_a_reason_without_fabricating_a_cursor(text: str) -> None:
     reason = "Remote capture reached its byte limit."
     page = render_text_resource_page(uri="demo://logs", resource_type="logs", text=text, partial_reason=reason)
+    assert isinstance(page.output, TextOutput)
     assert page.output.bounds.partial and page.output.bounds.truncated
     assert page.body["partial_reason"] == reason and reason in page.output.text
     assert page.body["raw_content"] == text and page.body["next_offset"] is None
