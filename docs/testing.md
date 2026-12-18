@@ -23,6 +23,17 @@ uv run --no-sync python scripts/bench_perf.py --group core --repeat 3 --profile 
 uv run --no-sync python -m pstats .evals/profiles/core.prof
 ```
 
+For a direct comparison, point `--baseline-root` at a second trusted checkout
+with compatible dependencies. Both checkouts run the current benchmark scripts
+in the same Python environment. Only the imported `src/voidcode` tree changes.
+Each pair alternates the starting checkout. The report stores both sets of raw
+samples and records the reference measurements under `baseline`.
+
+```sh
+uv run --no-sync python scripts/bench_perf.py --group cli --group core --repeat 20 \
+    --baseline-root ../voidcode-before --output .evals/comparison.json
+```
+
 | Group | Timed work |
 |---|---|
 | `cli` | Complete child process lifetime for an empty interpreter, `--help` and `rpc catalog`. Each command starts a fresh interpreter. OS and bytecode caches may be warm. |
@@ -35,7 +46,7 @@ home and state directory. The benchmark uses no model credentials. It rejects
 failed or incomplete workloads. The JSON report includes raw milliseconds,
 environment details, medians and nearest-rank p95 for 20 or more samples.
 Positive changes indicate a slowdown. `--json` prints the report, and
-`--fail-above 15` with `--baseline` exits 1 for median slowdowns over 15%.
+`--fail-above 15` with either baseline option exits 1 for median slowdowns over 15%.
 Use thresholds only for stable workloads. The profile option runs an extra
 pass outside the sample set. Capture a new baseline after fixture or timing
 changes, including the move from the older single-sample script.
