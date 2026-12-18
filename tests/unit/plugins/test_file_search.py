@@ -1,10 +1,12 @@
 """Shared search tools validate once and preserve real file-search behavior."""
 
 import io
+import os
 from pathlib import Path
 
 import pytest
 
+from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_mapping, as_sequence
 from voidcode.capabilities.files.glob_tool import GlobTool
 from voidcode.capabilities.files.grep_tool import GrepTool
@@ -194,8 +196,6 @@ def test_glob_standard_path_patterns_and_ignored_directories(tmp_path: Path, pat
 
 
 def test_glob_reports_directory_scan_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from voidcode.sdk.tools import ToolFailure
-
     def failed_walk(self, *, on_error, **kwargs):
         on_error(PermissionError("unreadable directory"))
         return iter(())
@@ -205,6 +205,47 @@ def test_glob_reports_directory_scan_failure(tmp_path: Path, monkeypatch: pytest
     assert isinstance(result, ToolFailure)
     assert "unreadable directory" in result.error
     assert result.output.bounds.partial is True
+
+
+def test_glob_preserves_best_partial_matches_on_walk_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "src"
+    (root / "a").mkdir(parents=True)
+    for path in (root / "z.py", root / "y.py", root / "a" / "x.py"):
+        path.touch()
+        os.utime(path, (1_700_000_000, 1_700_000_000))
+
+    def partial_walk(self, *, on_error):
+        yield self, ["a"], ["z.py", "y.py"]
+        yield self / "a", [], ["x.py"]
+        on_error(PermissionError("unreadable subdirectory"))
+
+    monkeypatch.setattr(Path, "walk", partial_walk)
+    result = invoke(GlobTool(), tmp_path, {"pattern": "**/*.py", "path": "src", "limit": 2})
+    assert isinstance(result, ToolFailure)
+    assert result.output.bounds.partial and result.output.bounds.truncated
+    assert result.body.matches == ("src/a/x.py", "src/y.py")
+    assert result.body.search_error == "unreadable subdirectory"
+
+
+def test_glob_cancellation_during_scan_stops_before_the_next_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    signal = AbortSignal()
+    first = tmp_path.resolve() / "a.py"
+    second = first.with_name("b.py")
+    first.touch()
+    second.touch()
+    original_stat = Path.stat
+
+    def cancel_on_stat(self: Path, **kwargs) -> os.stat_result:
+        if self == first:
+            signal.set_cancelled(True)
+        assert self != second
+        return original_stat(self, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", cancel_on_stat)
+    context = make_tool_context(workspace=tmp_path, abort_signal=signal)
+    result = GlobTool().invoke(ToolCall("glob", {"pattern": "*.py"}), context=context, services=FakeServices(workspace_root=tmp_path))
+    assert isinstance(result, ToolFailure) and result.execution is not None
+    assert result.output.bounds.partial and "cancelled" in result.error
 
 
 @pytest.mark.parametrize("pattern", ["../*.py", "/tmp/*.py"])
@@ -288,8 +329,6 @@ def test_explicit_path_searches_a_default_ignored_directory(tmp_path: Path, dire
 
 
 def test_glob_limit_keeps_the_newest_matches(tmp_path: Path) -> None:
-    import os
-
     for name, modified in (("a_old.txt", 1_000_000), ("b_mid.txt", 2_000_000), ("c_new.txt", 3_000_000)):
         target = tmp_path / name
         target.write_text("data", encoding="utf-8")

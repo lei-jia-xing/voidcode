@@ -4,6 +4,7 @@ import heapq
 import stat
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from itertools import takewhile
 from pathlib import Path, PurePath
 from typing import ClassVar
 
@@ -31,11 +32,11 @@ from ..tool_errors import expected_failures, raise_tool_diagnostic
 from ._resource_access import resource_page
 from .gitignore import GitIgnoreMatcher
 from .paths import (
+    DEFAULT_IGNORE_PATTERNS,
     LOCAL_URI_PREFIX,
     MAX_RESULT_LIMIT,
     full_match_path,
     has_hidden_component,
-    is_default_ignored,
     parse_local_relative,
     resolve_workspace_path,
 )
@@ -137,84 +138,32 @@ class GlobTool(PydanticTool[GlobArgs]):
         include_hidden: bool = True,
         gitignore: GitIgnoreMatcher | None = None,
         limit: int = LIMIT,
-    ) -> tuple[list[Path], bool, str | None]:
-        """Collect up to ``limit`` matches, newest first, with a deterministic tie-break.
-
-        The limit is applied after ordering, so truncation never depends on walk
-        order: the returned page is the newest ``limit`` matches (ties by path).
-        """
-        selected: list[tuple[float, str, Path]] = []
-        matched_count = 0
+    ) -> tuple[list[str], bool, str | None]:
+        """Return the newest project-relative paths, breaking mtime ties by path."""
+        search_prefix = search_dir.relative_to(project_root)
+        selected: list[tuple[float, str]] = []
+        truncated = False
+        search_error = None
 
         def fail_walk(error: OSError) -> None:
             raise error
 
-        # Leading literal directory segments in ``pattern`` (e.g. ``logs/run1.jsonl``
-        # or ``build/*.json``) explicitly name that directory, just like passing it as ``path``.
-        explicit_prefix: list[str] = []
-        for segment in PurePath(pattern).parts[:-1]:
-            if any(ch in segment for ch in "*?["):
-                break
-            explicit_prefix.append(segment)
-        explicit_prefix_tuple = tuple(explicit_prefix)
+        # A literal prefix such as logs/ explicitly opts into that ignored directory.
+        explicit_prefix = tuple(takewhile(lambda part: not any(ch in part for ch in "*?["), PurePath(pattern).parts[:-1]))
 
-        def default_ignored_for_scan(scanned: PurePath, *, is_directory: bool) -> bool:
-            if not explicit_prefix_tuple:
-                return is_default_ignored(scanned, is_directory=is_directory)
-            parts = scanned.parts
-            if is_directory:
-                if len(parts) <= len(explicit_prefix_tuple) and explicit_prefix_tuple[: len(parts)] == parts:
-                    return False
-                if parts[: len(explicit_prefix_tuple)] == explicit_prefix_tuple:
-                    remainder = PurePath(*parts[len(explicit_prefix_tuple) :])
-                    return is_default_ignored(remainder, is_directory=True)
-                return is_default_ignored(scanned, is_directory=True)
-            if parts[: len(explicit_prefix_tuple)] == explicit_prefix_tuple:
-                remainder = PurePath(*parts[len(explicit_prefix_tuple) :])
-                return is_default_ignored(remainder, is_directory=False)
-            return is_default_ignored(scanned, is_directory=False)
+        def project_path(scanned: PurePath) -> PurePath:
+            return search_prefix / scanned if search_prefix.parts else scanned
 
-        def excluded(path: Path, *, is_directory: bool) -> bool:
-            relative = path.relative_to(project_root)
-            scanned = path.relative_to(search_dir)
-            return (
-                default_ignored_for_scan(scanned, is_directory=is_directory)
-                or (not include_hidden and has_hidden_component(relative))
-                or (gitignore is not None and gitignore.is_ignored(relative.as_posix(), is_directory=is_directory))
+        def excluded(relative: PurePath, *, is_directory: bool) -> bool:
+            return (not include_hidden and has_hidden_component(relative)) or (
+                gitignore is not None and gitignore.is_ignored(relative.as_posix(), is_directory=is_directory)
             )
 
-        class _ReverseStr(str):
-            def __lt__(self, other: str) -> bool:
-                return str.__gt__(self, other)
-
-            def __gt__(self, other: str) -> bool:
-                return str.__lt__(self, other)
-
-            def __le__(self, other: str) -> bool:
-                return str.__ge__(self, other)
-
-            def __ge__(self, other: str) -> bool:
-                return str.__le__(self, other)
-
-        def consider(match: Path) -> None:
-            nonlocal matched_count
-            key_path = match.relative_to(search_dir).as_posix()
-            try:
-                metadata = match.stat()
-            except OSError:
-                return
-            if not stat.S_ISREG(metadata.st_mode):
-                return
-            matched_count += 1
-            entry = (metadata.st_mtime, _ReverseStr(key_path), match)
-            if len(selected) < limit:
-                heapq.heappush(selected, entry)
-            elif entry > selected[0]:
-                heapq.heapreplace(selected, entry)
-
-        def collected() -> list[Path]:
-            selected.sort(key=lambda item: (-item[0], str(item[1])))
-            return [item[2] for item in selected]
+        def prune_directory(scanned: PurePath) -> bool:
+            # The top-down walk has already checked all parent directories.
+            if scanned.name in DEFAULT_IGNORE_PATTERNS and scanned.parts != explicit_prefix[: len(scanned.parts)]:
+                return True
+            return excluded(project_path(scanned), is_directory=True)
 
         walk_root = search_dir
         raw_parts = pattern.split("/")
@@ -226,7 +175,7 @@ class GlobTool(PydanticTool[GlobArgs]):
         if literal_parts:
             narrowed = search_dir.joinpath(*literal_parts)
             if narrowed.is_dir() and not narrowed.is_symlink():
-                if excluded(narrowed, is_directory=True):
+                if prune_directory(narrowed.relative_to(search_dir)):
                     return [], False, None
                 walk_root = narrowed
             elif not narrowed.exists():
@@ -237,18 +186,34 @@ class GlobTool(PydanticTool[GlobArgs]):
                 return [], False, None
             for directory, dirnames, filenames in walk_root.walk(on_error=fail_walk):
                 if context.abort_signal is not None and context.abort_signal.cancelled:
-                    return collected(), False, None
-                dirnames[:] = sorted(name for name in dirnames if not excluded(directory / name, is_directory=True))
+                    return [], False, None
+                scanned_dir = directory.relative_to(search_dir)
+                dirnames[:] = sorted(name for name in dirnames if not prune_directory(scanned_dir / name))
                 for name in sorted(filenames):
                     if context.abort_signal is not None and context.abort_signal.cancelled:
-                        return collected(), False, None
-                    match = directory / name
-                    if not full_match_path(match.relative_to(search_dir).as_posix(), pattern) or excluded(match, is_directory=False):
+                        return [], False, None
+                    scanned = scanned_dir / name
+                    if not full_match_path(scanned, pattern):
                         continue
-                    consider(match)
+                    relative = project_path(scanned)
+                    if excluded(relative, is_directory=False):
+                        continue
+                    try:
+                        metadata = (directory / name).stat()
+                    except OSError:
+                        continue
+                    if not stat.S_ISREG(metadata.st_mode):
+                        continue
+                    # The worst retained match is at the root of the bounded max-heap.
+                    entry = (-metadata.st_mtime, relative.as_posix())
+                    if len(selected) < limit:
+                        heapq.heappush_max(selected, entry)
+                    else:
+                        truncated = True
+                        heapq.heappushpop_max(selected, entry)
         except OSError as exc:
-            return collected(), matched_count > limit, str(exc)
-        return collected(), matched_count > limit, None
+            search_error = str(exc)
+        return [path for _, path in sorted(selected)], truncated, search_error
 
     @staticmethod
     def _list_resources(args: GlobArgs, target_path: str, context: ToolContext, services: PluginServices) -> ToolResult:
@@ -375,7 +340,7 @@ class GlobTool(PydanticTool[GlobArgs]):
                 output=TextOutput("glob search cancelled", bounds=OutputBounds(partial=True)),
                 execution=CONFIRMED_CANCELLED_STOP,
             )
-        relative_matches = [f"{LOCAL_URI_PREFIX}{m.relative_to(root).as_posix()}" for m in matched]
+        relative_matches = [f"{LOCAL_URI_PREFIX}{path}" for path in matched]
         path_display = LOCAL_URI_PREFIX if not local_rel else f"{LOCAL_URI_PREFIX}{search_path.relative_to(root).as_posix()}"
         return self._finish_filesystem_glob(
             pattern_value=args.pattern,
@@ -500,10 +465,10 @@ class GlobTool(PydanticTool[GlobArgs]):
             )
 
         if effective_root == workspace_root:
-            relative_matches = [m.relative_to(workspace_root).as_posix() for m in matched]
+            relative_matches = matched
             path_display = search_path.relative_to(workspace_root).as_posix()
         else:
-            relative_matches = [str(m.resolve()) for m in matched]
+            relative_matches = [str((search_path / path).resolve()) for path in matched]
             path_display = str(search_path)
 
         return self._finish_filesystem_glob(

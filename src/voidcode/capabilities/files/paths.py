@@ -75,7 +75,7 @@ def has_hidden_component(relative: PurePath) -> bool:
     return any(part.startswith(".") for part in relative.parts)
 
 
-def full_match_path(relative_path: str, pattern: str, *, basename_any_depth: bool = False) -> bool:
+def full_match_path(relative_path: str | PurePath, pattern: str, *, basename_any_depth: bool = False) -> bool:
     """One glob dialect for every file-discovery tool.
 
     ``pathlib`` ``full_match`` semantics. With ``basename_any_depth`` a pattern
@@ -87,7 +87,8 @@ def full_match_path(relative_path: str, pattern: str, *, basename_any_depth: boo
     """
     if basename_any_depth and "/" not in pattern and not pattern.startswith("**/"):
         pattern = f"**/{pattern}"
-    return PurePath(relative_path).full_match(pattern)
+    path = PurePath(relative_path) if isinstance(relative_path, str) else relative_path
+    return path.full_match(pattern)
 
 
 def matches_path_filters(relative: str, *, include: Sequence[str] | None, exclude: Sequence[str] | None) -> bool:
