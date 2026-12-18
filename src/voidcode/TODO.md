@@ -54,6 +54,14 @@
 - [x] **P1 精简 [`Core` 的转发方法](core/engine/__init__.py)**。[交互提问](core/engine/interactive_ask.py)和[运行协调器](core/engine/_run_contracts.py)共用[恢复授权校验](core/engine/_resume_settlement.py)与 `captured_child_root_id`。删除重复转发，保留有授权或事务检查的入口。[子会话测试](../../tests/unit/plugins/test_subagents_waiting_gates.py)覆盖提问、恢复和根授权不匹配。
 - [x] **P1 统一类型化事实投影**。[`fact_for_event`](core/facts.py) 直接返回 `PluginFact | None`，供[观察者投递](core/fact_delivery.py)和[分页读取](core/plugins/_facts.py)共用。[集成测试](../../tests/integration/test_sdk_facts.py)验证同一事件在实时投递、重放与分页读取时得到相同的事实，切换插件版本后仍以事件记录为准。仅无对应事实的事件返回 `None`，[非法字段](../../tests/unit/core/test_facts.py)在投影时明确报错。
 
+## Batch K · 启动性能与契约检查
+
+- [x] **同机比较两版性能**。[离线基准](../../scripts/bench_perf.py)支持 `--baseline-root`，使用同一解释器和测试数据，按轮次交换执行顺序，保留双方原始样本。[测试指南](../../docs/testing.md#performance-measurements)说明各阶段的计时范围、预热和 p95。
+- [x] **减少启动和每轮请求的重复工作**。按需读取[包版本](__init__.py)、加载网络客户端和[模型目录](capabilities/providers/native/model_catalog.py)。[SDK](sdk/tools.py) 复用同一参数适配器推导出的 schema，[Core](core/plugins/_contracts.py) 在准入时记录完整定义的字符数，延迟工具按实际展示的定义计数。
+- [x] **统一提供商配置入口**。[注册表](capabilities/providers/registry.py)指定各提供商的配置类型，[解析器](capabilities/providers/native/config.py)只校验已配置的条目。删除重复字段和映射，保留 `voidcode.toml` 格式。[变更记录](../../docs/CHANGELOG.md#provider-configuration-and-startup)列出内部接口调整。
+- [x] **共用文件搜索遍历**。[目录遍历](capabilities/files/_search.py)统一处理排除规则、取消与文件元数据。`glob` 按搜索目录匹配并用有界最大堆保留最新结果，`grep` 按工作区路径过滤。[测试](../../tests/unit/plugins/test_file_search.py)覆盖相同时间戳、部分失败及子目录筛选。
+- [x] **扩大类型检查范围**。[ty 配置](../../pyproject.toml)覆盖全部 SDK 单测和共享测试夹具。[FakeServices](../../tests/fixtures/fake_services.py) 对未声明的工具返回 `None`。
+
 ## 架构保留边界（暂不动）
 
 - **Core 暂不拆出的强耦合不变量**包括 `processes/` 的租约、`/rewind` 与只读约束，`delegation/` 的 `root_budgets`、`session_child_bindings` 与级联 `/rewind` 事务保护，以及 `foreground_composition`、`interactive_ask`、`coverage.py`、`history_renderer.py`。

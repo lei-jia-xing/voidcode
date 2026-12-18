@@ -41,6 +41,11 @@ uv run --no-sync python scripts/bench_perf.py --group cli --group core --repeat 
 | `files` | Real `files` dispatch over a fixed 256-file tree with 98,304 lines. Includes a capped glob and full scans for literal and regex-with-context queries. Fixture generation is outside the timer. |
 | `runtime` | One transaction with 500 events, selection and decoding of the last 200, and incremental rendering of 40 Markdown updates at simulated 150 ms intervals. |
 
+Imports can move work between startup phases. To measure time to a usable Core,
+sum `core.import_cli`, `core.import_bootstrap` and `core.open_fresh` for each
+sample in `samples_ms` before computing the median or p95. Check the first
+read turn too, since lazy imports can shift costs into the first request.
+
 Repeat `--group` to select multiple groups. Every sample has a private workspace,
 home and state directory. The benchmark uses no model credentials. It rejects
 failed or incomplete workloads. The JSON report includes raw milliseconds,
