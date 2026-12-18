@@ -1,5 +1,6 @@
 """A third-party plugin sees the same facts live, through paging, and after restart."""
 
+import sqlite3
 from dataclasses import asdict
 
 from tests.fixtures.core_factory import bundled_plugin_config, loopback_server
@@ -10,6 +11,7 @@ from voidcode.core.storage.store import CheckpointKind, EventDraft, SessionStatu
 from voidcode.sdk.hooks import ContextProjectedFact, InvocationFinishedFact, RequestWindow, RunFinishedFact
 from voidcode.sdk.json_values import json_wire_value
 from voidcode.sdk.services import BudgetExhaustion, PluginBudget
+from voidcode.sdk.tools import ToolEffect
 
 PLUGIN = """
 from dataclasses import asdict
@@ -36,7 +38,7 @@ def observe(fact, context, services):
         services.spawn_child("child prompt")
     if isinstance(fact, RunFinishedFact) and services.window_projection() is None:
         services.project_window(covered_from_sequence=1, covered_to_sequence=fact.event_sequence, replacement="summary")
-    services.stage_event("seen", {"fact": asdict(fact)})
+    services.stage_event("seen", {"kind": fact.kind, "fact": asdict(fact)})
 
 def post_tool(outcome, context, services):
     return "extra note"
@@ -99,8 +101,9 @@ def test_live_history_and_restart_preserve_original_declaration_and_observations
             # child_spawned fact committed from inside usage delivery.
             assert json_wire_value(observed) == json_wire_value([asdict(fact) for fact in facts])
             invocation = next(fact for fact in facts if isinstance(fact, InvocationFinishedFact))
+            assert invocation.effects == (ToolEffect.WRITE,)
             assert invocation.partial is True
-            assert len(invocation.reads) == 1 and len(invocation.changes) == 2
+            assert len(invocation.reads) == 1 and invocation.changes is not None and len(invocation.changes) == 2
             assert any(isinstance(fact, ContextProjectedFact) for fact in facts)
             assert invocation.owner == "probe" and invocation.model == "exact-model"
             assert str(workspace / "c.py") in invocation.resource_paths
@@ -145,11 +148,30 @@ def test_live_history_and_restart_preserve_original_declaration_and_observations
                     ),
                 ),
             )
+        # Simulate an absent delivery receipt while keeping every source event immutable.
+        with sqlite3.connect(state_dir / "voidcode.db") as db:
+            assert (
+                db.execute(
+                    "DELETE FROM observer_receipts WHERE session_id = ? AND event_sequence = ? AND owner = ?",
+                    (result.session_id, invocation.event_sequence, "probe"),
+                ).rowcount
+                == 1
+            )
         with open_core(workspace, state_dir=state_dir) as core:
             restored = history(core, "orphan")
             observed = [e.payload["fact"] for e in core.store.events("orphan") if e.event_type == "plugin.probe.seen"]
             assert json_wire_value(observed) == json_wire_value([asdict(fact) for fact in restored])
             assert [fact.event_sequence for fact in restored] == sorted(fact.event_sequence for fact in restored)
+            replayed = [
+                event.payload["fact"]
+                for event in core.store.events(result.session_id)
+                if event.event_type == "plugin.probe.seen" and event.payload["kind"] == "invocation_finished"
+            ]
+            assert len(replayed) == 2
+            assert replayed[0] == replayed[1]
+            assert json_wire_value(replayed[1]) == json_wire_value(asdict(invocation))
+            assert history(core, result.session_id) == facts
+            assert core.store.has_observer_receipt(result.session_id, invocation.event_sequence, "probe")
 
 
 def test_run_stop_fact_exposes_the_typed_cap_that_stopped_it(tmp_path):

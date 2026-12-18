@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import re
+from collections.abc import Sequence
 from io import StringIO
 from pathlib import Path, PurePath
 
@@ -87,6 +88,13 @@ def full_match_path(relative_path: str, pattern: str, *, basename_any_depth: boo
     if basename_any_depth and "/" not in pattern and not pattern.startswith("**/"):
         pattern = f"**/{pattern}"
     return PurePath(relative_path).full_match(pattern)
+
+
+def matches_path_filters(relative: str, *, include: Sequence[str] | None, exclude: Sequence[str] | None) -> bool:
+    """Filter workspace-relative paths before reading files or parsing symbols."""
+    if include and not any(full_match_path(relative, pattern, basename_any_depth=True) for pattern in include):
+        return False
+    return not exclude or not any(full_match_path(relative, pattern, basename_any_depth=True) for pattern in exclude)
 
 
 def validate_non_empty(value: str, info: ValidationInfo) -> str:

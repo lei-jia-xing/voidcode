@@ -40,10 +40,15 @@ a parser or emit post-edit syntax warnings.
   and offset. Reopen that definition with `read(path="sym://src/parser.py", offset=2)`
   using the reported offset. A label like `[L15-L22]` addresses the original
   source, so `read(path="src/parser.py", offset=15, limit=8)` reads its body.
+- `grep(path="sym://src", pattern="Parser", include=["*.py"], exclude=["test_*.py"])`
+  filters paths before grammar checks and the file limit. Patterns without
+  slashes match filenames at any depth. Use workspace-relative globs such
+  as `src/api/**/*.py` for a subtree. Exclusions win.
 
 Paths are workspace-relative. Percent-encode literal `#`, `?` and `%` in file
 names. Directory discovery skips hidden entries, symlinks, default ignored
 paths and, by default, nested Git ignore rules. Read and search inspect up to
-`max_files` files per scope (1–2000). Narrow the scope to inspect more.
+`max_files` files per scope (1–2000). When the search reports a file limit,
+narrow the directory or filters. Match pagination covers only the files inspected.
 Files must be UTF-8 text of at most 512 KiB. A directory outline reports
 skipped files. A direct request for an unsupported file fails explicitly.

@@ -18,12 +18,14 @@ from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
+from voidcode.core.cancellation import CURRENT, CancelTarget
 from voidcode.core.engine import Core, CoreResult
 from voidcode.core.events import child_completion_notice_id
 from voidcode.core.history_renderer import iter_event_blocks
 from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
 from voidcode.sdk.commands import CommandResult
+from voidcode.sdk.hooks import StopCause
 from voidcode.sdk.services import CancelSubtreeReceipt, ChildOutcome
 from voidcode.sdk.views import ChoicesViewData, MarkdownViewData, choices_dispatch
 
@@ -369,15 +371,17 @@ def test_cancel_reports_a_run_claimed_after_census_distinctly(tmp_path: Path) ->
             # fenced send would be refused here, which is a separate invariant.
             at_signal = threading.Event()
             sweep_release = threading.Event()
-            original_bound = core.delegation.core.cancel_session_run
+            original_bound = core.cancel_session
 
-            def _gated_bound(session_id: str, reason: str, **kwargs: object) -> bool:
+            def _gated_bound(
+                session_id: str, reason: str = "user cancellation", *, cause: StopCause = "user_stop", target: CancelTarget = CURRENT
+            ) -> bool:
                 if session_id == child and not at_signal.is_set():
                     at_signal.set()
                     assert sweep_release.wait(timeout=30), "race test never released the sweep gate"
-                return original_bound(session_id, reason, **kwargs)  # ty: ignore[invalid-argument-type]
+                return original_bound(session_id, reason, cause=cause, target=target)
 
-            core.delegation.core.cancel_session_run = _gated_bound  # type: ignore[method-assign]
+            core.cancel_session = _gated_bound  # type: ignore[method-assign]
             outcome: dict[str, object] = {}
 
             def _confirm() -> None:
@@ -438,7 +442,7 @@ def test_cancel_reports_a_run_claimed_after_census_distinctly(tmp_path: Path) ->
             finally:
                 sweep_release.set()
                 release.set()
-                core.delegation.core.cancel_session_run = original_bound  # type: ignore[method-assign]
+                core.cancel_session = original_bound  # type: ignore[method-assign]
                 worker.join(timeout=30)
 
 
@@ -610,9 +614,7 @@ def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> Non
             # settle. The pin guard (not the entry stale guard) must refuse.
             at_batch = threading.Event()
             batch_release = threading.Event()
-            # Gate the tool-execution manager both Core interrupt names delegate to:
-            # the parked settle reaches it through the private Core alias, so a
-            # public-name-only patch on Core would never be entered.
+            # Hold cancellation after the census, before interrupting the parked batch.
             original_interrupt = core.tool_execution.interrupt_batch
 
             def _gated_interrupt(execution, **kwargs):  # type: ignore[no-untyped-def]

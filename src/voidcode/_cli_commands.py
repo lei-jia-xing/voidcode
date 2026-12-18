@@ -40,6 +40,7 @@ from .sdk.json_values import json_wire_object
 
 if TYPE_CHECKING:
     from .auth_store import AuthStore
+    from .capabilities.providers.native.credentials import Credential
     from .config import Config
     from .core.engine import Core, CoreResult
     from .core.storage.store import StoredEvent
@@ -700,11 +701,10 @@ def _inspect_provider_credential(
     provider: str,
     *,
     config: Config | None = None,
-    store: AuthStore | None = None,
-    refresh_oauth: bool = True,
+    stored_credentials: Mapping[str, Credential] | None = None,
     allow_non_store_id: bool = False,
 ) -> tuple[int, dict[str, object]]:
-    """Resolve one provider's credential status without mutating secrets in output."""
+    """Inspect a frozen snapshot for offline reports. Only auth check can refresh a login."""
     from .capabilities.providers.native.credentials import (
         AuthStoreError,
         OAuthCredential,
@@ -716,7 +716,6 @@ def _inspect_provider_credential(
     from .config import load_config, provider_env_vars
 
     raw_id = provider.strip().lower()
-    active_store = _auth_store() if store is None else store
     try:
         canonical = canonical_provider_id(provider)
         store_supported = True
@@ -727,10 +726,13 @@ def _inspect_provider_credential(
         store_supported = False
 
     stored = None
-    if store_supported:
+    if store_supported and stored_credentials is not None:
+        stored = stored_credentials.get(canonical)
+    elif store_supported:
+        active_store = _auth_store()
         try:
             stored = active_store.read(canonical)
-            if refresh_oauth and isinstance(stored, OAuthCredential) and oauth_expired(stored):
+            if isinstance(stored, OAuthCredential) and oauth_expired(stored):
                 from .capabilities.providers.native.oauth_flows import refresh_credential
 
                 refreshed = refresh_credential(active_store, canonical)
@@ -770,7 +772,7 @@ def _inspect_provider_credential(
 
 def _auth_check(workspace: Path, provider: str, *, mode: CliOutputMode = "json") -> int:
     """Resolve readiness without opening a core: 0 ready, 1 not ready, 2 invalid store."""
-    code, payload = _inspect_provider_credential(workspace, provider, refresh_oauth=True)
+    code, payload = _inspect_provider_credential(workspace, provider)
     _emit_payload(payload, mode=mode, render_text=lambda p, c: render_auth_check_human(p, color=c))
     return code
 
@@ -782,7 +784,8 @@ def _auth_status(workspace: Path, *, mode: CliOutputMode = "json") -> int:
 
     cfg = load_config(workspace, allow_missing=True)
     store = _auth_store()
-    stored_ids = tuple(sorted(store.read_all()))
+    stored_credentials = store.read_snapshot()
+    stored_ids = tuple(sorted(stored_credentials))
     configured_ids = tuple(cfg.providers)
     model_provider = (cfg.model.model.partition("/")[0],) if cfg.model.model and "/" in cfg.model.model else ()
 
@@ -799,8 +802,7 @@ def _auth_status(workspace: Path, *, mode: CliOutputMode = "json") -> int:
             workspace,
             pid,
             config=cfg,
-            store=store,
-            refresh_oauth=False,
+            stored_credentials=stored_credentials,
             allow_non_store_id=True,
         )
         row = PROVIDER_TABLE_BY_ID.get(pid)
@@ -820,10 +822,10 @@ def _auth_status(workspace: Path, *, mode: CliOutputMode = "json") -> int:
     return 0
 
 
-def _doctor(workspace: Path, directory: Path, *, mode: CliOutputMode = "json") -> int:
+def _doctor(workspace: Path, directory: Path, *, mode: CliOutputMode = "json", plugins: bool = False) -> int:
     from ._cli_doctor import inspect_doctor
 
-    report = inspect_doctor(workspace, directory)
+    report = inspect_doctor(workspace, directory, plugins=plugins)
     _emit_payload(report, mode=mode, render_text=lambda p, c: render_doctor_human(p, color=c))
     return 1 if report.get("status") == "error" else 0
 

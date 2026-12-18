@@ -6,13 +6,15 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+import pytest
+
 from tests.fixtures.core_factory import loopback_server
 from tests.fixtures.polling import wait_for
 from tests.fixtures.tui_stubs import StubClient, StubTerminal, settle_app
 from tests.provider_loopback import openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
-from voidcode.core.storage.store import SessionStatus
+from voidcode.core.storage.store import SessionStatus, StoreConflict
 from voidcode.plugins.subagents.monitor import MONITOR_COMMAND, SubagentStatusView
 from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.services import DescendantNode
@@ -160,6 +162,14 @@ def test_subagent_waiting_gates_distinguish_ask_and_approval_end_to_end(tmp_path
             assert switch_action.label == "Open child to answer"
             assert dict(switch_action.arguments) == {"session_id": ask_child.session_id}
 
+            parked = core.store.checkpoint(ask_child.session_id)
+            assert parked is not None and parked.payload["root_id"] == core.captured_child_root_id(ask_child.session_id)
+            with monkeypatch.context() as patch:
+                patch.setattr(core, "captured_child_root_id", lambda session_id: "foreign-root")
+                with pytest.raises(StoreConflict, match="captured birth authorization"):
+                    core.answer_ask(ask_child.session_id, ask_child.pending_request_id, {"target": "prod"}, expected_revision=core.revision_id)
+            assert core.store.checkpoint(ask_child.session_id) == parked
+
             # Answering the child's ask unblocks and completes the child cleanly.
             ans = core.answer_ask(
                 ask_child.session_id,
@@ -206,6 +216,18 @@ def test_subagent_waiting_gates_distinguish_ask_and_approval_end_to_end(tmp_path
             switch_action2 = next(a for a in md2.actions if a.kind == "switch_session")
             assert switch_action2.label == "Open child to approve"
             assert dict(switch_action2.arguments) == {"session_id": approval_child.session_id}
+
+            spec = ResumeSpec(approval_request_id=approval_child.pending_request_id, decision="allow", max_steps=6)
+            parked = core.store.checkpoint(approval_child.session_id)
+            assert parked is not None and parked.payload["root_id"] == core.captured_child_root_id(approval_child.session_id)
+            with monkeypatch.context() as patch:
+                patch.setattr(core, "captured_child_root_id", lambda session_id: "foreign-root")
+                with pytest.raises(StoreConflict, match="captured birth authorization"):
+                    core.resume(approval_child.session_id, spec)
+            assert core.store.checkpoint(approval_child.session_id) == parked
+            assert not (ws / "note.txt").exists()
+            assert core.resume(approval_child.session_id, spec).status == "completed"
+            assert (ws / "note.txt").read_text() == "hello"
 
 
 def test_subagent_status_view_and_tui_switch_session_action() -> None:

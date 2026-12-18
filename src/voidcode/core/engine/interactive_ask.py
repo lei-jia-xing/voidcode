@@ -33,11 +33,10 @@ from ..storage.store import (
     EventDraft,
     SessionRecord,
     SessionStatus,
-    StoreConflict,
     StoredEvent,
     WaitingAskPark,
 )
-from ._resume_settlement import ResumeSettlementHost, finish_resumed_settlement, publish_resumed_child
+from ._resume_settlement import ResumeSettlementHost, finish_resumed_settlement, publish_resumed_child, resume_cursor
 
 if TYPE_CHECKING:
     from ..context_projection import ContextProjector
@@ -158,7 +157,7 @@ class InteractiveAskHost(ResumeSettlementHost, Protocol):
     def closed(self) -> bool: ...
 
     @property
-    def abort_signal(self) -> Cancellation: ...
+    def default_abort(self) -> Cancellation: ...
 
     @property
     def cancellations(self) -> CancellationCoordinator: ...
@@ -176,8 +175,6 @@ class InteractiveAskHost(ResumeSettlementHost, Protocol):
     def background_abort_event(self, action_id: str) -> threading.Event | None: ...
 
     def background_stop_cause(self, action_id: str) -> StopCause: ...
-
-    def child_captured_root_id(self, child_session_id: str) -> str: ...
 
 
 class InteractiveAskManager:
@@ -269,11 +266,7 @@ class InteractiveAskManager:
         for ev in events_after_cp:
             if not is_parked_intervening(ev):
                 raise ValueError(f"Intervening event {ev.event_type} violates parked checkpoint prefix")
-        if "initial_root_budget" not in checkpoint.payload:
-            raise ValueError("checkpoint has no captured root budget state")
-        cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
-        if not isinstance(cursor.root_id, str) or not cursor.root_id:
-            raise ValueError("checkpoint has no captured root action identity")
+        cursor = resume_cursor(self._host, session, checkpoint)
         driver_action_id = cursor.composition_id
         if driver_action_id is not None:
             action_abort = self._host.background_abort_event(driver_action_id)
@@ -284,14 +277,6 @@ class InteractiveAskManager:
                     linked_stop_cause_provider=lambda action_id=driver_action_id: self._host.background_stop_cause(action_id),
                 )
                 self._host.cancellations.register_run(session_id, run_abort_id, abort)
-        root_state = self._host.store.root_budget_state(cursor.root_id)
-        if cursor.initial_root_budget is None:
-            if root_state is not None:
-                raise StoreConflict("checkpoint captured an uncapped root with a finite budget row")
-        elif root_state is None or root_state[0] < cursor.initial_root_budget:
-            raise StoreConflict("checkpoint lost its captured finite root authorization")
-        if session.parent_session_id is not None:
-            self._host.child_captured_root_id(session_id)
         effective_run_id = (
             cursor.foreground_resume_run_id
             if (cursor.deferred_only and cursor.foreground_resume_payload is not None and cursor.foreground_resume_run_id)
@@ -318,7 +303,7 @@ class InteractiveAskManager:
     ) -> tuple[CoreResult, bool]:
         with self._host.session_lock(session_id):
             self._host.ensure_open()
-            self._host.abort_signal.set_cancelled(False)
+            self._host.default_abort.set_cancelled(False)
             abort = Cancellation()
             run_abort_id = uuid4().hex
             self._host.cancellations.register_run(session_id, run_abort_id, abort)

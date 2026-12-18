@@ -11,11 +11,11 @@ from pathlib import Path
 
 from tests.fixtures.core_factory import bundled_plugin_config, discard_core, loopback_server, register_core
 from tests.fixtures.narrowing import as_mapping, as_sequence
+from tests.fixtures.processes import process_alive, wait_for_exit
 from tests.provider_loopback import openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
-from voidcode.core.processes._procfs import _pid_alive
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.tools import ConfirmedStop, ToolFailure, ToolSuccess
@@ -122,16 +122,13 @@ def test_shell_exec_smooth_auto_background_and_core_close_cleanup(tmp_path: Path
         rows = {row["process_id"]: row for row in _process_rows(ps_body)}
         assert rows[process_id]["state"] == "running"
         pid = _pid(rows[process_id])
-        assert _pid_alive(pid)
+        assert process_alive(pid)
 
         core.close()
         discard_core(core)
 
     assert pid is not None
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline and _pid_alive(pid):
-        time.sleep(0.05)
-    assert not _pid_alive(pid)
+    wait_for_exit(pid, timeout=5.0)
 
 
 def test_unified_wait_converges_child_subagent_and_background_process(tmp_path: Path) -> None:
@@ -190,7 +187,7 @@ def test_unified_wait_converges_child_subagent_and_background_process(tmp_path: 
 
 
 def test_steering_cancellation_hands_off_and_restart_detects_orphan(tmp_path: Path) -> None:
-    orphan_pid: int | None = None
+    orphan = None
     try:
         with loopback_server([]) as server:
             core = _open_exec_subagents_core(tmp_path, server.server_port)
@@ -242,11 +239,9 @@ def test_steering_cancellation_hands_off_and_restart_detects_orphan(tmp_path: Pa
             _, ps_body = _tool_result_body(core, "s-steer", "background_process")
             row = next(r for r in _process_rows(ps_body) if r["process_id"] == proc_id)
             assert row["state"] == "running"
-            orphan_pid = _pid(row)
-
-            # Clear ProcessHost._jobs before closing so core.close() does NOT reap the live child,
-            # simulating a crash/unclean restart where VOIDCODE_SESSION_EXEC process survived on disk.
-            core.process_host._jobs.clear()
+            # Simulate a crash by detaching only this job until the restart checks finish.
+            orphan = core.process_host._jobs.pop(proc_id)
+            assert orphan.pid == _pid(row)
             discard_core(core)
             core.close()
 
@@ -271,18 +266,7 @@ def test_steering_cancellation_hands_off_and_restart_detects_orphan(tmp_path: Pa
             restarted.close()
             discard_core(restarted)
     finally:
-        if orphan_pid is not None and _pid_alive(orphan_pid):
-            import signal
-
-            import psutil
-
-            try:
-                psutil.Process(orphan_pid).terminate()
-                psutil.Process(orphan_pid).wait(timeout=3)
-            except psutil.Error, OSError:
-                try:
-                    import os
-
-                    os.kill(orphan_pid, signal.SIGKILL)
-                except OSError:
-                    pass
+        if orphan is not None:
+            core.process_host.register(orphan)
+            core.process_host.stop_background()
+            wait_for_exit(orphan.pid)

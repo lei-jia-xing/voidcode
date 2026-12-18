@@ -18,7 +18,15 @@ from voidcode.core.engine import Core
 from voidcode.core.events import EventType
 from voidcode.core.storage import open_read_only
 from voidcode.core.storage.event_stream import read_session_snapshot
-from voidcode.core.storage.store import APPLICATION_ID, ForeignDatabaseError, SessionArchived, SessionStatus, SqliteStore, StoreConflict
+from voidcode.core.storage.store import (
+    APPLICATION_ID,
+    BackgroundAction,
+    ForeignDatabaseError,
+    SessionArchived,
+    SessionStatus,
+    SqliteStore,
+    StoreConflict,
+)
 from voidcode.projections.session import show_session
 from voidcode.projections.trace import TraceProjector
 from voidcode.projections.usage import UsageProjector
@@ -123,7 +131,22 @@ def test_archive_refuses_an_active_child_atomically(core: Core) -> None:
 def test_pending_continuation_and_background_action_survive_archive(core: Core) -> None:
     core.create_session("root")
     core.store.enqueue_continuation("next", "probe", "root", "probe", "", core.revision_id, {"text": "later"}, root_id="action")
-    core.store.enqueue_background_action("background", "probe", "root", core.revision_id, {"type": "later"}, root_id="action")
+    core.store.commit_staged(
+        "root",
+        run_id="run",
+        revision_id=core.revision_id,
+        events=(),
+        status=SessionStatus.IDLE,
+        background_action=BackgroundAction(
+            action_id="background",
+            owner="probe",
+            payload={"type": "later"},
+            root_id="action",
+            root_action_budget=None,
+            visible_tools=(),
+            readonly=True,
+        ),
+    )
     core.set_session_archived("root", archived=True)
     assert core.store.claim_background_action(workspace=str(core.workspace), claim_identity={}) is None
     assert core.drain_continuations("root", _automatic=True) == ()
@@ -132,7 +155,7 @@ def test_pending_continuation_and_background_action_survive_archive(core: Core) 
     assert [item.continuation_id for item in core.store.pending_continuations("root")] == ["next"]
     core.set_session_archived("root", archived=False)
     background = core.store.claim_background_action(workspace=str(core.workspace), claim_identity={})
-    assert background is not None and background.continuation_id == "background"
+    assert background is not None and background.action_id == "background" and background.readonly
     continuation, _ = core.store.claim_and_start_continuation(
         "root",
         "run",

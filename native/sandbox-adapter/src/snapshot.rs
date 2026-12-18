@@ -1,227 +1,246 @@
-//! Supervisor snapshot-diff: what did this exec change? Honest limits in contract §2.4.
+//! Bounded observations of regular files under the writable roots.
 
-use crate::protocol::{ObservedChange, MAX_OBSERVED_CHANGES};
+use crate::protocol::{ChangeKind, ObservedChange, MAX_OBSERVED_CHANGES};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-/// Files at most this big are always hashed; larger files hash only when size/mtime moved.
+const MAX_ENTRIES: usize = 200_000;
 const ALWAYS_HASH_BYTES: u64 = 1024 * 1024;
 
-#[derive(Debug, Clone)]
 struct Entry {
     size: u64,
-    mtime_ns: i64,
+    modified: Option<SystemTime>,
     hash: Option<String>,
 }
 
+impl Entry {
+    fn changed(&self, later: &Self) -> bool {
+        match (&self.hash, &later.hash) {
+            (Some(a), Some(b)) => a != b,
+            _ => self.size != later.size || self.modified != later.modified,
+        }
+    }
+}
+
+#[derive(Default)]
 pub struct Snapshot {
     entries: BTreeMap<PathBuf, Entry>,
+    incomplete: bool,
 }
 
 fn file_hash(path: &Path) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = fs::File::open(path).ok()?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = file.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
+    std::io::copy(&mut file, &mut hasher).ok()?;
     Some(format!("{:x}", hasher.finalize()))
 }
 
-fn mtime_ns(meta: &std::fs::Metadata) -> i64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos().min(u128::from(u64::MAX)) as i64)
-        .unwrap_or(0)
-}
-
-fn walk(root: &Path, entries: &mut BTreeMap<PathBuf, Entry>, scratch_root: Option<&Path>) {
-    let mut stack = vec![root.to_path_buf()];
-    // ponytail: iterative walk with a hard entry cap; a wider scan needs a real watcher.
-    const CAP: usize = 200_000;
-    while let Some(dir) = stack.pop() {
-        if entries.len() >= CAP {
-            return;
-        }
-        let read = match std::fs::read_dir(&dir) {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        for item in read.flatten() {
-            if entries.len() >= CAP {
-                return;
-            }
-            let path = item.path();
-            // Never descend into the scratch sidecar dir itself, and never follow symlinks here:
-            // symlinked content is attributed at its canonical home, not at every alias.
-            let meta = match std::fs::symlink_metadata(&path) {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                if Some(path.as_path()) == scratch_root {
-                    continue;
-                }
-                stack.push(path);
-                continue;
-            }
-            if !meta.is_file() {
-                continue;
-            }
-            let size = meta.len();
-            let mtime = mtime_ns(&meta);
-            let hash = if size <= ALWAYS_HASH_BYTES {
-                file_hash(&path)
-            } else {
-                None
-            };
-            entries.insert(path, Entry { size, mtime_ns: mtime, hash });
-        }
-    }
-}
-
 impl Snapshot {
-    pub fn capture(roots: &[PathBuf], scratch_root: Option<&Path>) -> Self {
-        let mut entries = BTreeMap::new();
-        for root in roots {
-            if root.is_dir() {
-                walk(root, &mut entries, scratch_root);
-            } else if root.is_file() {
-                if let Ok(meta) = std::fs::symlink_metadata(root) {
-                    if meta.is_file() {
-                        let size = meta.len();
-                        entries.insert(
-                            root.clone(),
-                            Entry {
-                                size,
-                                mtime_ns: mtime_ns(&meta),
-                                hash: if size <= ALWAYS_HASH_BYTES { file_hash(root) } else { None },
-                            },
-                        );
-                    }
-                }
-            }
-        }
-        Self { entries }
+    pub fn capture(roots: &[PathBuf], scratch: &Path) -> Self {
+        Self::scan(roots, scratch, MAX_ENTRIES)
     }
 
-    /// Diff against a post-state capture. `canonicalize` maps snapshot paths to report paths.
-    pub fn diff(mut before: Snapshot, after: Snapshot) -> (Vec<ObservedChange>, bool) {
-        let mut changes = Vec::new();
-        // Deleted + updated: walk the before set.
-        let mut gone_hashes: HashMap<String, Vec<PathBuf>> = HashMap::new();
-        for (path, entry) in before.entries.iter() {
-            match after.entries.get(path) {
-                None => {
-                    let hash = entry.hash.clone().or_else(|| file_hash_missing(path));
-                    if let Some(h) = hash.clone() {
-                        gone_hashes.entry(h).or_default().push(path.clone());
-                    }
-                    changes.push(ObservedChange {
-                        path: display(path),
-                        operation: "delete".to_string(),
-                        old_path: None,
-                        content_hash: hash,
-                        scratch: false,
-                    });
-                }
-                Some(later) => {
-                    if later.size != entry.size || later.mtime_ns != entry.mtime_ns {
-                        let hash = later.hash.clone().or_else(|| file_hash(path));
-                        // mtime-only touches (same content) are NOT changes.
-                        let same = match (&entry.hash, &hash) {
-                            (Some(a), Some(b)) => a == b,
-                            _ => false,
-                        };
-                        if !same {
-                            changes.push(ObservedChange {
-                                path: display(path),
-                                operation: "update".to_string(),
-                                old_path: None,
-                                content_hash: hash,
-                                scratch: false,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        // Created: walk the after set for paths absent before.
-        let mut created: Vec<(PathBuf, Option<String>)> = vec![];
-        for (path, entry) in after.entries.iter() {
-            if !before.entries.contains_key(path) {
-                let hash = entry.hash.clone().or_else(|| file_hash(path));
-                created.push((path.clone(), hash));
-            }
-        }
-        // Move heuristic: (gone, new) pairs with identical content hash become moves.
-        // Ambiguous pairs degrade to create+delete, never a wrong move claim.
-        let mut consumed_gone: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-        let mut moves: Vec<ObservedChange> = vec![];
-        for (path, hash) in &created {
-            if let Some(h) = hash {
-                if let Some(candidates) = gone_hashes.get(h) {
-                    let free: Vec<&PathBuf> = candidates.iter().filter(|p| !consumed_gone.contains(*p)).collect();
-                    if free.len() == 1 {
-                        let old = free[0].clone();
-                        consumed_gone.insert(old.clone());
-                        moves.push(ObservedChange {
-                            path: display(path),
-                            operation: "move".to_string(),
-                            old_path: Some(display(&old)),
-                            content_hash: Some(h.clone()),
-                            scratch: false,
-                        });
-                        continue;
-                    }
-                }
-            }
-            changes.push(ObservedChange {
-                path: display(path),
-                operation: "create".to_string(),
-                old_path: None,
-                content_hash: hash.clone(),
-                scratch: false,
-            });
-        }
-        // Drop the delete halves that became moves.
-        changes.retain(|c| !(c.operation == "delete" && c.path.is_empty()));
-        let mut filtered: Vec<ObservedChange> = Vec::with_capacity(changes.len() + moves.len());
-        for c in changes {
-            if c.operation == "delete" && consumed_gone.contains(&PathBuf::from(&c.path)) {
+    fn scan(roots: &[PathBuf], scratch: &Path, limit: usize) -> Self {
+        let mut snapshot = Self::default();
+        let mut pending = roots.to_vec();
+        while let Some(path) = pending.pop() {
+            if path == scratch {
                 continue;
             }
-            // Large-file before-hashes were deferred; a delete of a large file reports no hash.
-            filtered.push(c);
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                snapshot.incomplete = true;
+                continue;
+            };
+            if meta.is_dir() {
+                let Ok(items) = fs::read_dir(path) else {
+                    snapshot.incomplete = true;
+                    continue;
+                };
+                for item in items {
+                    if pending.len() + snapshot.entries.len() >= limit {
+                        snapshot.incomplete = true;
+                        break;
+                    }
+                    match item {
+                        Ok(entry) => pending.push(entry.path()),
+                        Err(_) => snapshot.incomplete = true,
+                    }
+                }
+            } else if meta.is_file() {
+                if snapshot.entries.len() >= limit {
+                    snapshot.incomplete = true;
+                    break;
+                }
+                let size = meta.len();
+                let modified = meta.modified().ok();
+                let hash = if size <= ALWAYS_HASH_BYTES {
+                    let digest = file_hash(&path);
+                    snapshot.incomplete |= digest.is_none();
+                    digest
+                } else {
+                    snapshot.incomplete |= modified.is_none();
+                    None
+                };
+                snapshot.entries.insert(
+                    path,
+                    Entry {
+                        size,
+                        modified,
+                        hash,
+                    },
+                );
+            }
         }
-        filtered.extend(moves);
-        filtered.sort_by(|a, b| a.path.cmp(&b.path));
-        // The before map is consumed only for borrow discipline; rebind to silence moves.
-        before.entries.clear();
-        if filtered.len() > MAX_OBSERVED_CHANGES {
-            filtered.truncate(MAX_OBSERVED_CHANGES);
-            (filtered, true)
-        } else {
-            (filtered, false)
+        snapshot
+    }
+
+    /// A missing path only proves a create/delete when the other scan was complete.
+    pub fn diff(before: Snapshot, after: Snapshot) -> (Vec<ObservedChange>, bool) {
+        let mut changes = BTreeMap::new();
+        let mut deleted = HashMap::new();
+        let mut created = HashMap::new();
+        for (path, entry) in &before.entries {
+            if !after.incomplete && !after.entries.contains_key(path) {
+                record_unique(&mut deleted, entry, path);
+                changes.insert(path, (ChangeKind::Delete, entry, None));
+            }
         }
+        for (path, entry) in &after.entries {
+            let operation = match before.entries.get(path) {
+                Some(old) if old.changed(entry) => ChangeKind::Update,
+                None if !before.incomplete => {
+                    record_unique(&mut created, entry, path);
+                    ChangeKind::Create
+                }
+                _ => continue,
+            };
+            changes.insert(path, (operation, entry, None));
+        }
+        for (hash, source) in deleted {
+            if let (Some(old), Some(Some(new))) = (source, created.get(hash)) {
+                changes.remove(old);
+                changes.insert(new, (ChangeKind::Move, &after.entries[*new], Some(old)));
+            }
+        }
+        let truncated =
+            before.incomplete || after.incomplete || changes.len() > MAX_OBSERVED_CHANGES;
+        let report = changes
+            .into_iter()
+            .take(MAX_OBSERVED_CHANGES)
+            .map(|(path, (operation, entry, old))| ObservedChange {
+                path: path.to_string_lossy().into_owned(),
+                operation,
+                old_path: old.map(|p| p.to_string_lossy().into_owned()),
+                content_hash: entry.hash.clone().or_else(|| {
+                    if operation == ChangeKind::Delete {
+                        None
+                    } else {
+                        file_hash(path)
+                    }
+                }),
+                scratch: false,
+            })
+            .collect();
+        (report, truncated)
     }
 }
 
-fn display(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+// Only a unique removed file and a unique created file can form a move.
+fn record_unique<'a>(
+    index: &mut HashMap<&'a str, Option<&'a PathBuf>>,
+    entry: &'a Entry,
+    path: &'a PathBuf,
+) {
+    if let Some(hash) = entry.hash.as_deref() {
+        index
+            .entry(hash)
+            .and_modify(|p| *p = None)
+            .or_insert(Some(path));
+    }
 }
 
-/// A path that is gone cannot be hashed; large-file deletes report `content_hash: None`.
-fn file_hash_missing(_path: &Path) -> Option<String> {
-    None
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(files: &[(&str, &str)]) -> Snapshot {
+        Snapshot {
+            entries: files
+                .iter()
+                .map(|(path, hash)| {
+                    (
+                        PathBuf::from(path),
+                        Entry {
+                            size: 10,
+                            modified: Some(SystemTime::UNIX_EPOCH),
+                            hash: Some(hash.to_string()),
+                        },
+                    )
+                })
+                .collect(),
+            incomplete: false,
+        }
+    }
+
+    #[test]
+    fn content_changes_win_over_matching_size_and_timestamp() {
+        let before = snapshot(&[("same", "a"), ("edited", "b")]);
+        let after = snapshot(&[("same", "a"), ("edited", "c")]);
+        let (changes, partial) = Snapshot::diff(before, after);
+        assert!(!partial);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "edited");
+        assert_eq!(changes[0].operation, ChangeKind::Update);
+        assert_eq!(changes[0].content_hash.as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn incomplete_scans_cannot_prove_path_absence() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let capped = || Snapshot::scan(std::slice::from_ref(&root), Path::new(""), 1);
+        let full = || Snapshot::capture(std::slice::from_ref(&root), Path::new(""));
+        assert_eq!(capped().entries.len(), 1);
+        for (before, after) in [(full(), capped()), (capped(), full())] {
+            let (changes, partial) = Snapshot::diff(before, after);
+            assert!(partial);
+            assert!(changes.is_empty());
+        }
+    }
+
+    #[test]
+    fn moves_require_a_unique_source_and_destination() {
+        let before = snapshot(&[("source", "unique"), ("old", "shared")]);
+        let after = snapshot(&[("new", "unique"), ("a", "shared"), ("b", "shared")]);
+        let (changes, partial) = Snapshot::diff(before, after);
+        assert!(!partial);
+        assert_eq!(changes.len(), 4);
+        assert_eq!(changes[0].operation, ChangeKind::Create);
+        assert_eq!(changes[1].operation, ChangeKind::Create);
+        assert_eq!(changes[2].operation, ChangeKind::Move);
+        assert_eq!(changes[2].old_path.as_deref(), Some("source"));
+        assert_eq!(changes[3].operation, ChangeKind::Delete);
+    }
+
+    #[test]
+    fn report_is_bounded_and_sorted() {
+        let mut before = Snapshot::default();
+        for n in 0..=MAX_OBSERVED_CHANGES {
+            before.entries.insert(
+                PathBuf::from(format!("file-{n:04}")),
+                Entry {
+                    size: 0,
+                    modified: None,
+                    hash: None,
+                },
+            );
+        }
+        let (changes, partial) = Snapshot::diff(before, Snapshot::default());
+        assert!(partial);
+        assert_eq!(changes.len(), MAX_OBSERVED_CHANGES);
+        assert_eq!(changes[0].path, "file-0000");
+        assert!(changes.windows(2).all(|pair| pair[0].path < pair[1].path));
+    }
 }

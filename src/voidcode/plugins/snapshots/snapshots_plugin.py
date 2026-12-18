@@ -228,7 +228,7 @@ class SnapshotsCoordinator:
     ) -> tuple[SnapshotFileEntry, ...]:
         entries: list[SnapshotFileEntry] = []
         recorded_paths: set[str] = set()
-        for change in fact.changes:
+        for change in fact.changes or ():
             if change.scratch:
                 continue
             entries.extend(self._entries_for_change(fact, change, workspace_root, services, captured, recorded_paths))

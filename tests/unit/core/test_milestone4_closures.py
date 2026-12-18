@@ -15,7 +15,7 @@ from tests.fixtures.core_factory import bundled_plugin_config, discard_core, ope
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, OPTIONAL_BUNDLED_PLUGIN_IDS, bundled_sources, merged_entries, open_core
 from voidcode.cli import main as cli_main
 from voidcode.config import Config, SandboxConfig, dumps_toml, parse_config
-from voidcode.core.sandbox import ENV_BASELINE_KEYS
+from voidcode.extensions.sandbox import ENV_BASELINE_KEYS
 from voidcode.plugins.eval import create_plugin as create_eval_plugin
 from voidcode.plugins.eval import prepare_eval_deactivation
 from voidcode.plugins.mcp import create_plugin as create_mcp_plugin

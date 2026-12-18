@@ -39,6 +39,23 @@ Use thresholds only for stable workloads. The profile option runs an extra
 pass outside the sample set. Capture a new baseline after fixture or timing
 changes, including the move from the older single-sample script.
 
+## Optional system isolation
+
+Ordinary Python tests cover direct execution and the launch contract without
+a native build. For the Linux isolation checks, install `bubblewrap` and build
+the matching helper from the checkout. Run the same tests against the real
+helper using an absolute path.
+
+```sh
+mise run build:sandbox
+VOIDCODE_SANDBOX_HELPER="$PWD/native/sandbox-adapter/target/release/voidcode-sandbox-helper" \
+  uv run python -m pytest -q tests/integration/test_sandbox_backend.py
+```
+
+The suite covers exit codes, raw stdin, output limits, cancellation, timeouts,
+descendant cleanup, query restrictions, observations and reload. The helper
+tests need a host that permits the backend to create its isolation boundary.
+
 ## Optional plugin checks
 
 The default suite uses scripted forge responses, parser fixtures and supervised

@@ -110,13 +110,17 @@ class FileCredentialStore:
                     finally:
                         os.close(lock_descriptor)
 
-    def _load(self) -> dict[str, Credential]:
-        if not self._path.exists():
+    def read_snapshot(self) -> dict[str, Credential]:
+        """Read one atomically published file without creating directories or a lock."""
+        try:
+            with self._path.open("rb") as stream:
+                data = stream.read(_MAX_STORE_BYTES + 1)
+        except FileNotFoundError:
             return {}
-        if self._path.stat().st_size > _MAX_STORE_BYTES:
+        if len(data) > _MAX_STORE_BYTES:
             raise AuthStoreError(f"auth store {self._path} is too large")
         try:
-            text = self._path.read_bytes().decode("utf-8-sig")
+            text = data.decode("utf-8-sig")
         except UnicodeDecodeError as exc:
             raise AuthStoreError(f"auth store {self._path} is not valid UTF-8: {exc}") from exc
         try:
@@ -152,7 +156,7 @@ class FileCredentialStore:
 
     def read_all(self) -> dict[str, Credential]:
         with self._locked():
-            return self._load()
+            return self.read_snapshot()
 
     def read(self, provider_id: str) -> Credential | None:
         return self.read_all().get(canonical_provider_id(provider_id))
@@ -171,7 +175,7 @@ class FileCredentialStore:
         """Serialized read-modify-write; ``fn`` returning ``None`` leaves the entry unchanged."""
         canonical = canonical_provider_id(provider_id)
         with self._locked():
-            credentials = self._load()
+            credentials = self.read_snapshot()
             current = credentials.get(canonical)
             result = fn(current)
             if result is not None:
@@ -190,7 +194,7 @@ class FileCredentialStore:
         """Remove one stored credential; ``False`` when nothing was stored."""
         canonical = canonical_provider_id(provider_id)
         with self._locked():
-            credentials = self._load()
+            credentials = self.read_snapshot()
             if canonical not in credentials:
                 return False
             del credentials[canonical]

@@ -96,7 +96,7 @@ class FollowupHost(Protocol):
     def artifacts(self) -> ArtifactStore: ...
 
     @property
-    def abort_signal(self) -> Cancellation: ...
+    def default_abort(self) -> Cancellation: ...
 
     @property
     def cancellations(self) -> CancellationCoordinator: ...
@@ -395,7 +395,7 @@ class FollowupManager:
             )
         with self._host.session_lock(session_id):
             self._host.ensure_open()
-            self._host.abort_signal.set_cancelled(False)
+            self._host.default_abort.set_cancelled(False)
             abort = Cancellation()
             run_abort_id = uuid4().hex
             self._host.cancellations.register_run(session_id, run_abort_id, abort)

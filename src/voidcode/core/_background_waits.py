@@ -80,7 +80,7 @@ def reconcile_lost_requests(
     reconciled = False
     for action_id in action_ids:
         record = host.store.background_action(action_id)
-        if record is not None and record.status is ContinuationStatus.CLAIMED and background.claim_live(record):
+        if record is not None and record.status is ContinuationStatus.CLAIMED and background.is_live(action_id):
             continue
         if record is not None and record.status is ContinuationStatus.CANCELLED:
             status: CancellationStatus = "cancelled"

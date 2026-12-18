@@ -24,8 +24,8 @@ from ..commit_pipeline import CommitPipeline
 from ..events import EventType
 from ..execution import _Cursor, _Execution, bound_session_events, committed_event, pending_tool_call, wire_object
 from ..storage.store import (
+    BackgroundActionRecord,
     CheckpointKind,
-    ContinuationRecord,
     ContinuationStatus,
     EventDraft,
     SequenceConflict,
@@ -33,7 +33,7 @@ from ..storage.store import (
     SessionStatus,
     StoreConflict,
 )
-from ._resume_settlement import ResumeSettlementHost, finish_resumed_settlement, publish_resumed_child
+from ._resume_settlement import ResumeSettlementHost, finish_resumed_settlement, publish_resumed_child, resume_cursor
 from ._turn_contracts import CoreResult
 from .generation import CapabilityGeneration
 
@@ -155,7 +155,7 @@ class ForegroundCompositionManager:
                 or record.session_id != session.session_id
             ):
                 raise StoreConflict("foreground composition terminal does not match its owner, revision, or parked run")
-            cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
+            cursor = resume_cursor(self._host, session, checkpoint)
             if (
                 cursor.composition_id != composition_id
                 or cursor.composition_owner != record.owner
@@ -188,12 +188,8 @@ class ForegroundCompositionManager:
             result = decode_tool_result(wire_object(terminal.payload.get("result"), "foreground composition result"))
             if result.tool_name != call.tool_name:
                 raise StoreConflict("foreground composition terminal changed the parked tool name")
-            root_state = store.root_budget_state(cursor.root_id)
-            if cursor.initial_root_budget is None:
-                if root_state is not None:
-                    raise StoreConflict("foreground composition captured an uncapped root with a finite budget row")
-            elif root_state is None or root_state[0] < cursor.initial_root_budget:
-                raise StoreConflict("foreground composition lost its captured finite root authorization")
+            if cursor.root_id != record.root_id or cursor.initial_root_budget != record.root_action_budget:
+                raise StoreConflict("foreground composition root authorization does not match the parked checkpoint")
             abort = Cancellation()
             run_abort_id = uuid4().hex
             self._host.cancellations.register_run(record.session_id, run_abort_id, abort)
@@ -282,13 +278,13 @@ class ForegroundCompositionManager:
 
     def _settle_foreground_composition_locked(
         self,
-        record: ContinuationRecord,
+        record: BackgroundActionRecord,
         reason: str,
         *,
         status: Literal["cancelled", "interrupted", "failed"],
     ) -> bool:
         store = self._host.store
-        composition_id = record.continuation_id
+        composition_id = record.action_id
         session = store.session(record.session_id)
         checkpoint = store.checkpoint(record.session_id)
         if (
@@ -430,17 +426,12 @@ class ForegroundCompositionManager:
             _, call = pending_tool_call(execution)
         except StoreConflict, ValueError:
             return False
-        action = record.payload.get("action")
         if (
             request.payload.get("composition_id") != composition_id
             or request.payload.get("owner") != record.owner
-            or not isinstance(action, Mapping)
-            or action.get("tool_name") != call.tool_name
+            or record.payload.get("tool_name") != call.tool_name
         ):
             raise StoreConflict(f"foreground composition {composition_id!r} changed its parked owner or tool")
-        root_budget = record.payload.get("root_action_budget")
-        if root_budget is not None and (type(root_budget) is not int or root_budget < 0):
-            raise StoreConflict(f"foreground composition {composition_id!r} has an invalid root budget")
         result = ToolFailure(call.tool_name, reason)
         try:
             self._host.commit_pipeline.commit_public_staged(
@@ -462,7 +453,7 @@ class ForegroundCompositionManager:
                     ),
                 ),
                 root_action_id=record.root_id,
-                initial_root_budget=root_budget,
+                initial_root_budget=record.root_action_budget,
             )
         except SequenceConflict:
             return any(

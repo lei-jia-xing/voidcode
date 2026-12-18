@@ -15,15 +15,13 @@ from ..events import EventType
 from ..execution import RewriteStep, _Execution
 from ..plugins import EffectiveTool, FrozenStaged, ToolSuspension
 from ..storage.store import (
-    BACKGROUND_ACTION_SOURCE,
     MAX_CONTINUATION_PAYLOAD_BYTES,
+    BackgroundAction,
     CheckpointBinding,
     CheckpointKind,
     CheckpointSequenceField,
     EventDraft,
     SessionStatus,
-    StagedContinuationDraft,
-    canonical_json,
 )
 from ._tool_contracts import (
     AskParkDecision,
@@ -182,16 +180,17 @@ def _park_foreground_composition(
     if rewrites:
         action["effective_call"] = encode_tool_call(call)
         action["rewrites"] = [step.as_payload() for step in rewrites]
-    staged_payload = {
-        "action": action,
-        "root_action_budget": cursor.initial_root_budget,
-        "tool_wait_authority": {
-            "visible_tools": list(origin_visible_tools),
-            "readonly": origin_readonly,
-            "revision_id": revision_id,
-        },
-    }
-    if len(canonical_json(staged_payload).encode("utf-8")) > MAX_CONTINUATION_PAYLOAD_BYTES:
+    composition_action = BackgroundAction(
+        action_id=composition_id,
+        owner=effective.owner,
+        payload=action,
+        idempotency_key=idempotency_key,
+        root_id=cursor.root_id,
+        root_action_budget=cursor.initial_root_budget,
+        visible_tools=origin_visible_tools,
+        readonly=origin_readonly,
+    )
+    if composition_action.payload_bytes(revision_id) > MAX_CONTINUATION_PAYLOAD_BYTES:
         report_tool_result(
             host,
             execution,
@@ -201,16 +200,6 @@ def _park_foreground_composition(
             rewrites=rewrites,
         )
         return None
-    ordinal = max((item.ordinal for item in staged.continuations), default=0) + 1
-    composition_action = StagedContinuationDraft(
-        continuation_id=composition_id,
-        owner=effective.owner,
-        source=BACKGROUND_ACTION_SOURCE,
-        payload=staged_payload,
-        idempotency_key=idempotency_key,
-        ordinal=ordinal,
-        root_id=cursor.root_id,
-    )
     cursor.composition_id = composition_id
     cursor.composition_owner = effective.owner
     _commit_suspension(
@@ -221,7 +210,7 @@ def _park_foreground_composition(
         envelope,
         staged,
         owner=effective.owner,
-        extra_continuations=(composition_action,),
+        background_action=composition_action,
     )
     return host.turn_driver.result(execution, pending_composition=envelope)
 
@@ -235,7 +224,7 @@ def _commit_suspension(
     staged: FrozenStaged,
     *,
     owner: str,
-    extra_continuations: tuple[StagedContinuationDraft, ...] = (),
+    background_action: BackgroundAction | None = None,
 ) -> None:
     actor = "plugin" if execution.cursor.deferred_sequence is not None else "model"
     host.commit_pipeline.commit(
@@ -245,7 +234,8 @@ def _commit_suspension(
         EventDraft(event_type, "core", actor, payload),
         *staged.events,
         staged_state=staged.state,
-        staged_continuations=(*staged.continuations, *extra_continuations),
+        background_action=background_action,
+        staged_continuations=staged.continuations,
         staged_cancellations=staged.cancellations,
         staged_budgets=staged.budget_updates(default_owner=owner),
         observer_receipts=staged.observer_receipts,

@@ -50,6 +50,7 @@ The first navigation starts one service per session. Later actions reuse its
 cookies and page state. Popups close automatically. Downloads and service
 workers are disabled. Closing, cancelling an active service, reloading or
 shutting down retires the page. Actions are never replayed automatically.
+All response chunks share the same deadline. A timeout retires the service.
 A failed or interrupted action may have changed the remote site.
 
 ## Logs and network access
@@ -59,7 +60,9 @@ A failed or interrupted action may have changed the remote site.
 responses, failed requests and blocked destinations. Logs cover the latest
 browser in the calling session and remain readable after `close` until the next
 launch or runtime retirement. The two streams share a 1 MiB limit and record
-when it is reached. Reading logs never starts a browser.
+when it is reached. Reading logs never starts a browser. The service keeps
+these diagnostics on stderr. It leaves stdout replies out of the process
+log, so each screenshot is stored as a PNG artifact without a Base64 log copy.
 
 Chromium connects through a local [SOCKS5 proxy](https://chromium.googlesource.com/chromium/src/+/HEAD/net/docs/proxy.md).
 The proxy validates resolved addresses before opening each TCP connection,

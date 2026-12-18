@@ -32,6 +32,7 @@ graph TD
         CLIImpl["cli.py · _cli_schema.py — entry point, subcommands, completions"]
         Config["config.py — voidcode.toml schema"]
         Bootstrap["bootstrap.py — admission, adoption, bundled sources"]
+        Sandbox["extensions/sandbox.py — optional native helper"]
         Transport["transport/ — WebSocket RPC and health API"]
         TUIImpl["tui/ — terminal client"]
     end
@@ -65,6 +66,8 @@ graph TD
     Engine --> Runtime
     Engine --> Storage
     Bootstrap --> Activation
+    Bootstrap -. configured .-> Sandbox
+    Sandbox --> Processes
     Engine --> Activation
     Coverage --> Storage
     Runtime --> Services
@@ -82,15 +85,15 @@ graph TD
 
 ### Core (`src/voidcode/core/`)
 
-- **`engine/` (`Core`)** assembles the managers that govern turns, approvals, budgets, cancellation and recovery. `CoreLifecycle` holds the generation pointer, dispatch fence and session locks. The commit pipeline writes events, staged state and checkpoints together. After publishing a child outcome under the session lock, Core delivers the notice and drains queued work outside the lock.
+- **`engine/` (`Core`)** assembles the managers that govern turns, approvals, budgets, cancellation and recovery. `CoreLifecycle` holds the generation pointer, dispatch fence and session locks. The commit pipeline writes events, staged state, background actions and checkpoints in one transaction. A parked action captures its root, budget, tool visibility and read-only policy at that point. Child answers and resumes validate the checkpoint against the child's birth before continuing. After publishing a child outcome under the session lock, Core delivers the notice and drains queued work outside the lock.
 - **`engine/generation.py`** binds the admitted runtime to static tools, commands and redacted metadata. Reserved commands (`resume`, `help`, `reload`) and the `reload` tool use SDK descriptors. A plugin policy may allow, deny or ask about a matching plugin call. Schema checks, session restrictions and authorization of a native reload remain in Core.
 - **`engine/session_reports.py`** connects the injected usage and trace projectors to sessions. Both the main loop and plugin model queries check the same owner budgets before dispatch. Each check reuses a report for budgets with the same starting event.
 - **`activation.py`** defines the neutral admission and execution types. Product bootstrap owns private snapshots and sandbox construction.
 - **`engine/reload.py`** handles client and model reloads. `storage/revisions.py` publishes workspace changes atomically for live reload and offline adoption. Interrupted reloads use the ordinary [resume path](contracts/hot-activation.md).
 - **`plugins/` (`PluginRuntime`)** loads each configured package under a unique namespace per generation. It dispatches synchronous calls and binds invocation leases. Plugin cancellation is cooperative.
 - **`services/` (`RuntimeServices`)** — scoped services bound to one invocation lease: state staging, events, child sessions, governed tool requests, process spawning, usage, bounded history pages, artifacts. The `RuntimeServices` facade is assembled from private concern mixins; read-only and hook leases are refused mutating work here, never in plugins.
-- **`processes/` (`ProcessRegistry`, `ProcessHost`)** — core-owned child processes. `ProcessHost` is the Core-lifetime supervisor for detached background jobs and their stable `state_dir/process-spool` logs: every runtime generation shares it, so reloads keep jobs listable/readable/writable/stoppable and only `Core.close()` stops them; exited entries are retained up to a small per-owner/session cap. `ProcessRegistry` owns one-shot runs (killed by process group on timeout or cancellation) and generation-owned service processes (stopped on reload), delegating background operations to the shared host. Private modules own capture/streams, procfs signaling, supervised entries, one-shot exec, and cleanup. When a `SandboxBackend` is present, every spawn runs under OS-enforced confinement; the backend is transparent — plugins make zero sandbox changes.
-- **`sandbox.py` (`SandboxBackend`)** — the transparent exec backend: helper argv + explicit env + protected paths built from the neutral policy, availability probe, and supervisor report decoding. Enforcement lives in the native helper (`native/sandbox-adapter/`); observation (snapshot-diff changes) stages onto the lease for the engine to merge.
+- **`processes/`** owns leases, process groups, capture, timeouts and cancellation. The same `run_oneshot` handles direct and isolated launches. Each generation owns its services. Detached jobs and their logs belong to the shared `ProcessHost`, so they keep their original launch policy across reloads and stop at Core shutdown.
+- **`facts.py`** projects a committed event directly into a typed SDK fact. Observer delivery, startup replay and paged history share this projection. See [public facts](contracts/facts.md).
 - **`storage/` (`store.py`, `schema.sql`)** — the append-only SQLite store: sessions, events, checkpoints, revisions, confirmations, claims, and session facts. Schema v13.
 - **`artifacts.py` / `coverage.py`** — content-addressed artifacts the core owns under its state directory, and bounded tool result projections and canonical resource paths.
 - **`history_renderer.py`** — the readable Markdown projection of committed events (`core.*` shapes), shared by the core's immutable child-history snapshot and the bounded history services. It depends on the SDK only.
@@ -100,6 +103,7 @@ graph TD
 - **`cli.py`** — the product CLI entry point (`voidcode` console script and `python -m voidcode`), compiled declaratively from `_cli_schema.py`: `run` (`-c`/`-i`/`--stream-jsonl`), `resume`, `serve`, `doctor`, `completions <bash|zsh|fish>`, `auth <login|logout|check|status|list>`, `session <list|search|new|show|export|archive|unarchive|prune-plan|prune|usage|trace|rewind>`, `state <usage|compact|gc|adopt>`, `rpc <catalog|invoke|confirm|views|drain|answer-ask|cancel-ask|approval-policies>`, and the bare command (in-process local TUI server, or `--server`/`--token`, `--new-session`). Auto-switches between human terminal output (`--text`) and compact JSON (`--json` / piped). `session show`/`export` are config-free SQLite readers and `state adopt` runs `adopt_generation`.
 - **`config.py`** — the product `voidcode.toml` schema (`Config`), strict parser, and flat provider resolution (explicit fields plus the `<PROVIDER>_API_KEY` environment key).
 - **`bootstrap.py`** — admission assembly (`admit_live`, `open_core`), generation adoption, the default and optional bundled plugin id lists (`BUNDLED_PLUGIN_IDS`, `OPTIONAL_BUNDLED_PLUGIN_IDS`), and the private-snapshot lifecycle.
+- **[`extensions/sandbox.py`](../src/voidcode/extensions/sandbox.py)** probes the optional [system sandbox](configuration.md#sandbox), prepares launch arguments and decodes the helper's observation report. Bootstrap injects this extension only for a configured generation. The native helper ships separately from the Python package.
 - **`projections/`** renders session details, model metrics, usage and trace reports. The CLI can read session history through a read-only SQLite connection even when startup fails. Local and remote clients use the same session and event shapes.
 - **`transport/`** — `http.py` serves the core API (`/api/...`), `models.py` holds its wire models, and `server.py` binds loopback, handing endpoint+bearer token to clients through a 0600 `server.json` in the state dir (removed on shutdown; a bare `--server` client without `--token` reads it from there).
 - **`tui/`** — the inline terminal client (`catalog → invoke → events → views`) with a commit-once ledger: settled rows are never replayed. Local and RPC implementations satisfy `sdk._client_protocol.SessionClient`; the embedded arm calls the core directly, while the remote arm uses WebSocket JSON-RPC. The UI thread owns a worker loop with task cancellation and generation isolation.

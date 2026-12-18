@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
@@ -18,7 +17,6 @@ from ._lease import ServiceLease
 
 if TYPE_CHECKING:
     from ..plugins import LeaseContext
-    from ..sandbox import SandboxBackend
 
 
 class ProcessServices(ServiceLease):
@@ -40,13 +38,6 @@ class ProcessServices(ServiceLease):
         ):
             raise PermissionError(f"this lease may not {action}: read-only leases only touch their own query services")
         return lease
-
-    def _readonly_sandbox(self) -> SandboxBackend | None:
-        """Tighten any active sandbox policy to strict read-only with no host writable roots."""
-        sandbox = self._runtime.sandbox_backend
-        if sandbox is not None and (sandbox.policy.mode != "read-only" or sandbox.policy.writable_roots):
-            return replace(sandbox, policy=replace(sandbox.policy, mode="read-only", writable_roots=()))
-        return sandbox
 
     def _raw_capture_spec(self, lease: LeaseContext, enabled: bool, media_type: str) -> _RawCaptureSpec | None:
         if type(enabled) is not bool:
@@ -71,17 +62,11 @@ class ProcessServices(ServiceLease):
             return None
 
     def _stage_observations(self, lease: LeaseContext, effects: ObservedEffects | None) -> None:
-        """Append confined changes to the lease; the engine merges them into result.changes.
-
-        Scratch-only changes (sandbox tmpfs, no host path) are skipped: they name sandbox
-        paths, not host facts. None (unconfined/absent path) stages nothing.
-        """
-        if effects is None:
-            return
-        for change in effects.changes:
-            if change.scratch:
-                continue
-            lease.staging.observations.append(change)
+        """Keep confirmed host changes. Only complete reports can establish an empty observation."""
+        staged = lease.staging
+        staged.reports_complete = staged.reports_complete is not False and effects is not None and not effects.truncated
+        if effects is not None:
+            staged.observations.extend(change for change in effects.changes if not change.scratch)
 
     def _spool_paths(
         self,
@@ -97,7 +82,7 @@ class ProcessServices(ServiceLease):
         mkdir/open. Absent backend preserves today's custom-path behavior.
         """
         root = self._runtime.process_host.spool_dir
-        if self._runtime.sandbox_backend is not None:
+        if self._runtime.processes.sandbox is not None:
             if stdout_path is not None or stderr_path is not None:
                 raise ValueError(
                     "sandbox refuses custom log paths: only runtime-generated spool files "
@@ -140,6 +125,7 @@ class ProcessServices(ServiceLease):
         raw_spec = self._raw_capture_spec(lease, raw_capture, raw_media_type)
         result = self._runtime.processes.run(
             argv,
+            workspace=lease.identity.workspace,
             cwd=resolved_cwd,
             env=env,
             stdin=stdin,
@@ -147,8 +133,6 @@ class ProcessServices(ServiceLease):
             max_output_bytes=max_output_bytes,
             cancel_event=self._runtime.cancel_event_for(lease),
             on_output=on_output,
-            sandbox=self._runtime.sandbox_backend,
-            workspace=lease.identity.workspace,
             raw_capture=raw_spec,
         )
         self._stage_observations(lease, result.effects)
@@ -175,6 +159,7 @@ class ProcessServices(ServiceLease):
         raw_spec = self._raw_capture_spec(lease, raw_capture, raw_media_type)
         return self._runtime.processes.run(
             argv,
+            workspace=lease.identity.workspace,
             cwd=resolved_cwd,
             env=env,
             stdin=stdin,
@@ -182,8 +167,7 @@ class ProcessServices(ServiceLease):
             max_output_bytes=max_output_bytes,
             cancel_event=self._runtime.cancel_event_for(lease),
             on_output=on_output,
-            sandbox=self._readonly_sandbox(),
-            workspace=lease.identity.workspace,
+            read_only=True,
             raw_capture=raw_spec,
         )
 
@@ -213,14 +197,13 @@ class ProcessServices(ServiceLease):
             argv,
             owner=lease.identity.owner,
             session_id=lease.identity.session_id,
+            workspace=lease.identity.workspace,
             cwd=resolved_cwd,
             env=env,
             stdin=bool(stdin),
             stdout_path=stdout_resolved,
             stderr_path=stderr_resolved,
             process_id=identifier,
-            sandbox=self._runtime.sandbox_backend,
-            workspace=lease.identity.workspace,
             spawn_sequence=self._current_session_sequence(lease.identity.session_id),
         )
 
@@ -232,12 +215,10 @@ class ProcessServices(ServiceLease):
         env: Mapping[str, str] | None,
         process_id: str | None,
         caller: str,
-        sandbox: SandboxBackend | None,
         query_service: bool,
         live_stdio: bool,
+        persist_stdout: bool,
     ) -> ProcessHandle:
-        if type(live_stdio) is not bool:
-            raise ValueError("live_stdio must be a boolean")
         lease = self._active_lease()
         identifier = process_id or f"svc-{uuid4().hex[:16]}"
         resolved_cwd = lease.identity.workspace if cwd is None else Path(cwd)
@@ -252,6 +233,7 @@ class ProcessServices(ServiceLease):
             argv,
             owner=lease.identity.owner,
             session_id=lease.identity.session_id,
+            workspace=lease.identity.workspace,
             cwd=resolved_cwd,
             env=env,
             stdin=True,
@@ -261,8 +243,7 @@ class ProcessServices(ServiceLease):
             service=True,
             query_service=query_service,
             live_stdio=live_stdio,
-            sandbox=sandbox,
-            workspace=lease.identity.workspace,
+            persist_stdout=persist_stdout,
             spawn_sequence=self._current_session_sequence(lease.identity.session_id),
         )
         self._mark_active_process(handle.process_id)
@@ -276,6 +257,7 @@ class ProcessServices(ServiceLease):
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
         live_stdio: bool = False,
+        persist_stdout: bool = True,
     ) -> ProcessHandle:
         self._require_writable_stance("start service processes")
         return self._spawn_service(
@@ -284,9 +266,9 @@ class ProcessServices(ServiceLease):
             env=env,
             process_id=process_id,
             caller="spawn_service_process",
-            sandbox=self._runtime.sandbox_backend,
             query_service=False,
             live_stdio=live_stdio,
+            persist_stdout=persist_stdout,
         )
 
     def spawn_query_service_process(
@@ -297,6 +279,7 @@ class ProcessServices(ServiceLease):
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
         live_stdio: bool = False,
+        persist_stdout: bool = True,
     ) -> ProcessHandle:
         self._active_lease()
         self._check_hook("spawn_query_service_process")
@@ -306,9 +289,9 @@ class ProcessServices(ServiceLease):
             env=env,
             process_id=process_id,
             caller="spawn_query_service_process",
-            sandbox=self._readonly_sandbox(),
             query_service=True,
             live_stdio=live_stdio,
+            persist_stdout=persist_stdout,
         )
 
     def open_service_process_transport(self, process_id: str) -> ServiceProcessTransport:
@@ -355,10 +338,10 @@ class ProcessServices(ServiceLease):
             owner=lease.identity.owner,
             session_id=lease.identity.session_id,
         )
-        # User jobs stage their current cumulative effects; service reads and read-only/hook
-        # leases never stage (long-lived helper noise is not tool-observed change).
+        # A job's report is final only after exit. Polling an active job is not a missing report.
         if (
-            not lease.identity.readonly
+            not running
+            and not lease.identity.readonly
             and not lease.identity.hook
             and self._runtime.processes.service_entry(str(process_id), owner=lease.identity.owner, session_id=lease.identity.session_id) is None
         ):

@@ -439,6 +439,10 @@ never reconstruct a cursor from trimmed display text.
     literal, regex and case options and checks cancellation. Pass the combined
     iterator to `search_page` once per scope. Use `request.compile_pattern()`
     to apply the same matching rules to index entries.
+  - Readers with `search_path_filter=True` accept `include` and `exclude` glob
+    tuples on `ResourceSearchRequest`. Match workspace-relative paths before
+    discovery limits and pagination. Exclusions win. The patterns share the
+    request byte cap. Other readers reject filters with `ResourceUnsupported`.
 - Managed service processes (`spawn_service_process` + `write_process` /
   `read_process_output` / `cancel_process` / `list_processes`) run in their own
   foster-owned session group (never the core's group) and stop at runtime
@@ -450,16 +454,22 @@ never reconstruct a cursor from trimmed display text.
   is the owner shutdown that stops them. Their logs use the stable
   `state_dir/process-spool` root, and exited entries are retained only up to a
   small per-owner/session cap.
-  `live_stdio=True` additionally tees stdout byte-identically to the spool and
-  `open_service_process_transport(process_id)`; the returned transport has
-  bounded `read`/`write`, `close_input`, and `close`. Opening rebinds the exact
-  service to the current invocation's cancellation lease. Closing unblocks live
-  readers and closes stdin, while Core continues draining stdout into the spool.
+  `live_stdio=True` enables `open_service_process_transport(process_id)` and
+  copies stdout to the private log by default. Set `persist_stdout=False`
+  with live stdio to receive bytes only through the transport. Stderr stays
+  available through `read_process_output`. Opening the transport binds the
+  service to the current invocation's cancellation lease. `read(size)` blocks
+  until data, EOF or close. `read(size, timeout_seconds=seconds)` accepts a
+  finite nonnegative timeout. Zero polls immediately. Timeout raises
+  `TimeoutError` and leaves the stream open. Lease cancellation during a timed
+  read raises `concurrent.futures.CancelledError`. EOF and close return `b""`.
+  Closing unblocks live readers and closes stdin. Core continues draining stdout.
   Poll `ToolContext.abort_signal` and cancel explicitly; never retain a
   `PluginServices` object past its invocation.
   Use `spawn_query_service_process` for a generation-owned service that
   can operate with a read-only filesystem profile. When a sandbox is
-  configured, Core removes writable roots for the service. Keep user-visible
+  configured, the extension prepares a read-only policy without extra writable
+  roots for both `run_query_process` and `spawn_query_service_process`. Keep user-visible
   effects on the invoking tool. For example, the [browser plugin](../../src/voidcode/plugins/browser/README.md)
   declares `EXECUTE` and `NETWORK` for page interactions.
 - Sessions retain append-only facts. Rewind creates a derived branch and

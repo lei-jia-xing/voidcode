@@ -136,9 +136,10 @@ Tool approvals and read-only restrictions use the SDK's declared effects with
 or without this section. By default, child processes run on the host. Without
 a supervisor, file changes made by a shell command are unknown.
 
-The Python distribution does not build or include the native helper. To opt
-into system isolation, install the helper from the matching release if an
-asset is available for your platform. On Linux x86-64, make
+The Python package ships separately from the native helper. System isolation
+requires a matching **protocol 2** helper. Replace or rebuild earlier helpers
+before enabling this section. If a release asset is available for your
+platform, install it from the matching release. On Linux x86-64, make
 `voidcode-sandbox-helper-linux-x86_64` executable and set
 `VOIDCODE_SANDBOX_HELPER` to its absolute path. Linux also needs
 [`bubblewrap`](https://github.com/containers/bubblewrap) on `PATH`.
@@ -160,10 +161,10 @@ mode = "workspace-write"
 network = false
 ```
 
-The policy covers registry children including shell commands, background
-jobs, user-shell escapes and long-lived services. The Core merges reported
-changes into tool results. A configured but unavailable backend prevents
-startup.
+The product probes the helper before activating a configured generation.
+Missing executables, an incompatible protocol or an unavailable backend
+prevent startup or reject the reload. A failed reload leaves the active
+generation in place.
 
 | Field | Type | Description |
 |---|---|---|
@@ -171,21 +172,19 @@ startup.
 | `network` | boolean | Default `false` (`true` under `danger-full-access`). `false` = private network namespace with no route; `true` = unfiltered direct egress, labeled as such. `danger-full-access` with explicit `false` is refused as contradictory. |
 | `writable_roots` | list of strings | Default `[]`. Extra absolute writable roots beyond workspace+tmp. Non-empty under `read-only` is refused; any confinement option under `danger-full-access` is refused. |
 
-No other field is accepted. A configured sandbox with a missing native backend (no
-helper binary, no `bwrap` on Linux) refuses `open_core` with a clear error naming the
-missing piece — there is no silent degrade to unconfined. `danger-full-access` runs the
-supervisor unconfined: its observations are labeled best-effort, not ground truth, and no
-isolation is claimed.
+The policy applies to managed one-shot commands, shell jobs and services.
+Query processes use a read-only workspace and no extra writable roots.
+Reload stops the previous generation's services. Detached jobs keep their
+original policy and report changes using the helper that launched them.
+`danger-full-access` runs without OS confinement and reports best-effort
+observations. See [public facts](contracts/facts.md) for the difference
+between declared effects and observed changes.
 
-V1 boundary (honest, not hidden): hooks executor commands and review git diagnostics
-stay host-side with zero plugin changes and are NEVER claimed confined. Hook commands
-are trusted host-side code with the core process environment:
-they run unconfined, outside the sandbox supervisor and approval gate, and declare no
-tool effects (see the [hooks protocol](../src/voidcode/plugins/hooks/README.md)).
-File tools stay host-side and self-report; the engine dedups overlap with
-supervisor observations. Reload carries no gate: new spawns use the current policy, old
-jobs keep the enforcement fixed at their spawn. Model-editing-config plus `yolo` reload
-is out of threat model.
+Plugins run as trusted Python. File tools, hook commands and review Git
+diagnostics run on the host. Hook commands inherit the host environment
+and bypass tool approval. See the [hooks protocol](../src/voidcode/plugins/hooks/README.md).
+Treat edits to `voidcode.toml` and subsequent reloads as privileged operations,
+especially with `approval_mode = "yolo"`.
 
 The bundled `web` tools run in the Core process, not as registry children: their egress
 is not covered by `sandbox.network`, `NETWORK` is not approval-gated, and they remain
@@ -243,6 +242,15 @@ Each key is a plugin id matching `[a-z][a-z0-9_-]*`.
 Default bundled plugins are enabled with empty configuration. The optional
 bundled plugins below stay disabled until you add an entry. Each ships with
 VoidCode and needs no `path` override.
+
+Run `voidcode --text doctor --plugins` to check installed dependencies or
+`voidcode --json doctor --plugins` for structured results. The command uses
+the workspace configuration and skips disabled plugins and custom paths.
+It checks Playwright and its matching Chromium headless shell for `browser`,
+lists local tree-sitter grammars for `repo_map`, and looks for `gh` on
+`PATH` when `forge` explicitly selects `backend = "cli"`. It runs offline,
+without starting Core, launching browsers, contacting a forge or downloading
+grammars. Missing dependencies include a repair hint and produce exit code 1.
 
 | Plugin | Configuration and scope |
 |---|---|

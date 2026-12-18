@@ -2,7 +2,11 @@
 
 > 已完成的插件生产化、Batch A–E 能力收敛、`/plan`、MCP/LSP/Web/Files/Snapshots/SSH 等历史条目已归档至 [`docs/CHANGELOG.md`](../../../docs/CHANGELOG.md)。
 
-## 当前待办（Batch F / G）
+## Batch I（已完成）
+
+浏览器进程超时、截图存储、`sym://` 搜索和插件依赖诊断见[主 TODO 的 Batch I](../TODO.md#batch-i进程通信与插件可用性)。
+
+## Batch F / G（已完成）
 
 - [x] **`subagents` + `capabilities/worktrees.py`：`conflict://` 只读 `ResourceReader` 闭环**：
   - 枚举冲突保留的 isolated worktree，支持读取冲突摘要与文件差异/冲突段，并在合并冲突回执中附带 `conflict://<worktree_id>` URI。

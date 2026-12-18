@@ -5,9 +5,12 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import time
 from contextlib import suppress
 
 import psutil
+
+from ._timing import _POLL_SECONDS, _STOP_GRACE_SECONDS
 
 
 def process_start_identity(pid: int) -> str:
@@ -24,95 +27,82 @@ def process_start_identity(pid: int) -> str:
         return ""
 
 
-def _kill_group(process: subprocess.Popen[bytes], *, force: bool = False) -> None:
-    """Signal the whole group the child opened for itself, then the child itself."""
-    if os.name == "posix":
-        sig = getattr(signal, "SIGKILL", signal.SIGTERM) if force else signal.SIGTERM
-        killpg = getattr(os, "killpg", None)
-        getpgid = getattr(os, "getpgid", None)
-        if killpg is not None and getpgid is not None:
-            with suppress(ProcessLookupError, PermissionError, OSError):
-                killpg(getpgid(process.pid), sig)
-        with suppress(ProcessLookupError, PermissionError, OSError):
-            process.send_signal(sig)
-        return
-    for child_pid in _descendant_pids(process.pid):
-        _signal_pid(child_pid, force=force)
-    with suppress(ProcessLookupError, PermissionError, OSError):
-        if force:
-            process.kill()
-        else:
-            process.terminate()
-
-
-def _pid_alive(pid: int) -> bool:
-    """Whether one pid still names a live non-zombie process this registry may signal."""
-    if pid <= 0:
-        return False
+def descendants(pid: int) -> tuple[psutil.Process, ...]:
+    """Keep process identities across polls so a recycled pid cannot be signalled."""
     try:
-        proc = psutil.Process(pid)
-        return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
+        return tuple(reversed(psutil.Process(pid).children(recursive=True)))
+    except psutil.Error, OSError:
+        return ()
+
+
+def _alive(child: psutil.Process) -> bool:
+    try:
+        return child.is_running() and child.status() != psutil.STATUS_ZOMBIE
     except psutil.Error, OSError:
         return False
 
 
-def _group_pids(leader_pid: int) -> tuple[int, ...]:
-    """Live members of one leader's process group (POSIX) or tree (non-POSIX).
-
-    Used only for owned groups this registry itself created, never for the shared core group.
-    """
-    if leader_pid <= 0:
-        return ()
-    if os.name != "posix":
-        root = (leader_pid,) if _pid_alive(leader_pid) else ()
-        return (*root, *_descendant_pids(leader_pid))
-    getpgrp = getattr(os, "getpgrp", None)
+def remaining_group(leader_pid: int) -> tuple[psutil.Process, ...]:
+    """Living members of a session we started, after its leader was reaped."""
+    killpg = getattr(os, "killpg", None)
     getpgid = getattr(os, "getpgid", None)
-    if getpgid is None:
+    if leader_pid <= 0 or killpg is None or getpgid is None:
         return ()
     try:
-        own_pgid = getpgrp() if getpgrp is not None else -1
+        killpg(leader_pid, 0)
     except OSError:
-        own_pgid = -1
-    members: list[int] = []
-    for proc in psutil.process_iter(attrs=("pid",)):
-        pid = proc.pid
-        try:
-            pgrp = getpgid(pid)
-        except ProcessLookupError, PermissionError, OSError:
-            continue
-        if pgrp != leader_pid:
-            continue
-        # Every group this helper serves was opened with the leader as its pgid, so that id still
-        # names live members after the leader was reaped. Refuse the core's own group outright.
-        if pgrp == own_pgid:
-            return ()
-        members.append(pid)
+        return ()
+    members: list[psutil.Process] = []
+    for child in psutil.process_iter(attrs=("pid",)):
+        with suppress(psutil.Error, OSError):
+            if getpgid(child.pid) == leader_pid and _alive(child):
+                if child.pid == leader_pid:
+                    return ()  # A new leader has reused this pid.
+                members.append(child)
     return tuple(members)
 
 
-def _descendant_pids(pid: int) -> tuple[int, ...]:
-    """Every live descendant of one pid, deepest last, cross-platform via ``psutil``."""
-    if pid <= 0:
-        return ()
-    try:
-        children = psutil.Process(pid).children(recursive=True)
-    except psutil.Error, OSError:
-        return ()
-    return tuple(child.pid for child in reversed(children))
-
-
-def _signal_pid(pid: int, *, force: bool = False) -> None:
-    if pid <= 0:
-        return
+def _kill_group(process: subprocess.Popen[bytes], *, force: bool = False) -> None:
+    """Only signal groups started in their own session."""
     if os.name == "posix":
         sig = getattr(signal, "SIGKILL", signal.SIGTERM) if force else signal.SIGTERM
-        with suppress(ProcessLookupError, PermissionError, OSError):
-            os.kill(pid, sig)
+        killpg = getattr(os, "killpg", None)
+        if killpg is not None:
+            with suppress(OSError):
+                killpg(process.pid, sig)
+                return
+        with suppress(OSError):
+            process.send_signal(sig)
         return
-    with suppress(psutil.Error, OSError):
-        proc = psutil.Process(pid)
-        if force:
-            proc.kill()
-        else:
-            proc.terminate()
+    for child in descendants(process.pid):
+        with suppress(psutil.Error, OSError):
+            child.kill() if force else child.terminate()
+    with suppress(OSError):
+        process.kill() if force else process.terminate()
+
+
+def stop_process(process: subprocess.Popen[bytes], *, drain_until: float, tracked: tuple[psutil.Process, ...] = ()) -> bool:
+    """Stop the owned tree and reserve time to reap after a forced kill."""
+    children = set(tracked)
+    if process.poll() is None:
+        children.update(descendants(process.pid))
+    else:
+        children.update(remaining_group(process.pid))
+    now = time.monotonic()
+    grace = min(now + _STOP_GRACE_SECONDS, (now + drain_until) / 2)
+    for force, until in ((False, grace), (True, drain_until)):
+        if process.poll() is None:
+            _kill_group(process, force=force)
+        for child in children:
+            with suppress(psutil.Error, OSError):
+                child.kill() if force else child.terminate()
+        while True:
+            if process.poll() is not None and not any(_alive(child) for child in children):
+                survivors = remaining_group(process.pid)
+                if not survivors:
+                    return True
+                children.update(survivors)
+            if time.monotonic() >= until:
+                break
+            time.sleep(_POLL_SECONDS)
+    return False

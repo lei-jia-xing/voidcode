@@ -11,7 +11,7 @@ from voidcode.core.engine.tool_execution import ToolExecutionHost
 from voidcode.core.execution import RewriteStep, _Cursor, _Execution
 from voidcode.core.plugins import EffectiveTool, ToolSuspension
 from voidcode.core.plugins._contracts import FrozenStaged
-from voidcode.core.storage.store import SessionRecord, SessionStatus
+from voidcode.core.storage.store import BackgroundAction, SessionRecord, SessionStatus
 from voidcode.sdk.codec import encode_tool_call
 from voidcode.sdk.foreground import CompositionDraft, SuspendComposition
 from voidcode.sdk.tools import ToolCall, ToolDefinition, ToolEffect
@@ -56,9 +56,10 @@ def test_composition_park_action_binds_original_call(tmp_path: Path) -> None:
         rewrites=(RewriteStep(owner="fixture", arguments={"text": "rewritten"}),),
     )
     assert outcome == "parked"
-    staged = host.commit_pipeline.commit.call_args.kwargs["staged_continuations"]
-    assert len(staged) == 1
-    action = staged[0].payload["action"]
+    staged = host.commit_pipeline.commit.call_args.kwargs["background_action"]
+    assert isinstance(staged, BackgroundAction)
+    assert staged.root_id == cursor.root_id and staged.visible_tools == ("eval_tool",) and not staged.readonly
+    action = staged.payload
     # The background driver validates action.call against the intent's original
     # call; binding the effective call here would StoreConflict the composition.
     assert action["call"] == encode_tool_call(original)

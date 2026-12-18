@@ -86,12 +86,13 @@ class ProcessServices(Protocol):
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
         live_stdio: bool = False,
+        persist_stdout: bool = True,
     ) -> ProcessHandle:
         """Start a supervised service process tied to the lifetime of this runtime generation.
 
-        ``live_stdio`` tees stdout byte-identically to the private spool and a live
-        transport while stderr remains in its spool. Opening the transport rebinds
-        the service to the current invocation's cancellation lease.
+        ``live_stdio=True`` enables a live transport. With it, set ``persist_stdout=False``
+        to skip appending stdout bytes to the private log. Stderr is always logged.
+        Opening the transport rebinds the service to the current cancellation lease.
         """
         ...
 
@@ -103,8 +104,9 @@ class ProcessServices(Protocol):
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
         live_stdio: bool = False,
+        persist_stdout: bool = True,
     ) -> ProcessHandle:
-        """Start a read-only supervised service process tied to this runtime generation."""
+        """Start a read-only service with the same stream options as spawn_service_process."""
         ...
 
     def spawn_process(

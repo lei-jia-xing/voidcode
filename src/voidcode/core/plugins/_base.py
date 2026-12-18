@@ -54,7 +54,6 @@ if TYPE_CHECKING:
     from ..artifacts import ArtifactStore
     from ..child_contracts import ChildCompletionReceipt, ChildSpawnRequest, ChildWaitDelivery
     from ..processes import ProcessHost, ProcessRegistry
-    from ..sandbox import SandboxBackend
     from ..storage.store import SqliteStore
     from ._contracts import CatalogSnapshot, EffectiveTool, LeaseContext
 
@@ -108,7 +107,6 @@ class PluginRuntimeState:
     revision_id: str
     process_host: ProcessHost
     processes: ProcessRegistry
-    sandbox_backend: SandboxBackend | None
     usage_callback: Callable[[str, int, int | None], SessionUsageReport] | None
     budget_callback: Callable[[str, str], PluginBudget | None] | None
     spawn_child_callback: Callable[[ChildSpawnRequest], str] | None

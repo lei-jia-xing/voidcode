@@ -56,6 +56,11 @@ def test_reader_derives_capabilities_from_handlers() -> None:
         scheme="proc", detail="Jobs", inventory_uri="proc://", enumerable=True, searchable=False, line_paging=True, byte_paging=True
     )
     assert ResourceReader("memo", handler, detail="Memos", search=handler).capabilities.searchable
+    with pytest.raises(ValueError, match="search_path_filter requires searchable=True"):
+        ResourceReader("memo", handler, detail="Memos", search_path_filter=True)
+    plain_search = ResourceReader("memo", handler, detail="Memos", search=handler)
+    with pytest.raises(ResourceUnsupported, match="path filters"):
+        plain_search.require_search(ResourceSearchRequest("memo://", "x", include=("*.py",)))
     with pytest.raises(ValueError, match="detail"):
         ResourceReader("memo", handler, detail=" ")
     with pytest.raises(ValueError, match="inventory_uri"):
@@ -92,6 +97,17 @@ def test_enum_entry_and_page_validation() -> None:
         ResourceEnumPage(entries=(), next_offset=None, total_count=-1)
     with pytest.raises(ValueError, match="entries"):
         ResourceEnumPage(entries=("nope",), next_offset=None)  # ty: ignore[invalid-argument-type]
+
+
+def test_search_path_filters_are_immutable_and_share_the_request_byte_limit() -> None:
+    request = ResourceSearchRequest("sym://", "x", include=("*.py",), exclude=("test*",))
+    assert request.include == ("*.py",) and request.exclude == ("test*",)
+    with pytest.raises(ValueError, match="include"):
+        ResourceSearchRequest("sym://", "x", include=("  ",))
+    with pytest.raises(ValueError, match="exclude"):
+        ResourceSearchRequest("sym://", "x", exclude="*.py")  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="payload limit"):
+        ResourceSearchRequest("sym://", "x", include=("a" * (MAX_RESOURCE_PAGE_BYTES // 2),), exclude=("é" * (MAX_RESOURCE_PAGE_BYTES // 4),))
 
 
 def test_search_request_validation_and_scheme_lowering() -> None:

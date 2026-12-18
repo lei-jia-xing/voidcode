@@ -12,7 +12,7 @@ from ..activation import Admission
 from ..events import EventType
 from ..execution import _Execution
 from ..log_context import bind_log_context
-from ..sandbox import SandboxBackend
+from ..processes import Sandbox
 from ..storage.store import EventDraft, Reload, SessionRecord, StagedStateUpdate, StoreConflict, StoredEvent
 from .generation import CapabilityGeneration
 
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-type RevisionLoader = Callable[[str | None], tuple[Admission, SandboxBackend | None]]
+type RevisionLoader = Callable[[str | None], tuple[Admission, Sandbox | None]]
 
 
 def pending_reload(execution: _Execution) -> StoredEvent | None:
@@ -73,7 +73,7 @@ class ReloadManager:
                     config=admission.config,
                     admission=admission,
                     plugins=admission.plugins,
-                    sandbox_backend=backend,
+                    sandbox=backend,
                 )
                 try:
                     host.fact_delivery.replay_pending(require_complete=True, defer_to_candidate=admission.plugin_ids)

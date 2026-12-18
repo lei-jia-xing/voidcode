@@ -123,8 +123,8 @@ def test_run_coordinator_run_success() -> None:
     result = coordinator.run("hello", session_id="s1")
     assert result.status == SessionStatus.COMPLETED
     assert result.output == "done"
-    host.register_run.assert_called_once()
-    host.unregister_run.assert_called_once()
+    host.cancellations.register_run.assert_called_once()
+    host.cancellations.unregister_run.assert_called_once()
 
 
 _SEED_FACT_METADATA = {
@@ -249,7 +249,7 @@ def test_startup_recovery_shares_single_deferred_snapshot_on_long_sessions(tmp_p
     monkeypatch.setattr(core.store, "events_by_types", spy_by_types)
     monkeypatch.setattr(core.store, "deferred_tool_events", spy_deferred)
 
-    core._recover_pending_work()
+    core._run_coordinator.recover_pending_work()
 
     assert full_reads == []
     assert typed_reads == []
@@ -262,7 +262,7 @@ def test_drain_deferred_requests_rechecks_under_session_lock_before_loading_hist
     _seed_long_session(core, "settled-session", with_settled_deferred=True)
 
     lock_events: list[str] = []
-    orig_lock = core._session_lock
+    orig_lock = core.session_lock
 
     @contextmanager
     def spy_lock(session_id: str, *, blocking: bool = True) -> Generator[None]:
@@ -278,7 +278,7 @@ def test_drain_deferred_requests_rechecks_under_session_lock_before_loading_hist
         full_reads.append(session_id)
         return orig_events(session_id, *args, **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(core, "_session_lock", spy_lock)
+    monkeypatch.setattr(core, "session_lock", spy_lock)
     monkeypatch.setattr(core.store, "events", spy_events)
 
     core.drain_deferred_requests("settled-session")

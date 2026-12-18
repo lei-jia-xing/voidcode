@@ -153,14 +153,14 @@ class RunCoordinator:
             self._host.default_abort.set_cancelled(False)
             abort = Cancellation()
             run_abort_id = uuid4().hex
-            self._host.register_run(effective_session_id, run_abort_id, abort)
+            self._host.cancellations.register_run(effective_session_id, run_abort_id, abort)
             log_scope = ExitStack()
             try:
                 log_scope.enter_context(bind_log_context(session_id=effective_session_id, revision_id=self._host.revision_id))
                 try:
                     session = self._host.store.session(effective_session_id)
                 except KeyError:
-                    session = self._host.create_session_row(effective_session_id)
+                    session = self._host.create_session(effective_session_id)
                 if session.status in (SessionStatus.RUNNING, SessionStatus.WAITING):
                     if root_action_budget is not None:
                         raise ValueError("a queued follow-up cannot assign a new root action budget; resume with an explicit extension")
@@ -227,7 +227,7 @@ class RunCoordinator:
                 result = self._host.turn_driver.drive(execution)
             finally:
                 try:
-                    self._host.unregister_run(effective_session_id)
+                    self._host.cancellations.unregister_run(effective_session_id)
                 finally:
                     log_scope.close()
         self._host.drain_deferred_requests(effective_session_id)

@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 
     from ..clock import Clock
     from ._values import (
+        BackgroundAction,
         CheckpointBinding,
         CheckpointKind,
         ContinuationStatus,
@@ -92,15 +93,17 @@ def _check_identity(app_id: int, user_version: int, path: Path) -> None:
         )
 
 
-def open_read_only(database: Path) -> sqlite3.Connection:
+def open_read_only(database: Path, *, immutable: bool = False) -> sqlite3.Connection:
     """Open one core database for inspection, with writes refused by the connection itself.
 
     Uses a ``mode=ro`` URI plus ``PRAGMA query_only``, after the PRAGMA identity
-    check a writer runs. Foreign files raise without a single byte written.
+    check a writer runs. Only use immutable mode for a stable, checkpointed
+    database. It avoids creating sidecars and cannot see uncheckpointed writes.
     """
     _check_regular_nonempty(database)
     try:
-        connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
+        uri = f"{database.resolve().as_uri()}?mode=ro"
+        connection = sqlite3.connect(uri + ("&immutable=1" if immutable else ""), uri=True)
     except sqlite3.Error as exc:
         raise ForeignDatabaseError(f"unsupported database file: {database}") from exc
     try:
@@ -201,6 +204,7 @@ class _ConnectionStore:
             status: SessionStatus,
             checkpoint_kind: CheckpointKind | None = None,
             checkpoint_payload: Mapping[str, object] | None = None,
+            background_action: BackgroundAction | None = None,
             staged_state: Sequence[StagedStateUpdate] = (),
             staged_continuations: Sequence[StagedContinuationDraft] = (),
             staged_cancellations: Sequence[StagedCancellation] = (),

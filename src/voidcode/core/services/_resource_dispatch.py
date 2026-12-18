@@ -52,9 +52,7 @@ class ResourceDispatchServices(ServiceLease):
         self._active_lease()
         self._check_hook("search_resource")
         reader, owner = self._runtime.resource_reader(request.scheme)
-        if reader.search is None:
-            raise ResourceUnsupported(f"resource scheme {request.scheme!r} does not support search")
-        return self._read_page(request, owner, reader.search, ResourceSearchPage)
+        return self._read_page(request, owner, reader.require_search(request), ResourceSearchPage)
 
     def _read_page[
         RequestT: (ResourceReadRequest, ResourceEnumRequest, ResourceSearchRequest),

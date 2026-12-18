@@ -73,15 +73,12 @@ class ContinuationSchedulerHost(Protocol):
 
     def ensure_open(self) -> None: ...
 
-    def reset_abort(self) -> None: ...
+    @property
+    def default_abort(self) -> Cancellation: ...
 
     def session(self, session_id: str) -> SessionRecord: ...
 
     def active_abort(self, session_id: str) -> Cancellation | None: ...
-
-    def register_run(self, session_id: str, run_id: str | None, abort: Cancellation) -> None: ...
-
-    def unregister_run(self, session_id: str) -> None: ...
 
     def notify_commit(self) -> None: ...
 
@@ -156,14 +153,14 @@ class ContinuationScheduler:
         parent_deliveries: list[tuple[str, str]] = []
         with self._host.session_lock(session_id):
             self._host.ensure_open()
-            self._host.reset_abort()
+            self._host.default_abort.set_cancelled(False)
             s = self._host.session(session_id)
             if s.archived_at is not None:
                 if automatic:
                     return ()
                 raise SessionArchived(s.root_session_id)
             abort = Cancellation()
-            self._host.register_run(session_id, None, abort)
+            self._host.cancellations.register_run(session_id, None, abort)
 
             try:
                 for _ in range(limit):
@@ -293,7 +290,7 @@ class ContinuationScheduler:
                     root_state = self._host.store.root_budget_state(cursor.root_id)
                     if max_steps is not None:
                         cursor.max_steps = max_steps if cursor.max_steps is None else min(cursor.max_steps, max_steps)
-                    self._host.register_run(session_id, run_id, abort)
+                    self._host.cancellations.register_run(session_id, run_id, abort)
                     if root_state is not None and root_state[1] >= root_state[0]:
                         exhaustion = BudgetExhaustion(
                             dimension="root_actions",
@@ -366,7 +363,7 @@ class ContinuationScheduler:
                     if run_res.status in ("interrupted", "failed", "waiting"):
                         break
             finally:
-                self._host.unregister_run(session_id)
+                self._host.cancellations.unregister_run(session_id)
                 # A parked follow-up run commits no terminal fact; wake child joiners past the state change.
                 if self._host.store.session(session_id).parent_session_id is not None:
                     self._host.notify_child_state_changed()

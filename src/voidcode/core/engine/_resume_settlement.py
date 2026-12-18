@@ -1,4 +1,4 @@
-"""Publish child outcomes under the session lock and drain work after release."""
+"""Validate resume authority, publish child outcomes, and drain work after unlocking."""
 
 from __future__ import annotations
 
@@ -7,11 +7,13 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Protocol
 
 from ...sdk.hooks import StopCause
+from ...sdk.json_values import json_wire_object
 from ...sdk.services import BudgetExhaustion
 from ..child_contracts import ChildRunStatus
 from ..delegation import _child_run_status, _terminal_run_result
 from ..events import child_completion_notice_id
-from ..storage.store import SessionRecord, SqliteStore, StoredEvent
+from ..execution import _Cursor
+from ..storage.store import Checkpoint, SessionRecord, SqliteStore, StoreConflict, StoredEvent
 
 if TYPE_CHECKING:
     from ._turn_contracts import CoreResult
@@ -20,6 +22,8 @@ if TYPE_CHECKING:
 class ResumeSettlementHost(Protocol):
     @property
     def store(self) -> SqliteStore: ...
+
+    def captured_child_root_id(self, session_id: str) -> str: ...
 
     def notify_requested(self, child_session: SessionRecord, events: Sequence[StoredEvent]) -> bool: ...
 
@@ -52,6 +56,24 @@ class ResumeSettlementHost(Protocol):
     def drive_pending(self, session_id: str, *, limit: int = 32) -> None: ...
 
     def notify_child_state_changed(self) -> None: ...
+
+
+def resume_cursor(host: ResumeSettlementHost, session: SessionRecord, checkpoint: Checkpoint) -> _Cursor:
+    """Resume only under the parked root and, for children, the immutable birth identity."""
+    if "initial_root_budget" not in checkpoint.payload:
+        raise ValueError("checkpoint has no captured root budget state")
+    cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
+    if not cursor.root_id or "\0" in cursor.root_id:
+        raise ValueError("checkpoint has no captured root action identity")
+    if session.parent_session_id is not None and host.captured_child_root_id(session.session_id) != cursor.root_id:
+        raise StoreConflict("checkpoint root action identity does not match the child's captured birth authorization")
+    root_state = host.store.root_budget_state(cursor.root_id)
+    if cursor.initial_root_budget is None:
+        if root_state is not None:
+            raise StoreConflict("checkpoint captured an uncapped root with a finite budget row")
+    elif root_state is None or root_state[0] < cursor.initial_root_budget:
+        raise StoreConflict("checkpoint lost its captured finite root authorization")
+    return cursor
 
 
 def publish_resumed_child(host: ResumeSettlementHost, session: SessionRecord, result: CoreResult) -> tuple[str, str] | None:

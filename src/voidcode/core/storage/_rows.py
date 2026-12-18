@@ -27,6 +27,7 @@ from ...sdk.json_values import own_json_object
 from ..events import EventType
 from ._values import (
     ActionConfirmationRecord,
+    BackgroundActionRecord,
     Checkpoint,
     CheckpointKind,
     ConfirmationStatus,
@@ -419,37 +420,29 @@ def _decode_continuation(row: Sequence[Any]) -> ContinuationRecord:
     )
 
 
-def _decode_background_action(row: Sequence[Any], *, status: ContinuationStatus | None = None) -> ContinuationRecord:
-    """Project one background_actions row onto the caller-visible continuation shape.
-
-    Columns are the durable truth; the payload dict only reassembles the keys drivers
-    and status readers expect. The stored action passes through verbatim.
-    """
+def _decode_background_action(row: Sequence[Any], *, status: ContinuationStatus | None = None) -> BackgroundActionRecord:
     cols = _BackgroundActionColumns(*row)
-    payload: dict[str, object] = {
-        "action": json.loads(cols.payload_json),
-        "root_action_budget": cols.root_action_budget,
-        "tool_wait_authority": None if cols.authority_json is None else json.loads(cols.authority_json),
-    }
-    if cols.error is not None:
-        payload["error"] = cols.error
-    return ContinuationRecord(
-        continuation_id=cols.action_id,
+    authority = None if cols.authority_json is None else json.loads(cols.authority_json)
+    if (
+        not isinstance(authority, dict)
+        or authority.keys() != {"visible_tools", "readonly", "revision_id"}
+        or authority["revision_id"] != cols.revision_id
+        or not isinstance(authority["visible_tools"], list)
+    ):
+        raise StoreConflict(f"background action {cols.action_id!r} has malformed captured tool-wait authority")
+    return BackgroundActionRecord(
+        action_id=cols.action_id,
         owner=cols.owner,
         session_id=cols.session_id,
-        source="",
-        run_id="",
         revision_id=cols.revision_id,
         idempotency_key=cols.idempotency_key,
-        status=(
-            status
-            if status is not None
-            else _decode_closed_enum(ContinuationStatus, cols.status, field="status", record=f"background action {cols.action_id!r}")
-        ),
-        payload=payload,
-        created_at=cols.created_at,
-        updated_at=cols.updated_at,
+        status=status or _decode_closed_enum(ContinuationStatus, cols.status, field="status", record=f"background action {cols.action_id!r}"),
+        payload=json.loads(cols.payload_json),
         root_id=cols.root_id,
+        root_action_budget=cols.root_action_budget,
+        visible_tools=tuple(authority["visible_tools"]),
+        readonly=authority["readonly"],
+        error=cols.error,
     )
 
 
@@ -564,14 +557,6 @@ def _decode_usage_event(row: Sequence[Any]) -> ProviderUsageEventRow:
         usage_json=usage_json,
         result_type=cols.result_type,
     )
-
-
-def _stored_root_budget(row: Sequence[Any] | None) -> int | None:
-    """The finite root budget a `root_budgets` lookup found, or None when the root is uncapped."""
-    if row is None:
-        return None
-    (budget,) = row
-    return budget
 
 
 def _decode_waiting_ask(row: Sequence[Any]) -> WaitingAskPark:

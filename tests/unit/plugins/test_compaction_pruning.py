@@ -298,7 +298,7 @@ def test_max_wire_and_stored_estimate_prevents_adaptive_shrink_delay() -> None:
         },
     )
     decoded = fact_for_event(turn, (intent, turn))
-    assert decoded is not None and decoded[1]["stored_estimate_tokens"] == alloc.stored_estimate_tokens
+    assert isinstance(decoded, UsageFact) and decoded.stored_estimate_tokens == alloc.stored_estimate_tokens
 
     # Compaction triggers on max(wire_tokens=120_000, stored_estimate_tokens=200_500) > trigger(170_000)
     assert effective_trigger_input_tokens(wire_tokens=120_000, stored_estimate=200_500) == 200_500

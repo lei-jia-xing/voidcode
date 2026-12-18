@@ -669,6 +669,7 @@ CLI_SPEC = CliCommand(
             name="doctor",
             help="Run offline workspace, credential, sandbox, and state checks",
             description="Check Python runtime, workspace config, credentials, sandbox helper, SQLite schema, and plugins without opening a Core.",
+            options=(CliOption(("--plugins",), action="store_true", help="Check local dependencies of enabled bundled plugins"),),
         ),
         CliCommand(
             name="completions",

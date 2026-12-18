@@ -16,16 +16,14 @@ from ...sdk.views import ViewCatalogEntry
 from ..activation import Admission, ExecutionConfig
 from ..local_store import LOCAL_DIRECTORY
 from ..plugins import CatalogSnapshot, EffectiveTool, LeaseContext, PluginRuntime, PluginSource
-from ..sandbox import SandboxBackend
+from ..processes import Sandbox
 from ._arguments import HelpCommandArgs, NoArguments, ReloadToolArgs, ResumeCommandArgs
 
 if TYPE_CHECKING:
     from ._lifecycle import CoreLifecycle
 
 
-def _build_runtime(
-    host: CoreLifecycle, sources: tuple[PluginSource, ...], *, revision_id: str, sandbox_backend: SandboxBackend | None
-) -> PluginRuntime:
+def _build_runtime(host: CoreLifecycle, sources: tuple[PluginSource, ...], *, revision_id: str, sandbox: Sandbox | None) -> PluginRuntime:
     """Assemble one runtime generation with every host callback bound to this core."""
 
     def catalog(lease: LeaseContext) -> CatalogSnapshot:
@@ -77,7 +75,7 @@ def _build_runtime(
         validate_model_callback=host.validate_model_target,
         artifacts_dir=host.state_dir / "artifacts",
         local_root=host.state_dir / LOCAL_DIRECTORY,
-        sandbox_backend=sandbox_backend,
+        sandbox=sandbox,
         process_host=host.process_host,
     )
 
@@ -192,11 +190,11 @@ class CapabilityGeneration:
         config: ExecutionConfig,
         admission: Admission | None,
         plugins: tuple[PluginSource, ...],
-        sandbox_backend: SandboxBackend | None,
+        sandbox: Sandbox | None,
     ) -> CapabilityGeneration:
         if admission is not None and admission.revision_id != revision_id:
             raise ValueError("admission does not describe this generation")
-        runtime = _build_runtime(host, plugins, revision_id=revision_id, sandbox_backend=sandbox_backend)
+        runtime = _build_runtime(host, plugins, revision_id=revision_id, sandbox=sandbox)
         try:
             if admission is not None and admission.validate is not None:
                 admission.validate(runtime.providers)

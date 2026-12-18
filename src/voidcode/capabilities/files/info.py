@@ -99,6 +99,8 @@ def _resources(services: ResourceReaderServices) -> str:
             operations.append("pattern")
         if caps.searchable:
             operations.append("grep")
+        if caps.search_path_filter:
+            operations.append("include/exclude")
         if caps.line_paging:
             operations.append("offset")
         if caps.byte_paging:

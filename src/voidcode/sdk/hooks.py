@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal, TypeGuard
+from typing import ClassVar, Literal, TypeGuard
 
 from .json_values import decode_payload, own_json_object
 from .provider import ProviderTokenUsage
@@ -114,6 +114,7 @@ class DynamicContextSegment:
 class UsageFact:
     """Truthful provider dispatch and token usage fact."""
 
+    kind: ClassVar[Literal["usage"]] = "usage"
     session_id: str
     run_id: str
     revision_id: str
@@ -147,6 +148,7 @@ class UsageFact:
 class InvocationFinishedFact:
     """Outcome of a completed tool or action invocation."""
 
+    kind: ClassVar[Literal["invocation_finished"]] = "invocation_finished"
     session_id: str
     run_id: str
     revision_id: str
@@ -171,7 +173,8 @@ class InvocationFinishedFact:
     error_kind: str | None = None
     has_retry_guidance: bool = False
     reads: tuple[ReadObservation, ...] = ()
-    changes: tuple[Change, ...] = ()
+    #: Unobserved process effects are unknown. An empty tuple records no observed changes.
+    changes: tuple[Change, ...] | None = None
     resource_paths: tuple[str, ...] = ()
     #: SHA-256 digest of the canonicalized JSON arguments for exact-repeat detection without exposing payload bytes.
     arguments_digest: str | None = None
@@ -185,6 +188,7 @@ class InvocationFinishedFact:
 class RunFinishedFact:
     """Terminal or paused state of a governed agent run."""
 
+    kind: ClassVar[Literal["run_finished"]] = "run_finished"
     session_id: str
     run_id: str
     revision_id: str
@@ -201,6 +205,7 @@ class RunFinishedFact:
 
 @dataclass(frozen=True, slots=True)
 class RunRequestedFact:
+    kind: ClassVar[Literal["run_requested"]] = "run_requested"
     session_id: str
     run_id: str
     revision_id: str
@@ -213,6 +218,7 @@ class RunRequestedFact:
 
 @dataclass(frozen=True, slots=True)
 class ApprovalRequestedFact:
+    kind: ClassVar[Literal["approval_requested"]] = "approval_requested"
     session_id: str
     run_id: str
     revision_id: str
@@ -223,6 +229,7 @@ class ApprovalRequestedFact:
 
 @dataclass(frozen=True, slots=True)
 class ChildSpawnedFact:
+    kind: ClassVar[Literal["child_spawned"]] = "child_spawned"
     session_id: str
     run_id: str
     revision_id: str
@@ -233,6 +240,7 @@ class ChildSpawnedFact:
 
 @dataclass(frozen=True, slots=True)
 class ContextProjectedFact:
+    kind: ClassVar[Literal["context_projected"]] = "context_projected"
     session_id: str
     run_id: str
     revision_id: str

@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping, Sequence
-from typing import Literal
 
 from voidcode.sdk.services.common import SQLITE_INT_MAX
 
@@ -25,9 +24,9 @@ from ._rows import (
     _SessionColumns,
 )
 from ._values import (
-    BACKGROUND_ACTION_SOURCE,
     MAX_CONTINUATION_PAYLOAD_BYTES,
     AskAnswerConflict,
+    BackgroundAction,
     CheckpointBinding,
     CheckpointKind,
     ContinuationStatus,
@@ -46,7 +45,6 @@ from ._values import (
     StagedStateUpdate,
     StoreConflict,
     UnknownSession,
-    _canonical_json_value,
     _int_value,
     canonical_json,
 )
@@ -55,6 +53,42 @@ from .writes import apply_state_updates_locked, insert_session_event_locked, set
 
 class _CommitsMixin(_ConnectionStore):
     """Atomic CAS commits over the session's event stream and durable checkpoint."""
+
+    def _insert_background_action_locked(self, session_id: str, revision_id: str, action: BackgroundAction, now: int) -> None:
+        if action.payload_bytes(revision_id) > MAX_CONTINUATION_PAYLOAD_BYTES:
+            raise StoreConflict(f"background action {action.action_id!r} exceeds the {MAX_CONTINUATION_PAYLOAD_BYTES}-byte payload bound")
+        binding = (
+            action.action_id,
+            revision_id,
+            action.root_id,
+            action.root_action_budget,
+            canonical_json(action.payload),
+            canonical_json(action.authority(revision_id)),
+        )
+        if action.idempotency_key is not None:
+            existing = self._connection.execute(
+                """
+                SELECT action_id, revision_id, root_id, root_action_budget, payload_json, authority_json
+                FROM background_actions WHERE session_id = ? AND owner = ? AND idempotency_key = ?
+                """,
+                (session_id, action.owner, action.idempotency_key),
+            ).fetchone()
+            if existing is not None:
+                if existing != binding:
+                    raise StoreConflict("background action idempotency key was already used with a different authorization or payload")
+                return
+        try:
+            self._connection.execute(
+                """
+                INSERT INTO background_actions (
+                    action_id, revision_id, root_id, root_action_budget, payload_json, authority_json,
+                    session_id, owner, idempotency_key, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                """,
+                (*binding, session_id, action.owner, action.idempotency_key, now, now),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise StoreConflict(f"background action {action.action_id!r} already exists") from exc
 
     def commit(
         self,
@@ -96,6 +130,7 @@ class _CommitsMixin(_ConnectionStore):
         status: SessionStatus,
         checkpoint_kind: CheckpointKind | None = None,
         checkpoint_payload: Mapping[str, object] | None = None,
+        background_action: BackgroundAction | None = None,
         staged_state: Sequence[StagedStateUpdate] = (),
         staged_continuations: Sequence[StagedContinuationDraft] = (),
         staged_cancellations: Sequence[StagedCancellation] = (),
@@ -223,107 +258,57 @@ class _CommitsMixin(_ConnectionStore):
                     session_sequences={session_id: session_row.last_event_sequence + len(events)},
                 )
 
-                # Apply staged continuation operations in their recorded order, so
-                # cancel-then-enqueue keeps the new continuation while enqueue-then-cancel
-                # (including by returned id) cancels exactly the one that was enqueued.
-                ops: list[tuple[int, Literal["enqueue", "cancel"], StagedContinuationDraft | StagedCancellation]] = []
-                ops.extend((c.ordinal, "enqueue", c) for c in staged_continuations)
-                ops.extend((c.ordinal, "cancel", c) for c in staged_cancellations)
-                for _ord, _kind, payload in sorted(ops, key=lambda item: item[0]):
+                if background_action is not None:
+                    self._insert_background_action_locked(session_id, revision_id, background_action, now)
+
+                # Preserve cancel-then-enqueue vs enqueue-then-cancel for model continuations.
+                ops: list[StagedContinuationDraft | StagedCancellation] = [*staged_continuations, *staged_cancellations]
+                for payload in sorted(ops, key=lambda item: item.ordinal):
                     if isinstance(payload, StagedContinuationDraft):
                         cont = payload
+                        if (
+                            cont.idempotency_key is not None
+                            and self._connection.execute(
+                                "SELECT 1 FROM continuations WHERE session_id = ? AND owner = ? AND idempotency_key = ?",
+                                (session_id, cont.owner, cont.idempotency_key),
+                            ).fetchone()
+                            is not None
+                        ):
+                            continue
                         cont_payload_json = canonical_json(cont.payload)
-                        if cont.idempotency_key is not None:
-                            # Model rows and background rows live in separate tables: one
-                            # owner/session/key names each independently, and only rows
-                            # of the same table dedupe.
-                            if cont.source == BACKGROUND_ACTION_SOURCE:
-                                c_chk = self._connection.execute(
-                                    """
-                                    SELECT action_id FROM background_actions
-                                    WHERE session_id = ? AND owner = ? AND idempotency_key = ?
-                                    """,
-                                    (session_id, cont.owner, cont.idempotency_key),
-                                )
-                            else:
-                                c_chk = self._connection.execute(
-                                    """
-                                    SELECT continuation_id FROM continuations
-                                    WHERE session_id = ? AND owner = ? AND idempotency_key = ?
-                                    """,
-                                    (session_id, cont.owner, cont.idempotency_key),
-                                )
-                            if c_chk.fetchone() is not None:
-                                continue
                         continuation_size = len(cont_payload_json.encode("utf-8"))
                         if continuation_size > MAX_CONTINUATION_PAYLOAD_BYTES:
                             raise StoreConflict(
                                 f"continuation {cont.continuation_id!r} payload is {continuation_size} bytes, "
                                 f"exceeding the {MAX_CONTINUATION_PAYLOAD_BYTES}-byte continuation-payload bound"
                             )
-                        if cont.source == BACKGROUND_ACTION_SOURCE:
-                            draft = cont.payload
-                            if "root_action_budget" not in draft:
-                                raise StoreConflict(f"background action {cont.continuation_id!r} has no captured root budget")
-                            staged_budget = draft["root_action_budget"]
-                            if staged_budget is not None and (type(staged_budget) is not int or not 0 <= staged_budget <= SQLITE_INT_MAX):
-                                raise StoreConflict(f"background action {cont.continuation_id!r} has an invalid captured root budget")
-                            if not isinstance(cont.root_id, str) or not cont.root_id:
-                                raise StoreConflict(f"background action {cont.continuation_id!r} has no captured root authorization")
-                            staged_authority = draft.get("tool_wait_authority")
-                            try:
-                                self._connection.execute(
-                                    """
-                                    INSERT INTO background_actions (
-                                        action_id, owner, session_id, revision_id, idempotency_key, root_id,
-                                        root_action_budget, status, payload_json, authority_json, claim_json,
-                                        error, created_at, updated_at
-                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, NULL, NULL, ?, ?)
-                                    """,
-                                    (
-                                        cont.continuation_id,
-                                        cont.owner,
-                                        session_id,
-                                        revision_id,
-                                        cont.idempotency_key,
-                                        cont.root_id,
-                                        staged_budget,
-                                        _canonical_json_value(draft.get("action")),
-                                        None if staged_authority is None else _canonical_json_value(staged_authority),
-                                        now,
-                                        now,
-                                    ),
-                                )
-                            except sqlite3.IntegrityError as exc:
-                                raise StoreConflict(f"background action {cont.continuation_id!r} already exists") from exc
-                        else:
-                            try:
-                                self._connection.execute(
-                                    """
-                                    INSERT INTO continuations (
-                                        continuation_id, owner, session_id, source, kind, run_id, revision_id,
-                                        idempotency_key, root_id, role, status, payload_json, created_at, updated_at
-                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
-                                    """,
-                                    (
-                                        cont.continuation_id,
-                                        cont.owner,
-                                        session_id,
-                                        cont.source,
-                                        _continuation_kind(cont.payload),
-                                        run_id,
-                                        revision_id,
-                                        cont.idempotency_key,
-                                        cont.root_id,
-                                        cont.role,
-                                        cont_payload_json,
-                                        now,
-                                        now,
-                                    ),
-                                )
-                            except sqlite3.IntegrityError as exc:
-                                raise StoreConflict(f"continuation {cont.continuation_id!r} already exists") from exc
-                    elif isinstance(payload, StagedCancellation):
+                        try:
+                            self._connection.execute(
+                                """
+                                INSERT INTO continuations (
+                                    continuation_id, owner, session_id, source, kind, run_id, revision_id,
+                                    idempotency_key, root_id, role, status, payload_json, created_at, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+                                """,
+                                (
+                                    cont.continuation_id,
+                                    cont.owner,
+                                    session_id,
+                                    cont.source,
+                                    _continuation_kind(cont.payload),
+                                    run_id,
+                                    revision_id,
+                                    cont.idempotency_key,
+                                    cont.root_id,
+                                    cont.role,
+                                    cont_payload_json,
+                                    now,
+                                    now,
+                                ),
+                            )
+                        except sqlite3.IntegrityError as exc:
+                            raise StoreConflict(f"continuation {cont.continuation_id!r} already exists") from exc
+                    else:
                         canc = payload
                         if canc.continuation_id is not None:
                             self._connection.execute(

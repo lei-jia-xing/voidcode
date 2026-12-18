@@ -10,7 +10,7 @@ import pytest
 
 from voidcode.cli import main
 from voidcode.core.artifacts import ArtifactStore
-from voidcode.core.processes import ProcessHost
+from voidcode.core.processes import ProcessHost, ProcessRegistry
 from voidcode.core.state_lock import StateDirectoryBusy, state_directory_lease
 from voidcode.core.storage.store import DATABASE_FILENAME, EventDraft, SessionStatus, SqliteStore, StagedStateUpdate
 from voidcode.maintenance.pruning import prune_state_branch
@@ -109,11 +109,12 @@ def test_state_gc_only_reclaims_expired_unreferenced_spools_without_live_writers
     Path(workspace).mkdir()
     spool = state / "process-spool"
     host = ProcessHost(spool_dir=spool)
+    processes = ProcessRegistry(host)
     artifacts = ArtifactStore(state / "artifacts")
     digest = _artifact(artifacts, b"reachable only from expired output")
 
     def spawn(process_id: str, script: str):
-        handle = host.spawn(
+        handle = processes.spawn(
             [sys.executable, "-c", script],
             owner="probe",
             session_id="session",
@@ -132,7 +133,6 @@ def test_state_gc_only_reclaims_expired_unreferenced_spools_without_live_writers
             spawn(identifier, f"print({output!r})").wait(timeout=15)
         busy = spawn("busy", "import time; time.sleep(50)")
         (spool / "unmanaged.stdout.log").write_bytes(b"old unmanaged output")
-        (spool / "expired.effects.json").write_bytes(b"{}")
         cutoff = time.time() - 10 * 86_400
         for path in spool.iterdir():
             if not path.name.startswith("fresh."):
@@ -150,13 +150,13 @@ def test_state_gc_only_reclaims_expired_unreferenced_spools_without_live_writers
             )
         preview = collect_state_garbage(state, spool_age_days=7)
         assert preview.artifacts == ()
-        assert [(item.process_id, item.files) for item in preview.process_spool] == [("busy", 3), ("expired", 4)]
+        assert [(item.process_id, item.files) for item in preview.process_spool] == [("busy", 3), ("expired", 3)]
         assert (spool / "expired.spool").exists()
         assert main(["--workspace", workspace, "--state-dir", str(state), "state", "gc", "--spool-age-days", "7", "--confirm"]) == 0
         applied = json.loads(capsys.readouterr().out)
         assert applied["applied"] is True
         assert [item["sha256"] for item in applied["artifacts"]] == [digest]
-        assert [(item["process_id"], item["files"]) for item in applied["process_spool"]] == [("expired", 4)]
+        assert [(item["process_id"], item["files"]) for item in applied["process_spool"]] == [("expired", 3)]
         assert not tuple(spool.glob("expired.*"))
         assert (spool / "referenced.stdout.log").is_file()
         assert (spool / "fresh.stdout.log").is_file()

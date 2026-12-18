@@ -7,6 +7,7 @@ from pathlib import Path
 
 _FORBIDDEN_CORE_PREFIXES = (
     "voidcode.plugins",
+    "voidcode.extensions",
     "voidcode.capabilities",
     "voidcode.maintenance",
     "voidcode.projections",

@@ -10,14 +10,12 @@ from uuid import uuid4
 from ...sdk._client_run_models import ResumeSpec
 from ...sdk.codec import decode_tool_call
 from ...sdk.hooks import ToolPolicyAsk, ToolPolicyDeny
-from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolCall, ToolFailure
 from ..cancellation import Cancellation
 from ..events import EventType
 from ..execution import (
     ApprovalRequestPayload,
     ToolIntentPayload,
-    _Cursor,
     _Execution,
     committed_event,
     find_pending_deferred_request,
@@ -31,9 +29,8 @@ from ..storage.store import (
     EventDraft,
     RootBudgetGrant,
     SessionStatus,
-    StoreConflict,
 )
-from ._resume_settlement import finish_resumed_settlement, publish_resumed_child
+from ._resume_settlement import finish_resumed_settlement, publish_resumed_child, resume_cursor
 from ._run_contracts import (
     ResumedApprovalOutcomeKind,
     RunCoordinatorHost,
@@ -177,7 +174,7 @@ def execute_resume(
         host.default_abort.set_cancelled(False)
         abort = Cancellation()
         run_abort_id = uuid4().hex
-        host.register_run(session_id, run_abort_id, abort)
+        host.cancellations.register_run(session_id, run_abort_id, abort)
         resumed_notice: tuple[str, str] | None = None
         stopped_result: CoreResult | None = None
         log_scope = ExitStack()
@@ -198,11 +195,7 @@ def execute_resume(
             for ev in host.store.events(session_id, after_sequence=checkpoint.last_event_sequence):
                 if not is_parked_intervening(ev):
                     raise ValueError(f"Intervening event {ev.event_type} violates parked checkpoint prefix")
-            if "initial_root_budget" not in checkpoint.payload:
-                raise ValueError("checkpoint has no captured root budget state")
-            cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
-            if not isinstance(cursor.root_id, str) or not cursor.root_id:
-                raise ValueError("checkpoint has no captured root action identity")
+            cursor = resume_cursor(host, session, checkpoint)
             if cursor.composition_id is not None and cursor.foreground_resume_payload is None:
                 raise ValueError(f"session is waiting for foreground composition {cursor.composition_id!r}")
             driver_action_id = cursor.composition_id
@@ -212,17 +205,9 @@ def execute_resume(
                     abort = Cancellation(
                         action_abort,
                         linked_reason="driver action stopped",
-                        linked_stop_cause_provider=lambda: host.background_stop_cause(driver_action_id) or "user_stop",
+                        linked_stop_cause_provider=lambda: host.background_stop_cause(driver_action_id),
                     )
-                    host.register_run(session_id, run_abort_id, abort)
-            root_state = host.store.root_budget_state(cursor.root_id)
-            if cursor.initial_root_budget is None:
-                if root_state is not None:
-                    raise StoreConflict("checkpoint captured an uncapped root with a finite budget row")
-            elif root_state is None or root_state[0] < cursor.initial_root_budget:
-                raise StoreConflict("checkpoint lost its captured finite root authorization")
-            if session.parent_session_id is not None:
-                host.captured_child_root_id(session_id)
+                    host.cancellations.register_run(session_id, run_abort_id, abort)
             if max_steps is not None:
                 cursor.max_steps = max_steps
             events = list(host.store.events(session_id, limit=session.last_event_sequence)) if session.last_event_sequence else []
@@ -302,7 +287,7 @@ def execute_resume(
             resumed_notice = publish_resumed_child(host, session, result)
         finally:
             try:
-                host.unregister_run(session_id)
+                host.cancellations.unregister_run(session_id)
             finally:
                 log_scope.close()
     finish_resumed_settlement(host, session, resumed_notice)

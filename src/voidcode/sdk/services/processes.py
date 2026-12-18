@@ -101,15 +101,20 @@ class EvictedJob:
 class ServiceProcessTransport(Protocol):
     """Live stdio for one Core-owned service process.
 
-    ``close`` stops live delivery and closes stdin, but Core keeps draining stdout
-    into the private spool until the process exits. The handle is a snapshot; use
-    ``read_process_output`` for durable paged logs after the transport closes.
+    ``close`` stops live delivery and closes stdin. Core keeps draining stdout
+    until exit and appends it to the log only when persistence is enabled.
     """
 
     @property
     def handle(self) -> ProcessHandle: ...
 
-    def read(self, size: int) -> bytes: ...
+    def read(self, size: int, *, timeout_seconds: float | None = None) -> bytes:
+        """Read up to size bytes, blocking by default. EOF or close returns empty bytes.
+
+        A timed read raises TimeoutError if no bytes arrive or concurrent.futures.CancelledError
+        on lease cancellation. Zero polls immediately. A timeout leaves the stream open.
+        """
+        ...
 
     def write(self, data: bytes) -> int: ...
 

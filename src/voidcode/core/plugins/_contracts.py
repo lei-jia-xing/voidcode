@@ -76,6 +76,7 @@ class LeaseStaging:
     observer_receipts: list[ObserverReceiptRecord] = field(default_factory=list)
     budget: PluginBudget | None | Literal["clear"] = None
     observations: list[Change] = field(default_factory=list)
+    reports_complete: bool | None = None
     child_publication: ChildPublicationDraft | None = None
     #: Dedicated suspend-intent slot, never an EventDraft, so it is uncommittable by
     #: construction. Set by the suspend services immediately before raising SuspendPark;
@@ -92,7 +93,7 @@ class LeaseStaging:
             cancellations=tuple(self.cancellations),
             observer_receipts=tuple(self.observer_receipts),
             budget=self.budget,
-            observations=tuple(self.observations),
+            observations=tuple(self.observations) if self.observations or self.reports_complete else None,
         )
 
 
@@ -210,7 +211,8 @@ class FrozenStaged:
     cancellations: tuple[StagedCancellation, ...] = ()
     observer_receipts: tuple[ObserverReceiptRecord, ...] = ()
     budget: PluginBudget | None | Literal["clear"] = None
-    observations: tuple[Change, ...] = ()
+    #: None means no reliable report. An empty tuple means the supervisor observed no host changes.
+    observations: tuple[Change, ...] | None = None
 
     def budget_updates(self, *, default_owner: str) -> tuple[StagedBudgetUpdate, ...]:
         """Translate staged clear/set budget mutations into durable update drafts."""
@@ -222,11 +224,11 @@ class FrozenStaged:
 
     def observations_only(self) -> FrozenStaged:
         """Keep only supervisor filesystem observations (world truth that survives throws/cancels)."""
-        return FrozenStaged(observations=self.observations) if self.observations else EMPTY_STAGED
+        return FrozenStaged(observations=self.observations) if self.observations is not None else EMPTY_STAGED
 
     def events_and_observations_only(self) -> FrozenStaged:
         """Keep only audit events and supervisor observations (for preserve_cancelled_result commands)."""
-        if not self.events and not self.observations:
+        if not self.events and self.observations is None:
             return EMPTY_STAGED
         return FrozenStaged(events=self.events, observations=self.observations)
 

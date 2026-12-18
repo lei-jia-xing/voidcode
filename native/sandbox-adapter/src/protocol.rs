@@ -1,14 +1,22 @@
-//! Wire protocol: policy JSON in, report JSON out. No secrets ever ride this channel.
+//! One length-prefixed launch request, then raw child stdin. Effects use a separate file.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 pub const MAX_OBSERVED_CHANGES: usize = 256;
+pub const VERSION: u32 = 2;
 
-/// Policy for one invocation, from the core's neutral backend builder.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Mode {
+    ReadOnly,
+    WorkspaceWrite,
+    DangerFullAccess,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Policy {
-    pub mode: String,
+    pub mode: Mode,
     pub network: bool,
     pub workspace: String,
     pub writable_roots: Vec<String>,
@@ -16,21 +24,27 @@ pub struct Policy {
     pub scratch: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct ExecRequest {
     pub policy: Policy,
     pub argv: Vec<String>,
     pub cwd: String,
-    pub env: HashMap<String, String>,
-    pub stdin_b64: Option<String>,
-    pub effects_path: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangeKind {
+    Create,
+    Update,
+    Delete,
+    Move,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ObservedChange {
     pub path: String,
-    pub operation: String,
+    pub operation: ChangeKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub old_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,10 +82,16 @@ pub struct ObservedEffects {
     pub truncated: bool,
 }
 
-#[derive(Debug, Serialize)]
-pub struct ExecReport {
-    pub exit_code: Option<i32>,
-    pub effects: ObservedEffects,
+pub fn native_backend() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "bubblewrap"
+    } else if cfg!(target_os = "macos") {
+        "seatbelt"
+    } else if cfg!(target_os = "windows") {
+        "processcontainer"
+    } else {
+        "unsupported"
+    }
 }
 
 pub fn helper_identity() -> String {

@@ -616,6 +616,14 @@ def test_glob_distinguishes_empty_enumeration_handler_errors_and_filesystem_opti
     assert isinstance(failed, ToolFailure) and "resource URI" in failed.error
 
 
+def test_grep_rejects_path_filters_when_the_resource_does_not_support_them(harness) -> None:
+    for filters in ({"include": ["*.py"]}, {"exclude": ["*.txt"]}):
+        result = _grep(harness, "memo://scope", pattern="needle", **filters)
+        assert isinstance(result, ToolFailure) and result.diagnostics is not None
+        assert result.diagnostics.details["reason"] == "resource_operation_unsupported"
+        assert "include/exclude" in result.error
+
+
 def test_grep_searches_text_artifact_uri_and_replays_its_identity(harness) -> None:
     prefix = ("测试日志\r\n" * 6000).encode()
     artifact = _spill(harness, prefix + b"FAILED first\r\nFAILED second\n")

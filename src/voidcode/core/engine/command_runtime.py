@@ -219,7 +219,7 @@ def command_completion_event(
     """One completion fact, keeping supervisor observations even after a throw or cancel."""
     changes: list[dict[str, object]] = []
     seen: set[tuple[str, str, str | None]] = set()
-    for observed in outcome.staged.observations:
+    for observed in outcome.staged.observations or ():
         path = canonical_path(workspace, observed.path)
         old_path = canonical_path(workspace, observed.old_path) if observed.old_path is not None else None
         key = (path, observed.operation, old_path)
@@ -237,7 +237,7 @@ def command_completion_event(
             "name": name,
             "invocation_id": context.invocation_id,
             "result": outcome.result.as_payload(),
-            "observed_changes": changes,
+            "observed_changes": changes if outcome.staged.observations is not None else None,
             "cancelled": outcome.cancelled,
         },
     )

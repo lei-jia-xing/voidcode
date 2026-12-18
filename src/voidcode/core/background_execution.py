@@ -35,7 +35,7 @@ from ._background_waits import (
     terminal_request_ids as _terminal_request_ids,
 )
 from .background_actions import BackgroundActionRegistry
-from .storage.store import ContinuationRecord, StoredEvent
+from .storage.store import BackgroundActionRecord, StoredEvent
 
 
 class BackgroundExecution:
@@ -52,7 +52,7 @@ class BackgroundExecution:
     def cancel_foreground_service_process(self, context: _ForegroundCompositionContext, process_id: str) -> None:
         _cancel_foreground_service_process(self._host, context, process_id)
 
-    def drive(self, claimed: ContinuationRecord, abort: threading.Event) -> None:
+    def drive(self, claimed: BackgroundActionRecord, abort: threading.Event) -> None:
         """Run one claimed action's owner driver, then settle the row terminally."""
         drive_background_action(self, self._host, self._background, claimed, abort)
 

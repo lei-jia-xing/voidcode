@@ -867,8 +867,9 @@ class FakeServices(PluginServices):
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
         live_stdio: bool = False,
+        persist_stdout: bool = True,
     ) -> ProcessHandle:
-        _ = argv, cwd, env, live_stdio
+        _ = argv, cwd, env, live_stdio, persist_stdout
         pid = process_id or f"proc-{uuid.uuid4().hex[:8]}"
         handle = ProcessHandle(process_id=pid, pid=1234, start_time="0", stdout_path="/dev/null", stderr_path="/dev/null")
         self.processes[pid] = handle
@@ -882,8 +883,9 @@ class FakeServices(PluginServices):
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
         live_stdio: bool = False,
+        persist_stdout: bool = True,
     ) -> ProcessHandle:
-        return self.spawn_service_process(argv, cwd=cwd, env=env, process_id=process_id, live_stdio=live_stdio)
+        return self.spawn_service_process(argv, cwd=cwd, env=env, process_id=process_id, live_stdio=live_stdio, persist_stdout=persist_stdout)
 
     def spawn_process(
         self,

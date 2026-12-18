@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
@@ -24,7 +24,7 @@ from .events import EventType
 from .execution import wire_object
 from .plugins import EMPTY_STAGED, FrozenStaged
 from .storage.store import (
-    ContinuationRecord,
+    BackgroundActionRecord,
     ContinuationStatus,
     EventDraft,
     SequenceConflict,
@@ -55,11 +55,11 @@ def drive_background_action(
     execution: BackgroundExecution,
     host: BackgroundExecutionHost,
     background: BackgroundActionRegistry,
-    claimed: ContinuationRecord,
+    claimed: BackgroundActionRecord,
     abort: threading.Event,
 ) -> None:
     """Run one claimed action's owner driver, then settle the row terminally."""
-    action_id = claimed.continuation_id
+    action_id = claimed.action_id
     terminal = ContinuationStatus.COMPLETED
     failure: str | None = None
     foreground = False
@@ -68,45 +68,10 @@ def drive_background_action(
     try:
         if abort.is_set() or host.closed:
             raise InterruptedError(f"background action {action_id!r} was cancelled before dispatch")
-        action = wire_object(claimed.payload.get("action"), f"background action {action_id!r} envelope")
-        root_action_id = claimed.root_id
-        root_budget = claimed.payload.get("root_action_budget")
-        if not isinstance(root_action_id, str) or not root_action_id:
-            raise StoreConflict(f"background action {action_id!r} has no captured root authorization")
-        if root_budget is not None and (type(root_budget) is not int or root_budget < 0):
-            raise StoreConflict(f"background action {action_id!r} has an invalid captured root budget")
-        raw_authority = claimed.payload.get("tool_wait_authority")
-        origin_visible_tools: tuple[str, ...] | None = None
-        origin_readonly: bool | None = None
-        if isinstance(raw_authority, Mapping):
-            raw_tools = raw_authority.get("visible_tools")
-            raw_readonly = raw_authority.get("readonly")
-            if (
-                not isinstance(raw_tools, (list, tuple))
-                or not all(isinstance(name, str) and name for name in raw_tools)
-                or type(raw_readonly) is not bool
-                or raw_authority.get("revision_id") != claimed.revision_id
-            ):
-                raise StoreConflict(f"background action {action_id!r} has malformed captured tool-wait authority")
-            origin_visible_tools = tuple(raw_tools)
-            origin_readonly = raw_readonly
-        elif raw_authority is not None:
-            raise StoreConflict(f"background action {action_id!r} has malformed captured tool-wait authority")
-        if action.get("kind") != "foreground_composition":
-            raise StoreConflict(f"unsupported background action kind: {action.get('kind')!r}")
+        if claimed.payload.get("kind") != "foreground_composition":
+            raise StoreConflict(f"unsupported background action kind: {claimed.payload.get('kind')!r}")
         foreground = True
-        terminal, failure, terminal_event_committed = drive_foreground_composition(
-            execution,
-            host,
-            background,
-            claimed,
-            action,
-            abort,
-            root_action_id,
-            root_budget,
-            origin_visible_tools,
-            origin_readonly,
-        )
+        terminal, failure, terminal_event_committed = drive_foreground_composition(execution, host, background, claimed, abort)
     except InterruptedError:
         terminal = ContinuationStatus.CANCELLED
         failure = None
@@ -148,16 +113,14 @@ def drive_foreground_composition(
     execution: BackgroundExecution,
     host: BackgroundExecutionHost,
     background: BackgroundActionRegistry,
-    claimed: ContinuationRecord,
-    action: Mapping[str, object],
+    claimed: BackgroundActionRecord,
     abort: threading.Event,
-    root_action_id: str,
-    root_budget: int | None,
-    origin_visible_tools: tuple[str, ...] | None,
-    origin_readonly: bool | None,
 ) -> tuple[ContinuationStatus, str | None, bool]:
     """Validate durable bindings for one parked foreground composition, execute its driver, and settle it."""
-    action_id = claimed.continuation_id
+    action = claimed.payload
+    root_action_id = claimed.root_id
+    root_budget = claimed.root_action_budget
+    action_id = claimed.action_id
     if (
         action.get("composition_id") != action_id
         or action.get("owner") != claimed.owner
@@ -211,10 +174,6 @@ def drive_foreground_composition(
         raise StoreConflict(f"foreground composition {action_id!r} captured an uncapped root with a finite budget row")
     if root_budget is not None and (root_state is None or root_state[0] < root_budget):
         raise StoreConflict(f"foreground composition {action_id!r} lost its captured finite root authorization")
-    if root_budget is not None and (type(root_budget) is not int or root_budget < 0):
-        raise StoreConflict(f"foreground composition {action_id!r} has an invalid captured root budget")
-    if origin_visible_tools is None or origin_readonly is None:
-        raise StoreConflict(f"foreground composition {action_id!r} has no captured tool-wait authority")
     snapshot = host.snapshot
     if snapshot is None or snapshot.revision_id != claimed.revision_id:
         raise InterruptedError(f"foreground composition {action_id!r} belongs to a retired revision")
@@ -233,8 +192,8 @@ def drive_foreground_composition(
         revision_id=claimed.revision_id,
         root_action_id=root_action_id,
         initial_root_budget=root_budget,
-        origin_visible_tools=origin_visible_tools,
-        origin_readonly=origin_readonly,
+        origin_visible_tools=claimed.visible_tools,
+        origin_readonly=claimed.readonly,
         abort=abort,
         origin_invocation_id=origin_invocation_id,
         origin_run_id=session.run_id,

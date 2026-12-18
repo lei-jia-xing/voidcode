@@ -171,11 +171,14 @@ class _RawCapturePair:
         self._captures = None
 
 
-def _write_stdin(process: subprocess.Popen[bytes], payload: bytes | None) -> None:
-    if payload is None or process.stdin is None:
+def _write_stdin(process: subprocess.Popen[bytes], prefix: bytes, payload: bytes | None) -> None:
+    if process.stdin is None:
         return
     try:
-        process.stdin.write(payload)
+        if prefix:
+            process.stdin.write(prefix)
+        if payload:
+            process.stdin.write(payload)
         process.stdin.flush()
     except BrokenPipeError, OSError, ValueError:
         pass

@@ -47,8 +47,11 @@ jobs:
                   mkdir "$smoke/workspace"
                   "$(uv tool dir --bin)/voidcode" --workspace "$smoke/workspace" --state-dir "$smoke/state" rpc catalog > /dev/null
 
-            - name: Build optional sandbox helper
-              run: cargo build --locked --manifest-path native/sandbox-adapter/Cargo.toml
+            - name: Test and build optional sandbox helper
+              run: |
+                  command -v bwrap || (sudo apt-get update && sudo apt-get install -y bubblewrap)
+                  cargo test --locked --manifest-path native/sandbox-adapter/Cargo.toml
+                  cargo build --locked --manifest-path native/sandbox-adapter/Cargo.toml
 
             - name: Run tests with coverage
               env:

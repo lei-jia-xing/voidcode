@@ -128,6 +128,44 @@ def test_sym_config_is_strict() -> None:
             create_plugin(config)
 
 
+def test_filtered_search_finds_and_reopens_a_symbol_beyond_the_first_200_files(
+    tmp_path: Path, syntax: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "src"
+    root.mkdir()
+    for n in range(201):
+        (root / f"file-{n:03d}.py").write_text("Skipped")
+    (root / "not-cached.ts").write_text("MissingGrammar")
+    target = root / "lib"
+    target.mkdir()
+    (target / "entry#1.py").write_text("Needle")
+    (target / "new.py").write_text("NeedleToo")
+    monkeypatch.setitem(sys.modules, "tree_sitter_language_pack", syntax)
+    plugins = tuple(PluginSource(plugin_id=name, root=Path("src/voidcode/plugins", name).resolve(), config={}) for name in ("files", "repo_map"))
+    ctx = make_tool_context(workspace=tmp_path)
+    with PluginRuntime(plugins, workspace=tmp_path, revision_id=ctx.revision_id) as runtime:
+
+        def invoke(tool: str, **args: object):
+            return runtime.invoke(ToolCall(tool, args), context=ctx, readonly=True).result
+
+        search = {"path": "sym://src", "pattern": "Needle"}
+        capped = invoke("grep", **search)
+        assert capped.body.match_count == 0 and capped.output.bounds.partial
+        assert "limit reached (200)" in capped.output.text and capped.body.next_offset is None
+        found = invoke("grep", **search, include=["*.py"], exclude=["src/file-*.py", "new.py"])
+        assert not found.output.bounds.partial
+        (hit,) = found.body.as_payload()["matches"]
+        assert (hit["file"], hit["line"]) == ("sym://src/lib/entry%231.py", 2)
+        reopened = invoke("read", path=hit["file"], offset=hit["line"], limit=1)
+        assert "def Needle():" in reopened.output.text
+        selected = invoke("grep", **search, include=["src/lib/entry#?.py"])
+        assert selected.body.as_payload()["matches"] == [hit]
+        first = invoke("grep", **search, include=["src/lib/*.py"], limit=1)
+        assert first.body.next_offset == 2
+        second = invoke("grep", **search, include=["src/lib/*.py"], limit=1, offset=first.body.next_offset)
+        assert second.body.next_offset is None and "NeedleToo" in second.output.text
+
+
 def test_incomplete_sym_search_is_visible_even_without_matches(tmp_path: Path, syntax: object, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / "a.py").write_text("alpha")
     (tmp_path / "b.ts").write_text("beta")

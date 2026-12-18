@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import threading
 import time
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ def _python(*lines: str) -> list[str]:
     return [sys.executable, "-c", "\n".join(lines)]
 
 
-def _spawn(registry: ProcessRegistry, tmp_path: Path, script: list[str], *, process_id: str = "live-1"):
+def _spawn(registry: ProcessRegistry, tmp_path: Path, script: list[str], *, process_id: str = "live-1", persist_stdout: bool = True):
     return registry.spawn(
         script,
         owner="mcp",
@@ -29,6 +30,7 @@ def _spawn(registry: ProcessRegistry, tmp_path: Path, script: list[str], *, proc
         process_id=process_id,
         service=True,
         live_stdio=True,
+        persist_stdout=persist_stdout,
     )
 
 
@@ -41,7 +43,8 @@ def _wait_exit(registry: ProcessRegistry, process_id: str) -> None:
     raise AssertionError("live service did not exit")
 
 
-def test_live_stdio_tees_raw_stdout_and_stderr_and_closes_input(tmp_path: Path) -> None:
+@pytest.mark.parametrize("persist_stdout", [True, False])
+def test_live_stdio_preserves_bytes_and_stderr_with_optional_stdout_log(tmp_path: Path, persist_stdout: bool) -> None:
     registry = ProcessRegistry()
     handle = _spawn(
         registry,
@@ -56,6 +59,7 @@ def test_live_stdio_tees_raw_stdout_and_stderr_and_closes_input(tmp_path: Path) 
             "    sys.stdout.buffer.write(line.upper())",
             "    sys.stdout.buffer.flush()",
         ),
+        persist_stdout=persist_stdout,
     )
     transport = registry.open_transport(handle.process_id, owner="mcp", session_id="session-1", cancel_event=None)
     try:
@@ -75,8 +79,60 @@ def test_live_stdio_tees_raw_stdout_and_stderr_and_closes_input(tmp_path: Path) 
     stderr, _total, _eof, _running = registry.read_output(
         handle.process_id, stream="stderr", offset=0, limit=65536, owner="mcp", session_id="session-1"
     )
-    assert stdout == b"out\x00\xff\r\nHELLO\n"
+    assert stdout == (b"out\x00\xff\r\nHELLO\n" if persist_stdout else b"")
     assert stderr == b"err\n"
+
+
+def test_live_read_distinguishes_timeout_data_and_eof_without_closing(tmp_path: Path) -> None:
+    registry = ProcessRegistry()
+    handle = _spawn(registry, tmp_path, _python("import sys", "sys.stdout.buffer.write(sys.stdin.buffer.readline())"))
+    transport = registry.open_transport(handle.process_id, owner="mcp", session_id="session-1", cancel_event=None)
+    try:
+        for bad_timeout in (-1, True, float("nan"), float("inf")):
+            with pytest.raises(ValueError, match="timeout_seconds"):
+                transport.read(1, timeout_seconds=bad_timeout)
+        for timeout in (0, 0.03):
+            with pytest.raises(TimeoutError):
+                transport.read(1, timeout_seconds=timeout)
+        assert transport.write(b"ok\n") == 3
+        assert transport.read(1, timeout_seconds=5) == b"o"
+        assert transport.read(2, timeout_seconds=0) == b"k\n"
+        assert transport.read(1, timeout_seconds=5) == b""
+    finally:
+        registry.cancel(handle.process_id, owner="mcp", session_id="session-1")
+
+
+def test_timed_read_responds_to_current_lease_cancellation(tmp_path: Path) -> None:
+    registry = ProcessRegistry()
+    handle = _spawn(registry, tmp_path, _python("import time", "time.sleep(30)"))
+    abort = threading.Event()
+    transport = registry.open_transport(handle.process_id, owner="mcp", session_id="session-1", cancel_event=abort)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        try:
+            reading = pool.submit(transport.read, 1, timeout_seconds=15)
+            abort.set()
+            with pytest.raises(CancelledError):
+                reading.result(timeout=2)
+        finally:
+            registry.cancel(handle.process_id, owner="mcp", session_id="session-1")
+
+
+def test_stdout_log_can_only_be_disabled_for_live_services(tmp_path: Path) -> None:
+    registry = ProcessRegistry()
+    with pytest.raises(ValueError, match="persist_stdout=False requires live_stdio=True"):
+        registry.spawn(
+            _python("pass"),
+            owner="mcp",
+            session_id="session-1",
+            cwd=tmp_path,
+            env=None,
+            stdin=True,
+            stdout_path=tmp_path / "stdout",
+            stderr_path=tmp_path / "stderr",
+            service=True,
+            persist_stdout=False,
+        )
+    assert not list(tmp_path.iterdir())
 
 
 def test_close_unblocks_a_live_reader_without_stopping_spool_drain(tmp_path: Path) -> None:

@@ -18,8 +18,8 @@ from pathlib import Path
 from typing import Protocol
 from uuid import uuid4
 
-from ..sdk.hooks import ObservedFactKind
 from ..sdk.json_values import json_wire_object
+from ..sdk.tools import required_str
 from .commit_pipeline import CommitPipeline, StagedTurnBatch
 from .events import EventType
 from .execution import _Cursor, _Execution, bound_session_events
@@ -109,15 +109,7 @@ class FactDelivery:
             if event.event_type == EventType.PROVIDER_INTENT:
                 if event.sequence not in completed_dispatches:
                     pending.append(event)
-            elif event.event_type in FACT_EVENT_TYPES:
-                if event.event_type == EventType.MODEL_QUERY and "eligible_owners" not in event.payload:
-                    # Model-query usage predates this fact contract: its recipients
-                    # were never frozen, so there is no honest owner list to replay to.
-                    continue
-                owners = event.payload.get("eligible_owners")
-                if isinstance(owners, (list, tuple)) and all(isinstance(owner, str) for owner in owners):
-                    if all((event.sequence, owner) in receipts for owner in owners):
-                        continue
+            elif any((event.sequence, owner) not in receipts for owner in self.eligible_observers(event)):
                 pending.append(event)
         return pending
 
@@ -154,12 +146,12 @@ class FactDelivery:
         neither hand an old fact to a new subscriber nor drop an old one.
         """
         owners = event.payload.get("eligible_owners")
-        if not isinstance(owners, (list, tuple)) or not all(isinstance(owner, str) for owner in owners):
-            raise ValueError(
-                f"cannot deliver event {event.sequence}: it carries no recorded eligible owners; "
-                "the recorded fact does not satisfy the current contract"
-            )
-        return tuple(str(owner) for owner in owners)
+        if not isinstance(owners, (list, tuple)):
+            raise ValueError(f"event {event.sequence} requires a recorded eligible_owners list")
+        recorded = tuple(required_str(owner, "eligible_owners") for owner in owners)
+        if len(set(recorded)) != len(recorded):
+            raise ValueError(f"event {event.sequence} contains duplicate eligible_owners")
+        return recorded
 
     def _observer_gap_event(self, event: StoredEvent, missing: Sequence[str]) -> EventDraft:
         """A durable diagnostic for a fact that its own revision's owner can no longer receive."""
@@ -223,25 +215,22 @@ class FactDelivery:
         defer_to_candidate: frozenset[str] = frozenset(),
     ) -> None:
         """Notify exactly the owners this event's revision registered, then persist those receipts."""
+        fact = fact_for_event(ev, execution.events)
+        if fact is None:
+            return
         if ev.event_type == EventType.MODEL_QUERY and not self._has_observer_root(execution):
             # A side query can commit before this root session ever ran, so it
             # has no captured root to lease observers under. Keep the receipt
             # absent: replay delivers the same fact exactly once after a run
             # (or a child's birth record) supplies the root.
             return
-        fact = fact_for_event(ev, execution.events)
-        if fact is None:
-            return
-        fact_type: ObservedFactKind
-        fact_payload: dict[str, object]
-        fact_type, fact_payload = fact
         session_id = ev.session_id
-        with self._host.dispatch(f"observer:{fact_type}", session_id=session_id) as snapshot:
+        with self._host.dispatch(f"observer:{fact.kind}", session_id=session_id) as snapshot:
             eligible = self.eligible_observers(ev)
             undelivered = [owner for owner in eligible if not self._host.store.has_observer_receipt(session_id, ev.sequence, owner)]
             if not undelivered:
                 return
-            registered = snapshot.plugin_runtime.observer_owners.get(fact_type, ())
+            registered = snapshot.plugin_runtime.observer_owners.get(fact.kind, ())
             missing = [owner for owner in undelivered if owner not in registered and owner not in defer_to_candidate]
             if missing:
                 if require_complete:
@@ -256,34 +245,29 @@ class FactDelivery:
             active = [owner for owner in undelivered if owner in registered]
             if not active:
                 return
-            logical_turn = str(fact_payload.get("logical_turn", ""))
             root_id, root_budget = self._observer_root_authorization(execution)
-            obs_res = snapshot.plugin_runtime.notify_fact(
-                fact_type, fact_payload, owners=tuple(active), logical_turn=logical_turn, root_action_id=root_id, initial_root_budget=root_budget
-            )
+            obs_res = snapshot.plugin_runtime.notify_fact(fact, owners=active, root_action_id=root_id, initial_root_budget=root_budget)
             receipts = tuple(ObserverReceiptRecord(session_id=ev.session_id, event_sequence=ev.sequence, owner=o) for o in active)
-            staged_events: list[EventDraft] = []
-            if obs_res:
-                staged_events.extend(obs_res.staged_events)
-                for err in obs_res.errors:
-                    staged_events.append(
-                        EventDraft(
-                            EventType.OBSERVER_ERROR,
-                            source=f"plugin.{err.get('owner', 'observer')}",
-                            actor="plugin",
-                            payload={"owner": err.get("owner"), "error": err.get("error")},
-                        )
+            staged_events = list(obs_res.staged_events)
+            for err in obs_res.errors:
+                staged_events.append(
+                    EventDraft(
+                        EventType.OBSERVER_ERROR,
+                        source=f"plugin.{err['owner']}",
+                        actor="plugin",
+                        payload=err,
                     )
+                )
             self._commits.commit_staged_batch(
                 execution,
                 StagedTurnBatch(
                     status=execution.session.status,
                     kind=None,
                     events=tuple(staged_events),
-                    staged_state=obs_res.staged_state if obs_res else (),
-                    staged_continuations=obs_res.staged_continuations if obs_res else (),
-                    staged_cancellations=obs_res.staged_cancellations if obs_res else (),
-                    staged_budgets=obs_res.staged_budgets if obs_res else (),
+                    staged_state=obs_res.staged_state,
+                    staged_continuations=obs_res.staged_continuations,
+                    staged_cancellations=obs_res.staged_cancellations,
+                    staged_budgets=obs_res.staged_budgets,
                     observer_receipts=receipts,
                 ),
             )

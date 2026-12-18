@@ -141,6 +141,11 @@ include = ["src/voidcode/plugins/repo_map/extractor.py"]
 [tool.ty.overrides.analysis]
 allowed-unresolved-imports = ["tree_sitter_language_pack"]
 
+[[tool.ty.overrides]]
+include = ["src/voidcode/_cli_doctor.py"]
+[tool.ty.overrides.analysis]
+allowed-unresolved-imports = ["playwright", "tree_sitter_language_pack"]
+
 [tool.pytest.ini_options]
 addopts = "-p no:langsmith"
 pythonpath = ["src"]

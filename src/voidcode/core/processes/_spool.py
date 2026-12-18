@@ -12,7 +12,7 @@ from typing import BinaryIO, Protocol, runtime_checkable
 
 PROCESS_SPOOL_DIRECTORY = "process-spool"
 SPOOL_MARKER_SUFFIX = ".spool"
-SPOOL_DATA_SUFFIXES = (".effects.json", ".stdout.log", ".stderr.log")
+SPOOL_DATA_SUFFIXES = (".stdout.log", ".stderr.log")
 _DELETE_ACCESS = 0x00010000
 _FILE_SHARE_DELETE = 4
 _OPEN_EXISTING = 3

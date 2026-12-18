@@ -78,6 +78,8 @@ jobs:
 
             - name: Build separate Linux x86-64 sandbox helper
               run: |
+                  command -v bwrap || (sudo apt-get update && sudo apt-get install -y bubblewrap)
+                  cargo test --locked --manifest-path native/sandbox-adapter/Cargo.toml
                   cargo build --locked --release --manifest-path native/sandbox-adapter/Cargo.toml
                   install -m 755 native/sandbox-adapter/target/release/voidcode-sandbox-helper voidcode-sandbox-helper-linux-x86_64
                   VOIDCODE_SANDBOX_HELPER="$PWD/voidcode-sandbox-helper-linux-x86_64" uv run --extra dev pytest tests/integration/test_sandbox_backend.py

@@ -1,13 +1,13 @@
 """Facts use frozen declarations, source cursors, and atomic core-owned projections."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from sqlite3 import IntegrityError
 
 import pytest
 
 from voidcode.core.facts import fact_for_event
 from voidcode.core.plugins import LeaseContext, LeaseIdentity, PluginRuntime
-from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore
+from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore, StoredEvent
 from voidcode.sdk.codec import decode_tool_result, encode_provider_result, encode_tool_result
 from voidcode.sdk.hooks import ContextProjectedFact, InvocationFinishedFact, RunFinishedFact, RunRequestedFact, UsageFact
 from voidcode.sdk.provider import ProviderTokenUsage, ProviderTurnResult
@@ -72,14 +72,15 @@ def test_pages_advance_over_private_events_and_keep_batch_observations_together(
     assert len(last.facts) == 1 and last.next_sequence == 4 and not last.has_more
     fact = last.facts[0]
     assert isinstance(fact, InvocationFinishedFact)
-    assert len(fact.changes) == 2 and fact.owner == "original_owner"
+    assert fact.changes is not None and len(fact.changes) == 2 and fact.owner == "original_owner"
     assert fact.effects == ("write",)
     assert runtime.fact_page("session", 4, 2).next_sequence == 4
     source = runtime.require_store().events("session")[2]
-    decoded = fact_for_event(source, ())
-    assert decoded is not None
-    kind, payload = decoded
-    assert runtime._typed_fact(kind, payload, "session", "run", runtime.revision_id, "") == fact
+    assert fact_for_event(source, ()) == fact
+    for field, value in (("truncated", 0), ("argument_bytes", -1), ("effects", ["fiction"]), ("extra", False), ("partial", "false")):
+        payload = {**source.payload, "fact_metadata": {**source.payload["fact_metadata"], field: value}}
+        with pytest.raises(ValueError, match=field):
+            fact_for_event(replace(source, payload=payload), ())
 
 
 @pytest.mark.parametrize("metadata", [None, {}, {"semantics": []}])
@@ -134,10 +135,7 @@ def test_usage_fact_carries_the_persisted_projection_allocation_input_limit(runt
     assert asdict(fact)["input_limit_tokens"] == 150_000
     # The historical page and the live observer decode the same committed intent.
     source = runtime.require_store().events("session")[1]
-    decoded = fact_for_event(source, runtime.require_store().events("session"))
-    assert decoded is not None
-    kind, payload = decoded
-    assert runtime._typed_fact(kind, payload, "session", "run", runtime.revision_id, str(payload.get("logical_turn", ""))) == fact
+    assert fact_for_event(source, runtime.require_store().events("session")) == fact
 
 
 def test_resource_changes_roundtrip_and_failures_cannot_claim_successful_changes():
@@ -309,3 +307,68 @@ def test_run_requested_trigger_distinguishes_fresh_followup_continuation_and_res
     facts = [fact for fact in runtime.fact_page("session", 0, 10).facts if isinstance(fact, RunRequestedFact)]
     assert [fact.trigger for fact in facts] == ["user", "followup", "continuation", "resume"]
     assert [fact.resumed for fact in facts] == [False, False, False, True]
+
+
+@pytest.mark.parametrize(
+    ("draft", "field"),
+    [
+        (event("core.run_completed", elapsed_ms=True), "elapsed_ms"),
+        (event("core.run_interrupted", stop_cause="made_up"), "stop_cause"),
+        (event("core.run_failed", logical_turn=42), "logical_turn"),
+        (event("core.run_resumed", trigger="invalid"), "trigger"),
+        (event("core.user_message", trigger=None), "trigger"),
+        (event("core.approval_requested", request_id=42), "request_id"),
+        (event("core.child_spawned", child_session_id=""), "child_session_id"),
+        (event("core.window_projected", owner="owner", covered_bytes=True, dropped_bytes=0), "covered_bytes"),
+        (event("core.window_projected", owner="owner", covered_bytes=0, dropped_bytes=-1), "dropped_bytes"),
+        (event("core.model_query", provider="p", model="m", usage={"input_tokens": False}), "input_tokens"),
+        (event("core.model_query", provider="p", model="m", usage={"output_tokens": -1}), "output_tokens"),
+        (event("core.model_query", provider="p", model="m", cost_usd="0.02"), "cost_usd"),
+        (event("core.model_turn", dispatch_sequence=1.7), "dispatch_sequence"),
+        (event("core.provider_interrupted", dispatch_sequence=True), "dispatch_sequence"),
+        (event("core.provider_interrupted", dispatch_sequence=0), "dispatch_sequence"),
+        (event("core.tool_completed", call={"tool_name": "t"}, result={"status": "error", "error": 3}), "error"),
+        (event("core.tool_interrupted", call={"tool_name": "t"}, result={"status": "ok"}, batch_sequence=True), "batch_sequence"),
+    ],
+)
+def test_malformed_fact_fails_at_projection_without_subscribers(draft: EventDraft, field: str) -> None:
+    source = StoredEvent("session", 1, "run", draft.event_type, draft.source, draft.actor, "rev", draft.payload)
+    with pytest.raises(ValueError, match=field):
+        fact_for_event(source, ())
+
+
+@pytest.mark.parametrize("allocation", [[], {"limit_tokens": False}, {"context_window": 0}, {"stored_estimate_tokens": -2}])
+def test_malformed_projection_allocation_is_not_treated_as_missing(runtime, allocation):
+    append(
+        runtime,
+        event("core.provider_intent", provider="endpoint", model="m", projection_allocation=allocation),
+        event("core.provider_interrupted", dispatch_sequence=1),
+    )
+    with pytest.raises(ValueError, match="projection_allocation|limit_tokens|context_window|stored_estimate_tokens"):
+        runtime.fact_page("session", 0, 10)
+
+
+def test_fact_page_only_fetches_provider_intents_outside_the_page(runtime, monkeypatch):
+    append(
+        runtime,
+        event("private.skip"),
+        event("core.provider_intent", provider="endpoint", model="m", projection_allocation={"stored_estimate_tokens": 0}),
+        event("core.provider_interrupted", dispatch_sequence=2),
+    )
+    store = runtime.require_store()
+    load = store.events
+    reads = []
+
+    def logged(session_id, *, after_sequence, limit):
+        reads.append((after_sequence, limit))
+        return load(session_id, after_sequence=after_sequence, limit=limit)
+
+    monkeypatch.setattr(store, "events", logged)
+    same_page = runtime.fact_page("session", 1, 2)
+    assert reads == [(1, 3)]
+    (fact,) = same_page.facts
+    assert isinstance(fact, UsageFact) and fact.stored_estimate_tokens == 0
+    assert fact.kind == "usage" and "kind" not in asdict(fact)
+    reads.clear()
+    assert runtime.fact_page("session", 2, 1).facts == same_page.facts
+    assert reads == [(2, 2), (1, 1)]

@@ -8,8 +8,15 @@ from pathlib import Path
 from urllib.parse import quote
 
 from voidcode.capabilities.files.gitignore import GitIgnoreMatcher
-from voidcode.capabilities.files.paths import is_default_ignored
-from voidcode.sdk.resources import ResourceDependencyUnavailable, ResourceEnumRequest, ResourceReadCaller, ResourceUnsupported, raise_if_cancelled
+from voidcode.capabilities.files.paths import DEFAULT_IGNORE_PATTERNS, matches_path_filters
+from voidcode.sdk.resources import (
+    ResourceDependencyUnavailable,
+    ResourceEnumRequest,
+    ResourceReadCaller,
+    ResourceSearchRequest,
+    ResourceUnsupported,
+    raise_if_cancelled,
+)
 
 try:
     import tree_sitter_language_pack as pack
@@ -37,52 +44,68 @@ def _syntax():
     return pack
 
 
-def _walk(root: Path, caller: ResourceReadCaller, *, respect_gitignore: bool) -> Iterator[Path]:
+def _walk(root: Path, caller: ResourceReadCaller, *, respect_gitignore: bool, search: ResourceSearchRequest | None) -> Iterator[tuple[Path, str]]:
+    workspace = caller.workspace.resolve()
+
+    def selected(relative: str) -> bool:
+        return search is None or matches_path_filters(relative, include=search.include, exclude=search.exclude)
+
     if root.is_file():
-        yield root
+        relative = root.relative_to(workspace).as_posix()
+        if selected(relative):
+            yield root, relative
         return
     if not root.is_dir():
         raise ResourceUnsupported("sym:// requires a regular file or directory")
-    workspace = caller.workspace.resolve()
     matcher = GitIgnoreMatcher.load(workspace) if respect_gitignore else None
-
-    def included(path: Path, *, directory: bool) -> bool:
-        return (
-            not path.name.startswith(".")
-            and not path.is_symlink()
-            and not is_default_ignored(path.relative_to(root), is_directory=directory)
-            and (matcher is None or not matcher.is_ignored(path.relative_to(workspace).as_posix(), is_directory=directory))
-        )
 
     def fail(error: OSError) -> None:
         raise error
 
     for directory, dirs, files in root.walk(on_error=fail):
         raise_if_cancelled(caller)
-        dirs[:] = sorted(name for name in dirs if included(directory / name, directory=True))
+        prefix = directory.relative_to(workspace)
+        dirs[:] = sorted(
+            name
+            for name in dirs
+            if not name.startswith(".")
+            and name not in DEFAULT_IGNORE_PATTERNS
+            and not (directory / name).is_symlink()
+            and (matcher is None or not matcher.is_ignored((prefix / name).as_posix(), is_directory=True))
+        )
         for name in sorted(files):
             raise_if_cancelled(caller)
+            relative = (prefix / name).as_posix()
+            if name.startswith(".") or not selected(relative):
+                continue
+            if matcher is not None and matcher.is_ignored(relative, is_directory=False):
+                continue
             path = directory / name
-            if included(path, directory=False) and path.is_file():
-                yield path
+            if path.is_file(follow_symlinks=False):
+                yield path, relative
 
 
 def sources(
-    root: Path, caller: ResourceReadCaller, *, respect_gitignore: bool, missing: set[str], request: ResourceEnumRequest | None = None
+    root: Path,
+    caller: ResourceReadCaller,
+    *,
+    respect_gitignore: bool,
+    missing: set[str],
+    request: ResourceEnumRequest | ResourceSearchRequest | None = None,
 ) -> Iterator[Source]:
     """Only request locally available parsers. The pack can otherwise download on first use."""
     syntax = _syntax()
     available = frozenset(syntax.available_languages())
-    workspace = caller.workspace.resolve()
+    search = request if isinstance(request, ResourceSearchRequest) else None
     found = False
-    for path in _walk(root, caller, respect_gitignore=respect_gitignore):
+    for path, relative in _walk(root, caller, respect_gitignore=respect_gitignore, search=search):
         language = syntax.detect_language_from_path(path.name)
         if language is None:
             if path == root:
                 raise ResourceUnsupported(f"sym:// cannot determine the language of {path.name}")
             continue
-        source = Source(path, path.relative_to(workspace).as_posix(), language)
-        if request is not None and not request.matches(source.uri):
+        source = Source(path, relative, language)
+        if isinstance(request, ResourceEnumRequest) and not request.matches(source.uri):
             continue
         if language not in available:
             missing.add(language)

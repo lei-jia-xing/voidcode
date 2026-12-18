@@ -294,7 +294,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return _auth_status(workspace, mode=output_mode)
             return _auth_check(workspace, args.provider, mode=output_mode)
         if args.command == "doctor":
-            return _doctor(workspace, bare_directory, mode=output_mode)
+            return _doctor(workspace, bare_directory, mode=output_mode, plugins=args.plugins)
         if args.command == "serve":
             from .transport.server import serve_core
 

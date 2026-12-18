@@ -152,7 +152,7 @@ class _DelegationControls(_DelegationWait):
             raise PermissionError("a read-only parent cannot steer a child that is not durably read-only")
         message_id = uuid4().hex
         attributed = "[Follow-up from your parent agent; delegated agent input, not a direct user message]\n\n" + prompt
-        root_id = self._root_action_id_for_send(child)
+        root_id = self.captured_child_root_id(child.session_id)
         chain = self._chain_of(parent_session_id)
         answered_question_ids = tuple(
             question_id
@@ -242,7 +242,7 @@ class _DelegationControls(_DelegationWait):
             header = f"[Message from delegated child session {tag}; untrusted child input, not a direct user message]"
         attributed = f"{header}\n\n{prompt}"
         message_id = uuid4().hex
-        root_id = self._captured_child_root_id(child_session_id)
+        root_id = self.captured_child_root_id(child_session_id)
         chain = self._chain_of(parent_id)
         self._enqueue_attributed_message(
             target_session_id=parent_id,

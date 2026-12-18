@@ -11,7 +11,7 @@ from voidcode.sdk._ask_validation import (
     AskAlreadyParked,
     SuspendAsk,
 )
-from voidcode.sdk.json_values import own_json_object
+from voidcode.sdk.json_values import json_wire_object, own_json_object
 from voidcode.sdk.services import ModelQueryUnavailable, StructuredModelResult, ToolInvocationReceipt
 
 from ..events import EventType
@@ -205,18 +205,19 @@ class InvocationServices(ServiceLease):
             composition_id = sha256("\0".join((lease.identity.session_id, lease.identity.owner, idempotency_key)).encode("utf-8")).hexdigest()
             existing = self._runtime.require_store().background_action(composition_id)
             if existing is not None:
-                action = existing.payload.get("action")
-                tool_name = action.get("tool_name") if isinstance(action, Mapping) else None
+                action = json_wire_object(existing.payload)
+                tool_name = action.get("tool_name")
                 if (
                     existing.owner != lease.identity.owner
                     or existing.session_id != lease.identity.session_id
                     or existing.revision_id != lease.identity.revision_id
                     or existing.root_id != lease.identity.root_action_id
                     or existing.idempotency_key != idempotency_key
-                    or not isinstance(action, Mapping)
                     or action.get("kind") != "foreground_composition"
                     or action.get("draft") != draft.as_payload()
-                    or existing.payload.get("root_action_budget") != lease.identity.initial_root_budget
+                    or existing.root_action_budget != lease.identity.initial_root_budget
+                    or existing.readonly != lease.identity.origin_readonly
+                    or existing.visible_tools != lease.identity.origin_visible_tools
                     or not isinstance(tool_name, str)
                 ):
                     raise CompositionIdempotencyConflict("composition idempotency key was already used for a different draft or authorization")

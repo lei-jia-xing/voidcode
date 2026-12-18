@@ -6,19 +6,25 @@ import hashlib
 import sqlite3
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 
+from voidcode.core.events import EventType
 from voidcode.core.storage.store import (
     MAX_CHILD_LABEL_BYTES,
     MAX_COMMITTED_EVENT_BYTES,
     MAX_CONTINUATION_PAYLOAD_BYTES,
+    BackgroundAction,
     Checkpoint,
+    CheckpointBinding,
     CheckpointKind,
+    ContinuationStatus,
     EventDraft,
     ForeignDatabaseError,
+    RootBudgetGrant,
     SessionRecord,
     SessionStatus,
     SqliteStore,
@@ -806,3 +812,113 @@ def test_sessions_page_is_bounded_and_strictly_keyset_ordered(tmp_path: Path) ->
             store.sessions_page("/workspace", None, 257)
         with pytest.raises(ValueError, match="between 1 and 256"):
             store.sessions_page("/workspace", None, 0)
+
+
+def _suspended_action() -> BackgroundAction:
+    return BackgroundAction(
+        action_id="a1",
+        owner="probe",
+        payload={"kind": "foreground_composition", "draft": {"action": "collect"}},
+        root_id="original-root",
+        root_action_budget=3,
+        visible_tools=("read",),
+        readonly=True,
+        idempotency_key="once",
+    )
+
+
+def test_failed_park_rolls_back_action_events_and_root_budget(tmp_path: Path) -> None:
+    with SqliteStore(tmp_path / "store.db") as store:
+        revision = store.put_revision({})
+        store.record_workspace_revision("/ws", revision)
+        original = store.create_session("s", "/ws", revision)
+        action = _suspended_action()
+        with pytest.raises(StoreConflict, match="checkpoint binding"):
+            store.commit_staged(
+                "s",
+                run_id="run",
+                revision_id=revision,
+                events=(EventDraft(EventType.TOOL_INTENT, "core", "model", {}),),
+                status=SessionStatus.WAITING,
+                checkpoint_kind=CheckpointKind.READY,
+                checkpoint_payload={"composition_id": action.action_id},
+                checkpoint_bindings=(CheckpointBinding("composition_sequence", EventType.COMPOSITION_REQUESTED),),
+                root_reservation=(action.root_id, action.root_action_budget),
+                background_action=action,
+            )
+        assert store.session("s") == original
+        assert store.events("s") == () and store.checkpoint("s") is None
+        assert store.background_action(action.action_id) is None
+        assert store.root_budget_state(action.root_id) is None
+        assert store.claim_background_action(workspace="/ws", claim_identity={}) is None
+
+
+def test_background_retry_preserves_captured_authority_across_restart(tmp_path: Path) -> None:
+    database = tmp_path / "store.db"
+    action = _suspended_action()
+    with SqliteStore(database) as store:
+        revision = store.put_revision({})
+        store.record_workspace_revision("/ws", revision)
+        store.create_session("s", "/ws", revision)
+        store.commit_staged(
+            "s",
+            run_id="run",
+            revision_id=revision,
+            events=(EventDraft(EventType.COMPOSITION_REQUESTED, "core", "model", {"composition_id": action.action_id}),),
+            status=SessionStatus.WAITING,
+            checkpoint_kind=CheckpointKind.READY,
+            checkpoint_payload={"composition_id": action.action_id},
+            checkpoint_bindings=(CheckpointBinding("composition_sequence", EventType.COMPOSITION_REQUESTED),),
+            root_reservation=(action.root_id, action.root_action_budget),
+            background_action=action,
+            staged_continuations=(
+                StagedContinuationDraft("model", action.owner, "probe", {}, idempotency_key=action.idempotency_key, root_id=action.root_id),
+            ),
+        )
+
+        def retry(draft: BackgroundAction) -> None:
+            store.commit_staged("s", run_id="run", revision_id=revision, events=(), status=SessionStatus.WAITING, background_action=draft)
+
+        retry(action)
+        for changed in (
+            replace(action, root_id="other"),
+            replace(action, root_action_budget=None),
+            replace(action, visible_tools=("write",)),
+            replace(action, readonly=False),
+            replace(action, payload={"kind": "changed"}),
+        ):
+            with pytest.raises(StoreConflict, match="idempotency key"):
+                retry(changed)
+        assert len(store.pending_background_actions("s")) == 1
+        assert [row.continuation_id for row in store.pending_continuations("s")] == ["model"]
+        store.commit_staged(
+            "s",
+            run_id="run",
+            revision_id=revision,
+            events=(),
+            status=SessionStatus.WAITING,
+            root_budget_grant=RootBudgetGrant(action.root_id, 2, "add"),
+        )
+    with SqliteStore(database) as recovered:
+        assert recovered.root_budget_state(action.root_id) == (5, 1)
+        claimed = recovered.claim_background_action(workspace="/ws", claim_identity={"worker": "recovery"})
+        assert claimed is not None
+        assert claimed.action_id == action.action_id and claimed.revision_id == revision
+        assert claimed.root_id == "original-root" and claimed.root_action_budget == 3
+        assert claimed.visible_tools == ("read",) and claimed.readonly
+        assert claimed.payload == action.payload
+        assert recovered.claim_background_action(workspace="/ws", claim_identity={}) is None
+        recovered.complete_background_action(claimed.action_id, status=ContinuationStatus.COMPLETED)
+        recovered.commit_staged("s", run_id="run", revision_id=revision, events=(), status=SessionStatus.WAITING, background_action=action)
+        assert recovered.pending_background_actions("s") == ()
+
+
+def test_background_claim_refuses_missing_finite_root(tmp_path: Path) -> None:
+    with SqliteStore(tmp_path / "store.db") as store:
+        revision = store.put_revision({})
+        store.record_workspace_revision("/ws", revision)
+        store.create_session("s", "/ws", revision)
+        store.commit_staged("s", run_id="r", revision_id=revision, events=(), status=SessionStatus.WAITING, background_action=_suspended_action())
+        with pytest.raises(StoreConflict, match="lost its captured finite root"):
+            store.claim_background_action(workspace="/ws", claim_identity={})
+        assert store.pending_background_actions("s")[0].status is ContinuationStatus.PENDING

@@ -7,7 +7,7 @@ from dataclasses import asdict
 from ...sdk.codec import decode_provider_result, encode_tool_call, encode_tool_result
 from ...sdk.resources import documented_tool_name
 from ...sdk.services import BudgetExhaustion
-from ...sdk.tools import ToolCall, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
+from ...sdk.tools import ToolCall, ToolEffect, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
 from ..coverage import _target_paths, canonical_path
 from ..events import EventType
 from ..execution import RewriteStep, _Execution, committed_event, pending_tool_call, wire_object
@@ -74,13 +74,16 @@ def report_tool_result(
         definition = binding.definition if binding else None
         snapshot_owner = binding.owner if binding else ""
     declaration = intent.payload if intent is not None else {}
+    effects = declaration.get("effects") if intent is not None else (sorted(item.value for item in definition.effects) if definition else [])
+    if not isinstance(effects, (list, tuple)):
+        raise ValueError("tool intent lacks recorded effects")
     diagnostic = result.diagnostics if isinstance(result, ToolFailure) else None
     committed_result, result_bytes, projection_content_clipped = host.prepare_report(result)
     model_event = next(
         (event for event in reversed(execution.events) if event.sequence == batch_sequence and event.event_type == EventType.MODEL_TURN), None
     )
     metadata: dict[str, object] = {
-        "semantics": declaration.get("semantics", []) if intent is not None else [],
+        "semantics": declaration["semantics"] if intent is not None else [],
         "model": model_event.payload.get("model") if model_event is not None else None,
         "argument_bytes": len(canonical_json(dict(call.arguments)).encode("utf-8")),
         "result_bytes": result_bytes,
@@ -89,9 +92,8 @@ def report_tool_result(
         "error_kind": diagnostic.kind if diagnostic else None,
         "has_retry_guidance": bool(diagnostic and diagnostic.guidance),
         "reads": [],
-        "changes": [],
-        "owner": declaration.get("owner", snapshot_owner) if intent is not None else snapshot_owner,
-        "effects": declaration.get("effects") or (sorted(item.value for item in definition.effects) if definition else []),
+        "owner": declaration["owner"] if intent is not None else snapshot_owner,
+        "effects": effects,
     }
     workspace_path, _ = effective_workspace(execution, host.workspace)
     paths = [item.path for item in result.coverage] if isinstance(result, ToolSuccess) else []
@@ -108,7 +110,7 @@ def report_tool_result(
             }
             for item in result.coverage
         ]
-    metadata["changes"] = [
+    changes = [
         {
             **item.as_payload(),
             "path": canonical_path(workspace_path, item.path),
@@ -116,6 +118,7 @@ def report_tool_result(
         }
         for item in result.changes
     ]
+    metadata["changes"] = None if ToolEffect.EXECUTE in effects and staged.observations is None and not changes else changes
     metadata["resource_paths"] = sorted({str((workspace_path / path).resolve()) for path in paths if "://" not in path})
     if deferred:
         cursor.deferred_sequence = None

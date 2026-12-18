@@ -10,6 +10,7 @@ from __future__ import annotations
 from voidcode.sdk.services import ProcessResult
 
 from ._host import ProcessHost
+from ._launch import ProcessLaunch, Sandbox
 from ._registry import ProcessRegistry
 
-__all__ = ("ProcessHost", "ProcessRegistry", "ProcessResult")
+__all__ = ("ProcessHost", "ProcessLaunch", "ProcessRegistry", "ProcessResult", "Sandbox")

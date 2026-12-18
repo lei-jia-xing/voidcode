@@ -13,7 +13,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from ...sdk.json_values import json_wire_object, json_wire_value, own_json_object
+from ...sdk.json_values import SQLITE_INT_MAX, json_wire_object, own_json_object
 from ..events import EventType
 from ._database import StorageError as StorageError
 
@@ -395,10 +395,49 @@ class StagedContinuationDraft:
         object.__setattr__(self, "payload", own_json_object(self.payload))
 
 
-#: `StagedContinuationDraft.source` value routing one staged draft to the background
-#: actions table at commit. Stored rows are namespaced by table; this marker lives
-#: only on the staged draft, never in a stored row.
-BACKGROUND_ACTION_SOURCE = "@core/background"
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BackgroundAction:
+    """A suspended tool's work and authority, committed together with the park."""
+
+    action_id: str
+    owner: str
+    payload: Mapping[str, object]
+    root_id: str
+    root_action_budget: int | None
+    visible_tools: tuple[str, ...]
+    readonly: bool
+    idempotency_key: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.payload, Mapping):
+            raise StoreConflict(f"background action {self.action_id!r} payload must be an object")
+        if not isinstance(self.root_id, str) or not self.root_id:
+            raise StoreConflict(f"background action {self.action_id!r} has no captured root authorization")
+        budget = self.root_action_budget
+        if budget is not None and (type(budget) is not int or not 0 <= budget <= SQLITE_INT_MAX):
+            raise StoreConflict(f"background action {self.action_id!r} has an invalid captured root budget")
+        if (
+            type(self.readonly) is not bool
+            or not isinstance(self.visible_tools, tuple)
+            or not all(isinstance(name, str) and name for name in self.visible_tools)
+        ):
+            raise StoreConflict(f"background action {self.action_id!r} has malformed captured tool-wait authority")
+        object.__setattr__(self, "payload", own_json_object(self.payload))
+
+    def authority(self, revision_id: str) -> dict[str, object]:
+        return {"visible_tools": self.visible_tools, "readonly": self.readonly, "revision_id": revision_id}
+
+    def payload_bytes(self, revision_id: str) -> int:
+        envelope = {"action": self.payload, "root_action_budget": self.root_action_budget, "tool_wait_authority": self.authority(revision_id)}
+        return len(canonical_json(envelope).encode("utf-8"))
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BackgroundActionRecord(BackgroundAction):
+    session_id: str
+    revision_id: str
+    status: ContinuationStatus
+    error: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -558,8 +597,3 @@ def canonical_json(value: Mapping[str, object]) -> str:
         separators=(",", ":"),
         allow_nan=False,
     )
-
-
-def _canonical_json_value(value: object) -> str:
-    """Canonical JSON for one pre-validated JSON value (a staged background action part)."""
-    return json.dumps(json_wire_value(value), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)

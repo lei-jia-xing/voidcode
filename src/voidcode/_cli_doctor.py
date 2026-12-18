@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
+import os
 import platform
+import shutil
 import sqlite3
-from collections.abc import Mapping
+import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from . import __version__
-from ._paths import SANDBOX_HELPER_HINT, locate_sandbox_helper
 
 if TYPE_CHECKING:
     from .config import Config
@@ -67,21 +70,16 @@ def _check_credentials(workspace: Path, cfg: Config | None) -> dict[str, object]
 
     store = _auth_store()
     try:
-        stored_map = store.read_all()
-        stored_count = len(stored_map)
-        store_err: str | None = None
-    except AuthStoreError as exc:
-        stored_count = 0
-        store_err = str(exc)
-
-    if store_err is not None:
+        stored_map = store.read_snapshot()
+    except (AuthStoreError, OSError) as exc:
         return _check_entry(
             "credentials",
             "error",
-            f"auth store unreadable ({store.path}): {store_err}",
+            f"auth store unreadable ({store.path}): {exc}",
             hint="Fix or remove the corrupted credential store entry before authenticating.",
         )
 
+    stored_count = len(stored_map)
     configured_model = cfg.model.model if cfg is not None else None
     if not configured_model:
         return _check_entry(
@@ -95,8 +93,8 @@ def _check_credentials(workspace: Path, cfg: Config | None) -> dict[str, object]
     code, payload = _inspect_provider_credential(
         workspace,
         provider_id,
-        store=store,
-        refresh_oauth=False,
+        config=cfg,
+        stored_credentials=stored_map,
         allow_non_store_id=True,
     )
     status_str = str(payload.get("status", "not_ready"))
@@ -123,23 +121,14 @@ def _check_credentials(workspace: Path, cfg: Config | None) -> dict[str, object]
 
 
 def _check_sandbox(cfg: Config | None) -> dict[str, object]:
-    from .core.sandbox import check_helper, native_backend
-
     if cfg is None or cfg.sandbox is None:
-        return _check_entry("sandbox", "ok", f"unconfined (no [sandbox] section · host backend={native_backend()})")
-    helper = locate_sandbox_helper()
-    if helper is None:
-        return _check_entry(
-            "sandbox",
-            "error",
-            f"sandbox mode={cfg.sandbox.mode!r} configured but native helper is missing",
-            hint=SANDBOX_HELPER_HINT,
-        )
+        return _check_entry("sandbox", "ok", "unconfined (no [sandbox] section)")
+    from .extensions.sandbox import SANDBOX_HELPER_HINT, probe_helper
+
     try:
-        report: Mapping[str, object] = check_helper(helper)
+        _, backend_name = probe_helper()
     except ValueError as exc:
-        return _check_entry("sandbox", "error", str(exc))
-    backend_name = report.get("backend") or native_backend()
+        return _check_entry("sandbox", "error", str(exc), hint=SANDBOX_HELPER_HINT)
     return _check_entry(
         "sandbox",
         "ok",
@@ -164,17 +153,28 @@ def _check_state(workspace: Path, state_dir: Path) -> dict[str, object]:
     db_path = resolved_state / DATABASE_FILENAME
     if not db_path.exists():
         return _check_entry("state", "ok", f"{resolved_state} (database not initialized yet)")
+    wal = db_path.with_name(f"{db_path.name}-wal")
+    shm = db_path.with_name(f"{db_path.name}-shm")
     try:
-        with closing(open_read_only(db_path)) as conn:
+        # A normal read-only connection creates WAL files even for a closed database.
+        live = wal.exists() and shm.exists()
+        if not live and wal.exists() and wal.stat().st_size:
+            return _check_entry(
+                "state", "error", f"Uncheckpointed WAL without its shared-memory index at {wal}", hint="Open the workspace to recover it."
+            )
+        before = db_path.stat()
+        with closing(open_read_only(db_path, immutable=not live)) as conn:
             row = conn.execute("SELECT COUNT(*) FROM sessions WHERE workspace = ?", (str(workspace),)).fetchone()
             total_sessions = int(row[0]) if row is not None else 0
+        after = db_path.stat()
+        if not live and (before.st_mtime_ns != after.st_mtime_ns or before.st_ino != after.st_ino or (wal.exists() and wal.stat().st_size)):
+            return _check_entry("state", "warn", f"Database changed during inspection at {db_path}", hint="Run doctor again for a consistent count.")
     except (ForeignDatabaseError, sqlite3.Error, OSError) as exc:
         return _check_entry("state", "error", f"{db_path}: {exc}")
-    size_bytes = db_path.stat().st_size
     return _check_entry(
         "state",
         "ok",
-        f"{db_path} · schema v{SCHEMA_VERSION} · {total_sessions} session(s) · {size_bytes:,} bytes",
+        f"{db_path} · schema v{SCHEMA_VERSION} · {total_sessions} session(s) · {after.st_size:,} bytes",
     )
 
 
@@ -209,7 +209,93 @@ def _check_plugins(workspace: Path, cfg: Config | None) -> dict[str, object]:
     return _check_entry("plugins", "ok", f"bundled defaults + {local_note}")
 
 
-def inspect_doctor(workspace: Path, state_dir: Path) -> dict[str, object]:
+def _browser_cache(workspace: Path, package: Path) -> Path:
+    override = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+    if override == "0":
+        return package / ".local-browsers"
+    if override:
+        return workspace / override
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Caches"
+    elif os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return base / "ms-playwright"
+
+
+def _headless_revision(package: Path) -> str:
+    """The headless-only install has its own revision and executable."""
+    manifest = json.loads((package / "browsers.json").read_bytes())
+    if isinstance(manifest, dict) and isinstance(manifest.get("browsers"), list):
+        for browser in manifest["browsers"]:
+            if isinstance(browser, dict) and browser.get("name") == "chromium-headless-shell":
+                revision = browser.get("revision")
+                if isinstance(revision, str) and revision.isascii() and revision.isdecimal():
+                    return revision
+    raise ValueError("no Chromium headless shell revision in the Playwright manifest")
+
+
+def _browser_checks(workspace: Path) -> Iterator[dict[str, object]]:
+    install = "Run `python -m playwright install chromium --only-shell` in the VoidCode environment."
+    try:
+        from playwright import async_api
+    except (ImportError, OSError) as exc:
+        yield _check_entry("browser.playwright", "error", f"Playwright unavailable ({exc})", hint=f"Install the browser extra. {install}")
+        return
+    package = Path(async_api.__file__).resolve().parents[1] / "driver" / "package"
+    yield _check_entry("browser.playwright", "ok", "Playwright installed")
+    try:
+        revision = _headless_revision(package)
+    except (OSError, ValueError) as exc:
+        yield _check_entry("browser.chromium", "error", f"Cannot determine the Chromium revision ({exc})", hint="Reinstall the browser extra.")
+        return
+    directory = _browser_cache(workspace, package) / f"chromium_headless_shell-{revision}"
+    suffix = ".exe" if os.name == "nt" else ""
+    for name in ("chrome-headless-shell", "headless_shell"):
+        for executable in directory.glob(f"*/{name}{suffix}"):
+            if executable.is_file() and os.access(executable, os.X_OK):
+                yield _check_entry("browser.chromium", "ok", f"Chromium headless shell {revision} at {executable}")
+                return
+    yield _check_entry("browser.chromium", "error", f"Missing executable for Chromium headless shell {revision} in {directory}", hint=install)
+
+
+def _grammar_check() -> dict[str, object]:
+    try:
+        import tree_sitter_language_pack as pack
+
+        languages = pack.available_languages()
+    except (ImportError, OSError, RuntimeError) as exc:
+        return _check_entry("repo_map.grammars", "error", f"tree-sitter-language-pack unavailable ({exc})", hint="Install the syntax extra.")
+    if not languages:
+        return _check_entry(
+            "repo_map.grammars",
+            "error",
+            "No local tree-sitter grammars",
+            hint="Install the required grammars, e.g. `python -c \"import tree_sitter_language_pack as p; p.download(['python'])\"`.",
+        )
+    sample = ", ".join(languages[:8]) + (", …" if len(languages) > 8 else "")
+    return _check_entry("repo_map.grammars", "ok", f"{len(languages)} local tree-sitter grammars ({sample})")
+
+
+def _plugin_dependencies(workspace: Path, cfg: Config) -> Iterator[dict[str, object]]:
+    for plugin_id, entry in sorted(cfg.plugins.items()):
+        if not entry.enabled or entry.path is not None:
+            continue
+        if plugin_id == "browser":
+            yield from _browser_checks(workspace)
+        elif plugin_id == "repo_map":
+            yield _grammar_check()
+        elif plugin_id == "forge" and entry.config.get("backend") == "cli":
+            if executable := shutil.which("gh"):
+                yield _check_entry("forge.gh", "ok", f"GitHub CLI at {executable}")
+            else:
+                yield _check_entry(
+                    "forge.gh", "error", "GitHub CLI (gh) missing from PATH", hint="Install gh or set plugins.forge.config.backend='http'."
+                )
+
+
+def inspect_doctor(workspace: Path, state_dir: Path, *, plugins: bool = False) -> dict[str, object]:
     """Run offline read-only diagnostic checks for the workspace and state directory."""
     resolved_ws = workspace.resolve(strict=True)
     checks: list[dict[str, object]] = [
@@ -222,6 +308,8 @@ def inspect_doctor(workspace: Path, state_dir: Path) -> dict[str, object]:
     checks.append(_check_sandbox(cfg))
     checks.append(_check_state(resolved_ws, state_dir))
     checks.append(_check_plugins(resolved_ws, cfg))
+    if plugins and cfg is not None:
+        checks.extend(_plugin_dependencies(resolved_ws, cfg))
 
     statuses = {str(chk["status"]) for chk in checks}
     overall: DoctorStatus = "error" if "error" in statuses else "warn" if "warn" in statuses else "ok"

@@ -279,9 +279,7 @@ def test_tool_execution_manager_invoke_regular_tool_success() -> None:
     def fake_commit(exec_arg, status, kind, *events, checkpoint_bindings=(), **kwargs):
         if checkpoint_bindings:
             exec_arg.cursor.intent_sequence = 2
-            exec_arg.events.append(
-                StoredEvent("sess-tool-1", 2, "run-1", EventType.TOOL_INTENT, "core", "model", "rev-1", {"invocation_id": "inv-1"})
-            )
+            exec_arg.events.append(StoredEvent("sess-tool-1", 2, "run-1", EventType.TOOL_INTENT, "core", "model", "rev-1", events[0].payload))
         return ()
 
     host.commit_pipeline.commit.side_effect = fake_commit
@@ -429,9 +427,7 @@ def _cancelled_invocation(
     def fake_commit(exec_arg, status, kind, *events, checkpoint_bindings=(), **kwargs):
         if checkpoint_bindings:
             exec_arg.cursor.intent_sequence = 2
-            exec_arg.events.append(
-                StoredEvent("sess-tool-1", 2, "run-1", EventType.TOOL_INTENT, "core", "model", "rev-1", {"invocation_id": "inv-1"})
-            )
+            exec_arg.events.append(StoredEvent("sess-tool-1", 2, "run-1", EventType.TOOL_INTENT, "core", "model", "rev-1", events[0].payload))
         timeline.append(("commit", events, kwargs))
         return ()
 

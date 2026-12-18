@@ -16,6 +16,7 @@ from .execution import _Cursor, _Execution, bound_session_events, is_parked_inte
 from .facts import FACT_EVENT_TYPES
 from .plugins import LeaseContext
 from .storage.store import (
+    BackgroundAction,
     CheckpointBinding,
     CheckpointKind,
     ContinuationStatus,
@@ -44,6 +45,7 @@ class StagedTurnBatch:
     status: SessionStatus
     kind: CheckpointKind | None
     events: Sequence[EventDraft] = ()
+    background_action: BackgroundAction | None = None
     staged_state: Sequence[StagedStateUpdate] = ()
     staged_continuations: Sequence[StagedContinuationDraft] = ()
     staged_cancellations: Sequence[StagedCancellation] = ()
@@ -275,6 +277,7 @@ class CommitPipeline:
                     checkpoint_payload=execution.cursor.model_dump() if batch.kind is not None else None,
                     root_reservation=root_reservation,
                     root_budget_grant=batch.root_budget_grant,
+                    background_action=batch.background_action,
                     staged_state=batch.staged_state,
                     staged_continuations=stamped_continuations,
                     staged_cancellations=batch.staged_cancellations,
@@ -304,6 +307,7 @@ class CommitPipeline:
         kind: CheckpointKind | None,
         *events: EventDraft,
         start_turn: bool = False,
+        background_action: BackgroundAction | None = None,
         staged_state: Sequence[StagedStateUpdate] = (),
         staged_continuations: Sequence[StagedContinuationDraft] = (),
         staged_cancellations: Sequence[StagedCancellation] = (),
@@ -323,6 +327,7 @@ class CommitPipeline:
             status=status,
             kind=kind,
             events=events,
+            background_action=background_action,
             staged_state=staged_state,
             staged_continuations=staged_continuations,
             staged_cancellations=staged_cancellations,

@@ -6,19 +6,21 @@ import os
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Final
 
 from voidcode.sdk.observed_effects import ObservedEffects
-from voidcode.sdk.services import ProcessHandle
+from voidcode.sdk.services import ProcessFailure, ProcessHandle
 
 from ..artifacts import MAX_PAGE_BYTES
-from ..sandbox import native_backend, read_effects_file, read_sandbox_report
-from ._procfs import _descendant_pids, _group_pids, _kill_group, _pid_alive, _signal_pid
-from ._timing import _POLL_SECONDS, _STOP_GRACE_SECONDS, _WRITE_DEADLINE_SECONDS, _WRITE_POLL_SECONDS
+from ._procfs import descendants, remaining_group, stop_process
+from ._timing import _STOP_GRACE_SECONDS, _WRITE_DEADLINE_SECONDS, _WRITE_POLL_SECONDS
 
 if TYPE_CHECKING:
+    import psutil
+
     from ._transport import _LiveStdio
 
 
@@ -34,17 +36,13 @@ class _Background:
     stdout_path: Path
     stderr_path: Path
     process: subprocess.Popen[bytes]
-    own_group: bool = True
     #: Whether this generation service is restricted to read-only query leases.
     query_service: bool = False
-    tree_pids: tuple[int, ...] = ()
-    #: Supervisor effects sidecar path for confined spawns; None when unconfined.
-    effects_path: Path | None = None
-    #: Stage dir carrying confined helper ``report.json``; reaped once settled after exit.
-    sandbox_stage_dir: Path | None = None
-    sandbox_settled: bool = False
-    sandbox_effects: ObservedEffects | None = None
-    sandbox_exit_code: int | None = None
+    children: tuple[psutil.Process, ...] = ()
+    collect: Callable[[], ObservedEffects | None] | None = None
+    _effects: ObservedEffects | None = field(default=None, init=False)
+    _report_error: str | None = field(default=None, init=False)
+    stop_requested: bool = field(default=False, init=False)
     _settlement_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     #: Live stdout tee for services spawned with ``live_stdio=True``.
     live: _LiveStdio | None = None
@@ -54,32 +52,32 @@ class _Background:
     def running(self) -> bool:
         return self.process.poll() is None
 
-    def settle_sandbox(self) -> None:
-        if self.process.poll() is None:
+    def settle_report(self) -> None:
+        """Collect once. A bad report belongs to this job and cannot block cleanup of the others."""
+        if self.running():
             return
         with self._settlement_lock:
-            if self.sandbox_settled:
+            if self.collect is None:
                 return
-            if self.sandbox_stage_dir is not None:
-                effects, inner_exit = read_sandbox_report(
-                    self.sandbox_stage_dir,
-                    fallback_effects=self.effects_path,
-                    backend=native_backend(),
-                    reap=True,
-                )
-            elif self.effects_path is not None:
-                effects = read_effects_file(self.effects_path, backend=native_backend())
-                inner_exit = None
+            collect, self.collect = self.collect, None
+            try:
+                self._effects = collect()
+            except ProcessFailure as exc:
+                self._report_error = exc.detail
             else:
-                effects, inner_exit = None, None
-            self.sandbox_effects = effects
-            self.sandbox_exit_code = inner_exit
-            self.sandbox_settled = True
+                if self._effects is None and not self.stop_requested:
+                    self._report_error = f"isolated process {self.process_id!r} exited without a report (exit {self.process.returncode})"
+
+    def effects(self) -> ObservedEffects | None:
+        self.settle_report()
+        if self._report_error is not None:
+            raise ProcessFailure("sandbox_failed", self._report_error)
+        return self._effects
 
     def handle(self) -> ProcessHandle:
-        self.settle_sandbox()
         running = self.running()
-        exit_code = None if running else (self.sandbox_exit_code if self.sandbox_exit_code is not None else self.process.returncode)
+        if not running:
+            self.settle_report()
         return ProcessHandle(
             process_id=self.process_id,
             pid=self.pid,
@@ -87,7 +85,7 @@ class _Background:
             stdout_path=str(self.stdout_path),
             stderr_path=str(self.stderr_path),
             running=running,
-            exit_code=exit_code,
+            exit_code=None if running else self.process.returncode,
         )
 
 
@@ -95,57 +93,9 @@ class _Background:
 MAX_EXITED_BACKGROUND_PER_SESSION: Final[int] = 64
 
 
-def _refresh_tree(entry: _Background) -> tuple[int, ...]:
-    """Union the live descendant tree into this entry's recorded tree and return it.
-
-    Stale numbers are harmless: signals and liveness probes skip dead pids.
-    """
-    seen = set(entry.tree_pids)
-    seen.update(_descendant_pids(entry.pid))
-    seen.discard(entry.pid)
-    entry.tree_pids = tuple(sorted(seen))
-    return entry.tree_pids
-
-
-def _wait_owned_exit(entry: _Background, descendants: tuple[int, ...], drain_until: float) -> bool:
-    """Whether the leader and every recorded descendant exited before the deadline."""
-    while True:
-        alive = entry.process.poll() is None or _pid_alive(entry.pid)
-        survivors = [pid for pid in descendants if _pid_alive(pid)]
-        if not alive and not survivors:
-            return True
-        if time.monotonic() >= drain_until:
-            return False
-        time.sleep(_POLL_SECONDS)
-
-
-def _signal_entry(entry: _Background, descendants: tuple[int, ...], *, force: bool = False) -> None:
-    """Signal or terminate what this entry owns: its group plus its recorded tree."""
-    _kill_group(entry.process, force=force)
-    for child_pid in descendants:
-        _signal_pid(child_pid, force=force)
-    _signal_pid(entry.pid, force=force)
-
-
-def _feed_frame(process: subprocess.Popen[bytes], frame: bytes) -> None:
-    """Write one framed plan payload to the helper's stdin."""
-    pipe = process.stdin
-    if pipe is None:
-        raise ValueError("sandbox spawn lost its helper stdin pipe")
-    try:
-        pipe.write(frame)
-        pipe.flush()
-    except (BrokenPipeError, OSError, ValueError) as exc:
-        raise ValueError(f"sandbox spawn failed to deliver its plan: {exc}") from exc
-
-
-def _entry_effects(entry: _Background) -> ObservedEffects | None:
-    entry.settle_sandbox()
-    if entry.sandbox_settled:
-        return entry.sandbox_effects
-    if entry.effects_path is None:
-        return None
-    return read_effects_file(entry.effects_path, backend=native_backend())
+def _refresh_tree(entry: _Background) -> None:
+    if entry.running():
+        entry.children = tuple(set(entry.children).union(descendants(entry.pid)))
 
 
 def _write_blocking_bounded(
@@ -290,57 +240,24 @@ def _read_entry_output(
     return data, total, offset + len(data) >= total, entry.running()
 
 
-def _cancel_entry(entry: _Background) -> bool:
-    """Stop one supervised entry and its owned descendants."""
+def _cancel_entry(entry: _Background, *, drain_until: float | None = None) -> bool:
+    if entry.running():
+        entry.stop_requested = True
     if entry.live is not None:
         entry.live.close()
-    descendants = _refresh_tree(entry)
-    leader_alive = entry.process.poll() is None or _pid_alive(entry.pid)
-    if leader_alive:
-        _signal_entry(entry, descendants, force=False)
-        drain_until = time.monotonic() + _STOP_GRACE_SECONDS
-        if not _wait_owned_exit(entry, descendants, drain_until):
-            _signal_entry(entry, descendants, force=True)
-            return _wait_owned_exit(entry, descendants, time.monotonic() + _STOP_GRACE_SECONDS)
-    elif descendants:
-        # The leader already exited: TERM-ignoring descendants are still owned, so sweep the
-        # recorded tree instead of declaring victory on dead pids.
-        _signal_entry(entry, descendants, force=True)
-        return _wait_owned_exit(entry, descendants, time.monotonic() + _STOP_GRACE_SECONDS)
-    return True
-
-
-def _stop_owned_group(entry: _Background, drain_until: float) -> None:
-    """TERM a job's whole group, then KILL every surviving member by pid scan.
-
-    Waiting on the leader alone would declare victory while a TERM-ignoring child still
-    runs in the same group, so the escalation enumerates live group members instead.
-    """
-    _kill_group(entry.process, force=False)
-    if _wait_group_gone(entry.pid, drain_until):
-        entry.process.poll()
-        return
-    for member in _group_pids(entry.pid):
-        _signal_pid(member, force=True)
-    _wait_group_gone(entry.pid, drain_until)
-    entry.process.poll()
-
-
-def _wait_group_gone(leader_pid: int, drain_until: float) -> bool:
-    """Whether the leader's process group has no live members left before the deadline."""
-    while True:
-        if not _group_pids(leader_pid):
-            return True
-        if time.monotonic() >= drain_until:
-            return False
-        time.sleep(_POLL_SECONDS)
+    _close_entry_input(entry)
+    if drain_until is None:
+        drain_until = time.monotonic() + 2 * _STOP_GRACE_SECONDS
+    stopped = stop_process(entry.process, drain_until=drain_until, tracked=entry.children)
+    entry.settle_report()
+    return stopped
 
 
 def _entry_settled(entry: _Background) -> bool:
-    """Whether an entry's leader and all recorded group members are gone."""
-    if entry.process.poll() is None:
+    if entry.running() or remaining_group(entry.pid):
         return False
-    return not _group_pids(entry.pid)
+    entry.settle_report()
+    return True
 
 
 def _drain_bucket(lock: threading.Lock, bucket: dict[str, _Background]) -> list[_Background]:
@@ -348,19 +265,3 @@ def _drain_bucket(lock: threading.Lock, bucket: dict[str, _Background]) -> list[
         entries = list(bucket.values())
         bucket.clear()
     return entries
-
-
-def stop_service_entries(entries: list[_Background], drain_until: float) -> None:
-    """TERM every generation-owned service tree, then KILL what survives the shared budget."""
-    for entry in entries:
-        if entry.live is not None:
-            entry.live.close()
-        descendants = _refresh_tree(entry)
-        if entry.process.poll() is None or _pid_alive(entry.pid):
-            _signal_entry(entry, descendants, force=False)
-            if not _wait_owned_exit(entry, descendants, drain_until):
-                _signal_entry(entry, descendants, force=True)
-                _wait_owned_exit(entry, descendants, drain_until)
-        elif descendants:
-            _signal_entry(entry, descendants, force=True)
-            _wait_owned_exit(entry, descendants, drain_until)

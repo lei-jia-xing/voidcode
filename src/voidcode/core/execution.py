@@ -156,7 +156,7 @@ class _Cursor(BaseModel):
     continuation_id: str | None = None
     logical_turn: str = ""
     stop_cause: StopCause | None = None
-    initial_root_budget: int | None = None
+    initial_root_budget: int | None = Field(default=None, ge=0)
     root_id: str = ""
     #: Optional per-child model override captured at spawn birth (never from workspace files).
     model_override: str | None = None

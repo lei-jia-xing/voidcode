@@ -54,17 +54,13 @@ class _DelegationRecords(DelegationBase):
                 return dict(event.payload)
         return None
 
-    def _captured_child_root_id(self, child_id: str) -> str:
+    def captured_child_root_id(self, child_id: str) -> str:
         """Return the immutable root action identity committed at child reservation."""
         birth = self._birth_record(child_id)
         root_id = None if birth is None else birth.get("root_id")
         if not isinstance(root_id, str) or not root_id:
             raise StoreConflict(f"child {child_id!r} has no captured root action identity")
         return root_id
-
-    def _root_action_id_for_send(self, child: SessionRecord) -> str:
-        """Child sends retain the root authorization captured at the child's birth."""
-        return self._captured_child_root_id(child.session_id)
 
     def _child_label(self, parent_session_id: str, child_id: str) -> str:
         logical_id = self.core.store.logical_child_id(parent_session_id, child_id)

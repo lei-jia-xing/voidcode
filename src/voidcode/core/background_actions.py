@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 from uuid import uuid4
 
 from ..sdk.hooks import StopCause
-from .storage.store import ContinuationRecord, ContinuationStatus, SessionRecord, SqliteStore, StoreConflict
+from .storage.store import BackgroundActionRecord, ContinuationStatus, SessionRecord, SqliteStore, StoreConflict
 
 if TYPE_CHECKING:
     from .background_execution import BackgroundExecution
@@ -78,10 +78,6 @@ class BackgroundActionRegistry:
     def notify_tool_waiters(self) -> None:
         with self._tool_wait_cond:
             self._tool_wait_cond.notify_all()
-
-    def claim_live(self, record: ContinuationRecord) -> bool:
-        """Whether one claimed background row is driven by this process right now."""
-        return self.is_live(record.continuation_id)
 
     def is_live(self, action_id: str) -> bool:
         with self._cond:
@@ -167,26 +163,26 @@ class BackgroundActionRegistry:
             if not host.closed:
                 host.sweep_expired_asks()
 
-    def _start_driver(self, claimed: ContinuationRecord) -> None:
+    def _start_driver(self, claimed: BackgroundActionRecord) -> None:
         driver = _Driver()
         worker = threading.Thread(
             target=self._drive,
             args=(claimed, driver),
-            name=f"CoreBackground-{claimed.continuation_id[:8]}",
+            name=f"CoreBackground-{claimed.action_id[:8]}",
             daemon=True,
         )
         with self._cond:
             if self._host.closed:
                 driver.cancel("shutdown")
-            self._live[claimed.continuation_id] = driver
+            self._live[claimed.action_id] = driver
             try:
                 worker.start()
             except BaseException:
-                self._live.pop(claimed.continuation_id)
+                self._live.pop(claimed.action_id)
                 raise
             self._workers += 1
 
-    def _drive(self, claimed: ContinuationRecord, driver: _Driver) -> None:
+    def _drive(self, claimed: BackgroundActionRecord, driver: _Driver) -> None:
         try:
             self._host.background_execution.drive(claimed, driver.abort)
         finally:

@@ -1,6 +1,11 @@
 # Public session facts
 
-Plugins depend on SDK contracts, rather than another plugin's tool names or the core's persisted event payloads. The existing observer callback is the push interface; `PluginServices.read_facts()` is the historical interface. Both use the same core decoder and SDK dataclasses. SQLite's append-only session events remain the sole source of truth; there is no separate bus, queue, dependency, or fact table.
+The observer callback, startup replay and `PluginServices.read_facts()` use
+[one projection](../../src/voidcode/core/facts.py) of immutable session events.
+Each fact exposes a typed `kind` class attribute for subscription matching.
+It adds no field to the serialized event or dataclass payload. Private events
+and cancellations of unstarted child reservations produce no public fact.
+Invalid public fields fail during projection, even without subscribers.
 
 ## Meanings and boundaries
 
@@ -32,14 +37,22 @@ result URI. Read facts therefore distinguish an omitted body from unseen file
 bytes; ordinary whole-file reads do not become incomplete just because their
 typed body repeats the displayed page.
 
-A tool can declare paths using `path_argument_keys`, including `edits[].path`. Invocation facts collect those paths and successful read/change paths. Skills uses that surface for touched-file rules; it no longer guesses parameter names or parses patch text. Undeclared shell effects are not inferred from command text. File-tool observations are claims by trusted tools, not filesystem monitoring — but exec changes ARE supervisor-observed: when the sandbox backend is configured, the confined supervisor snapshots writable roots before/after each child and the engine merges those observed changes into the tool's `changes` (success and failure alike, deduped against the tool's self-report). Background jobs contribute their cumulative sidecar when read or cancelled; service processes never stage.
+A tool can declare paths using `path_argument_keys`, including `edits[].path`.
+Invocation facts include these paths plus successful read and change paths.
+The engine never infers file changes from shell text or declared effects.
 
-Command completion events separately retain bounded, deduplicated supervisor
-observations in `observed_changes` (canonical host paths, excluding scratch-only
-changes), even when the callback throws or is cancelled. These observations are
-not a complete account of external effects and do not create tool invocation
-facts. A cancelled command records `cancelled: true` and an error outcome; its
-staged plugin state, events, continuations, cancellations, and budget are discarded.
+The [optional sandbox](../configuration.md#sandbox) publishes a bounded
+filesystem diff when the child exits. Core merges confirmed changes with the
+tool's reports, removes duplicates and excludes scratch paths. Reading or
+cancelling a finished user job can contribute its report. Polling a running
+job and reading a service do not contribute a report.
+
+For an `EXECUTE` invocation without reported changes, `changes=None` means
+the process effects are unknown. A complete report with no observed host
+changes yields `()`. A nonempty tuple records confirmed changes and may be
+partial, including after failure or cancellation. Command completions keep
+the same distinction in `observed_changes`, independently of tool facts.
+Cancelled commands discard staged plugin mutations.
 
 A deliberate user/owner stop settles the abandoned native tool batch before the
 run interruption is recorded. The active invocation reports unknown external
@@ -59,6 +72,9 @@ while True:
     page = services.read_facts(after_sequence=cursor, limit=100)
     for fact in page.facts:
         if isinstance(fact, InvocationFinishedFact):
+            if fact.changes is None:
+                record_unknown_effects(fact.event_sequence)
+                continue
             for change in fact.changes:
                 consume(change.path, change.operation)
     cursor = page.next_sequence
@@ -72,7 +88,7 @@ Observers subscribe using `Plugin.observed_facts`. Their eligibility is frozen o
 
 A provider intent is in flight, not observed usage. New orphan dispatch settlements append an interruption event, so a cursor that passed the intent still sees unknown usage later.
 
-A committed `core.model_query` is a public usage fact: one governed side query produces exactly one `UsageFact` with `source="model_query"` and the invoking plugin owner. It is delivered to `usage` observers under the same frozen-eligibility/once-only receipt rule as a turn, so observer-maintained accounting includes side-query spend exactly once; the session usage report still derives the same bill directly from the event and neither path doubles it. A side query committed before the root session ever captured a run root has no authorization to lease observers under: its fact stays readable through `read_facts`, and delivery remains pending until a run captures a root (child sessions use their birth record). Model-query events written before this fact contract carry no frozen recipients and are not replayed to push observers.
+A committed `core.model_query` is a public usage fact: one governed side query produces exactly one `UsageFact` with `source="model_query"` and the invoking plugin owner. It is delivered to `usage` observers under the same frozen-eligibility/once-only receipt rule as a turn, so observer-maintained accounting includes side-query spend exactly once; the session usage report still derives the same bill directly from the event and neither path doubles it. A side query committed before the root session ever captured a run root has no authorization to lease observers under: its fact stays readable through `read_facts`, and delivery remains pending until a run captures a root (child sessions use their birth record).
 
 Installing a window projection is staged with the callback, and the verified projection and its core fact commit in the same SQLite transaction. A callback/commit failure applies neither. No database schema migration is needed.
 

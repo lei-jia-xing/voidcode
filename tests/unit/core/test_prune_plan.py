@@ -9,6 +9,7 @@ from voidcode.cli import main
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import (
     DATABASE_FILENAME,
+    BackgroundAction,
     CheckpointKind,
     EventDraft,
     ForkChildSpec,
@@ -73,7 +74,16 @@ def test_prune_plan_reports_preserved_branches_and_pending_work(tmp_path: Path, 
             staged_confirmations=(StagedConfirmation("confirm", "probe", "probe.run", {}, "notice", {}),),
         )
         store.enqueue_continuation("later", "probe", "child", "probe", "", revision, {}, root_id="action")
-        store.enqueue_background_action("action-id", "probe", "child", revision, {}, root_id="action")
+        store.commit_staged(
+            "child",
+            run_id="run",
+            revision_id=revision,
+            events=(),
+            status=SessionStatus.IDLE,
+            background_action=BackgroundAction(
+                action_id="action-id", owner="probe", payload={}, root_id="action", root_action_budget=None, visible_tools=(), readonly=True
+            ),
+        )
         assert main([*args, "source"]) == 1
         assert "must be archived" in json.loads(capsys.readouterr().out)["error"]
 

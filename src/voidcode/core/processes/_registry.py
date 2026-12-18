@@ -2,35 +2,32 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from uuid import uuid4
 
 from voidcode.sdk.observed_effects import ObservedEffects
-from voidcode.sdk.services import EvictedJob, ProcessAlreadyRunningError, ProcessHandle, ProcessResult, ProcessStream
+from voidcode.sdk.services import EvictedJob, ProcessAlreadyRunningError, ProcessFailure, ProcessHandle, ProcessResult, ProcessStream
 
-from ..sandbox import SandboxBackend, build_plan, sandbox_stage_dir, scratch_dir
 from ._background import (
     _Background,
     _cancel_entry,
     _close_entry_input,
     _drain_bucket,
-    _entry_effects,
     _entry_settled,
-    _feed_frame,
     _read_entry_output,
     _refresh_tree,
     _write_entry,
-    stop_service_entries,
 )
 from ._capture import _RawCaptureSpec
-from ._exec import _decode_argv, _GroupTable, run_oneshot, stop_process
+from ._exec import _GroupTable, run_oneshot
 from ._host import ProcessHost
-from ._procfs import process_start_identity
+from ._launch import ProcessLaunch, Sandbox, prepare_launch
+from ._procfs import process_start_identity, stop_process
 from ._timing import _READER_GRACE_SECONDS
 from ._transport import _LiveStdio, _ServiceProcessTransport
 
@@ -38,7 +35,8 @@ from ._transport import _LiveStdio, _ServiceProcessTransport
 class ProcessRegistry:
     """One runtime generation's processes: one-shot runs, services, and the shared host delegate."""
 
-    def __init__(self, host: ProcessHost | None = None) -> None:
+    def __init__(self, host: ProcessHost | None = None, *, sandbox: Sandbox | None = None) -> None:
+        self.sandbox = sandbox
         # One-shot `run()` children only: detached background jobs are owned by the core-lifetime
         # host (they survive a generation swap), and service children live in their own sessions so
         # a generation retire stops exactly its tree without touching the shared core group.
@@ -61,23 +59,27 @@ class ProcessRegistry:
         max_output_bytes: int,
         cancel_event: threading.Event | None = None,
         on_output: Callable[[ProcessStream, bytes], None] | None = None,
-        sandbox: SandboxBackend | None = None,
         workspace: Path | None = None,
+        read_only: bool = False,
         raw_capture: _RawCaptureSpec | None = None,
     ) -> ProcessResult:
         """Run one command to completion, a timeout, or a lease cancellation."""
         return run_oneshot(
             self._groups,
-            argv,
-            cwd=cwd,
-            env=env,
+            prepare_launch(
+                argv,
+                workspace=workspace,
+                caller="run_query_process" if read_only else "run_process",
+                cwd=cwd,
+                env=env,
+                sandbox=self.sandbox,
+                read_only=read_only,
+            ),
             stdin=stdin,
             timeout_seconds=timeout_seconds,
             max_output_bytes=max_output_bytes,
             cancel_event=cancel_event,
             on_output=on_output,
-            sandbox=sandbox,
-            workspace=workspace,
             raw_capture=raw_capture,
         )
 
@@ -114,7 +116,7 @@ class ProcessRegistry:
         service: bool = False,
         query_service: bool = False,
         live_stdio: bool = False,
-        sandbox: SandboxBackend | None = None,
+        persist_stdout: bool = True,
         workspace: Path | None = None,
         spawn_sequence: int | None = None,
     ) -> ProcessHandle:
@@ -130,174 +132,132 @@ class ProcessRegistry:
             raise ValueError("live_stdio must be a boolean")
         if live_stdio and not service:
             raise ValueError("live_stdio requires a generation-owned service process")
+        if type(persist_stdout) is not bool:
+            raise ValueError("persist_stdout must be a boolean")
+        if not persist_stdout and not live_stdio:
+            raise ValueError("persist_stdout=False requires live_stdio=True")
         identifier = process_id or f"{'svc' if service else 'proc'}-{uuid4().hex[:16]}"
-        self._ensure_identifier_available(identifier, owner=owner, session_id=session_id)
-        if not service:
-            return self._host.spawn(
-                argv,
+        launch = prepare_launch(
+            argv,
+            workspace=workspace,
+            caller="spawn_service_process" if service else "spawn_process",
+            cwd=cwd,
+            env=env if service else {"VOIDCODE_SESSION_EXEC": session_id, **(env or {})},
+            sandbox=self.sandbox,
+            read_only=query_service,
+        )
+        # Registration and the duplicate check share the host across generations.
+        with self._host.spawn_lock:
+            self._ensure_identifier_available(identifier, owner=owner, session_id=session_id, service=service)
+            entry = self._start(
+                launch,
+                identifier=identifier,
                 owner=owner,
                 session_id=session_id,
-                cwd=cwd,
-                env=env,
-                stdin=stdin,
+                stdin=stdin or service,
                 stdout_path=stdout_path,
                 stderr_path=stderr_path,
-                process_id=identifier,
-                sandbox=sandbox,
-                workspace=workspace,
+                query_service=query_service,
+                live_stdio=live_stdio,
+                persist_stdout=persist_stdout,
                 spawn_sequence=spawn_sequence,
             )
-        command = _decode_argv(argv, caller="spawn_service_process")
-        for path in (stdout_path, stderr_path):
-            path.parent.mkdir(parents=True, exist_ok=True)
-        frame: bytes | None = None
-        effects_path: Path | None = None
-        if sandbox is not None:
-            anchor = str(workspace.resolve()) if workspace is not None else str((cwd or Path.cwd()).resolve())
-            child_cwd = str(cwd.resolve()) if cwd is not None else anchor
-            # The supervisor's cumulative sidecar lives next to the logs (runtime-owned spool).
-            effects_path = stdout_path.parent / f"{identifier}.effects.json"
-            helper_argv, helper_cwd, helper_env, frame = build_plan(
-                sandbox,
-                argv=tuple(command),
-                cwd=child_cwd,
-                env_overrides={str(key): str(value) for key, value in dict(env or {}).items()},
-                workspace=anchor,
-                scratch=scratch_dir(anchor),
-                effects_path=str(effects_path),
-            )
-            command = list(helper_argv)
-            child_env: dict[str, str] | None = helper_env
-            cwd = Path(helper_cwd)
-        else:
-            child_env = None if env is None else {**os.environ, **{str(key): str(value) for key, value in env.items()}}
-        return self._spawn_service(
-            command,
-            identifier=identifier,
-            owner=owner,
-            session_id=session_id,
-            cwd=cwd,
-            child_env=child_env,
-            stdout_path=stdout_path,
-            stderr_path=stderr_path,
-            frame=frame,
-            effects_path=effects_path,
-            query_service=query_service,
-            live_stdio=live_stdio,
-            stage_env=child_env if sandbox is not None else None,
-            spawn_sequence=spawn_sequence,
-        )
+            if service:
+                with self._lock:
+                    self._services[identifier] = entry
+                _refresh_tree(entry)
+            else:
+                self._host.register(entry)
+        return entry.handle()
 
-    def _ensure_identifier_available(self, identifier: str, *, owner: str, session_id: str) -> None:
+    def _ensure_identifier_available(self, identifier: str, *, owner: str, session_id: str, service: bool) -> None:
         """Refuse an id that another owner/session holds or that is already running."""
         background = self._host.existing(identifier)
         with self._lock:
-            service = self._services.get(identifier)
-        for existing in (background, service):
+            service_entry = self._services.get(identifier)
+        for existing in (background, service_entry):
             if existing is None:
                 continue
             if existing.owner != owner or existing.session_id != session_id:
                 raise ValueError(f"background process id {identifier!r} belongs to another owner or session")
             if not _entry_settled(existing):
                 raise ProcessAlreadyRunningError(identifier)
+            if service != (existing is service_entry):
+                raise ValueError(f"process id {identifier!r} belongs to a different process kind")
 
-    def _spawn_service(
+    def _start(
         self,
-        command: list[str],
+        launch: ProcessLaunch,
         *,
         identifier: str,
         owner: str,
         session_id: str,
-        cwd: Path | None,
-        child_env: dict[str, str] | None,
+        stdin: bool,
         stdout_path: Path,
         stderr_path: Path,
-        frame: bytes | None = None,
-        effects_path: Path | None = None,
-        query_service: bool = False,
-        live_stdio: bool = False,
-        stage_env: dict[str, str] | None = None,
-        spawn_sequence: int | None = None,
-    ) -> ProcessHandle:
-        """Start one service child in its own session."""
-        out = None
-        err = None
-        try:
-            out = self._host._open_log(stdout_path)
-            err = self._host._open_log(stderr_path)
-            self._host._mark_spool(identifier, stdout_path, stderr_path)
-            server = subprocess.Popen(
-                command,
-                cwd=None if cwd is None else str(cwd),
-                env=child_env,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE if live_stdio else out,
-                stderr=err,
-                start_new_session=True,
-                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        query_service: bool,
+        live_stdio: bool,
+        persist_stdout: bool,
+        spawn_sequence: int | None,
+    ) -> _Background:
+        for path in (stdout_path, stderr_path):
+            path.parent.mkdir(parents=True, exist_ok=True)
+        with ExitStack() as resources:
+            try:
+                out = resources.enter_context(self._host._open_log(stdout_path))
+                with self._host._open_log(stderr_path) as err:
+                    self._host._mark_spool(identifier, stdout_path, stderr_path)
+                    process = subprocess.Popen(
+                        launch.argv,
+                        cwd=launch.cwd,
+                        env=launch.env,
+                        stdin=subprocess.PIPE if stdin or launch.stdin_prefix else subprocess.DEVNULL,
+                        stdout=subprocess.PIPE if live_stdio else out,
+                        stderr=err,
+                        start_new_session=True,
+                        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                    )
+            except OSError as exc:
+                raise ProcessFailure("start_failed", f"failed to start supervised process: {exc}") from exc
+            entry = _Background(
+                process_id=identifier,
+                owner=owner,
+                session_id=session_id,
+                pid=process.pid,
+                start_time=process_start_identity(process.pid),
+                stdout_path=stdout_path,
+                stderr_path=stderr_path,
+                process=process,
+                query_service=query_service,
+                collect=launch.collect,
+                spawn_sequence=spawn_sequence,
             )
-        except OSError as exc:
-            if out is not None:
-                out.close()
-            if err is not None:
-                err.close()
-            raise ValueError(f"failed to start service process: {exc}") from exc
-        if not live_stdio:
-            out.close()
-        err.close()
-        if frame is not None:
-            # Services keep the stdin pipe (frame first, then caller bytes): the helper
-            # reads its one frame and the supervisor forwards the rest to the child.
             try:
-                _feed_frame(server, frame)
-            except BaseException:
-                stop_process(server, drain_until=time.monotonic() + _READER_GRACE_SECONDS)
+                if launch.stdin_prefix:
+                    size = _write_entry(identifier, entry, launch.stdin_prefix, deadline=None, cancel_event=None)
+                    if size != len(launch.stdin_prefix):
+                        raise ProcessFailure("start_failed", f"process {identifier!r} did not accept its launch parameters")
+                    if not stdin:
+                        _close_entry_input(entry)
                 if live_stdio:
-                    out.close()
-                raise
-        stage_dir = sandbox_stage_dir(server.pid, stage_env) if stage_env is not None else None
-        entry = _Background(
-            process_id=identifier,
-            owner=owner,
-            session_id=session_id,
-            pid=server.pid,
-            start_time=process_start_identity(server.pid),
-            stdout_path=stdout_path,
-            stderr_path=stderr_path,
-            process=server,
-            own_group=True,
-            query_service=bool(query_service),
-            effects_path=effects_path,
-            sandbox_stage_dir=stage_dir,
-            spawn_sequence=spawn_sequence,
-        )
-        if live_stdio:
-            assert out is not None
-            try:
-                entry.live = _LiveStdio(
-                    server,
-                    out,
-                    lambda data, cancel_event: _write_entry(identifier, entry, data, deadline=None, cancel_event=cancel_event),
-                    lambda: _close_entry_input(entry),
-                )
+                    entry.live = _LiveStdio(
+                        process,
+                        out if persist_stdout else None,
+                        lambda data, cancel_event: _write_entry(identifier, entry, data, deadline=None, cancel_event=cancel_event),
+                        lambda: _close_entry_input(entry),
+                    )
+                    if persist_stdout:
+                        resources.pop_all()  # The stdout reader now owns the log.
             except BaseException:
-                stop_process(server, drain_until=time.monotonic() + _READER_GRACE_SECONDS)
-                out.close()
+                _cancel_entry(entry, drain_until=time.monotonic() + _READER_GRACE_SECONDS)
                 raise
-        with self._lock:
-            replaced = self._services.get(identifier)
-            if replaced is not None:
-                # Defensive only: current spawns never register service pids here.
-                self._groups.discard(replaced.pid)
-            self._services[identifier] = entry
-        _refresh_tree(entry)
-        return entry.handle()
+        return entry
 
     def process_effects(self, process_id: str, *, owner: str, session_id: str) -> ObservedEffects | None:
-        """Cumulative supervisor sidecar for one owner- and session-scoped process; None when unconfined."""
+        """Return the launch-time supervisor report for this process, if available."""
         service = self.service_entry(process_id, owner=owner, session_id=session_id)
         if service is not None:
-            return _entry_effects(service)
+            return service.effects()
         return self._host.process_effects(process_id, owner=owner, session_id=session_id)
 
     def service_entry(self, process_id: str, *, owner: str, session_id: str) -> _Background | None:
@@ -433,4 +393,5 @@ class ProcessRegistry:
         """
         entries = _drain_bucket(self._lock, self._services)
         drain_until = time.monotonic() + _READER_GRACE_SECONDS
-        stop_service_entries(entries, drain_until)
+        for entry in entries:
+            _cancel_entry(entry, drain_until=drain_until)

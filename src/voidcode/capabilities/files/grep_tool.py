@@ -33,9 +33,9 @@ from .gitignore import GitIgnoreMatcher
 from .paths import (
     LOCAL_URI_PREFIX,
     MAX_RESULT_LIMIT,
-    full_match_path,
     has_hidden_component,
     is_default_ignored,
+    matches_path_filters,
     parse_local_relative,
     resolve_target_path,
     validate_glob_patterns,
@@ -57,9 +57,9 @@ class GrepArgs(Arguments):
     context: int = Field(default=0, ge=0, le=100, description="Number of surrounding file lines per match; unavailable for resource URIs.")
     include: list[str] | None = Field(
         default=None,
-        description="Optional glob filters for workspace files; matches workspace-relative paths (so '*.py' matches at any depth).",
+        description="Include workspace-relative paths matching these globs in files or supporting resources. '*.py' matches at any depth.",
     )
-    exclude: list[str] | None = Field(default=None, description="Optional glob filters for workspace files.")
+    exclude: list[str] | None = Field(default=None, description="Exclude matching workspace-relative paths, even if included.")
     include_hidden: bool = Field(
         default=True,
         description="Include hidden files and directories (name starts with '.'); defaults to true, matching glob.",
@@ -168,6 +168,7 @@ class GrepTool(PydanticTool[GrepArgs]):
         manual=(
             "- Pass path as a file, directory (default '.'), or searchable URI (info://, tool://, artifact://<sha256>).\n"
             "- Set regex=true for regular expressions, ignore_case=true for case-insensitive search, context for surrounding file lines.\n"
+            "- Use include/exclude globs for files and URI readers advertising path filters in info://resources.\n"
             "- Standard ignored directories (.git, node_modules, tmp, logs, ...) are skipped unless named explicitly in path.\n"
             "- Pass a hit's URI and line offset or byte_offset directly to read; use offset=next_offset to page results."
         ),
@@ -188,19 +189,9 @@ class GrepTool(PydanticTool[GrepArgs]):
     ) -> Iterator[Path]:
         if context.abort_signal is not None and context.abort_signal.cancelled:
             return
-        include_patterns = include or []
-        exclude_patterns = exclude or []
-
-        def filtered(relative: str) -> bool:
-            if not include_patterns and not exclude_patterns:
-                return True
-            if include_patterns and not any(full_match_path(relative, pattern, basename_any_depth=True) for pattern in include_patterns):
-                return False
-            return not any(full_match_path(relative, pattern, basename_any_depth=True) for pattern in exclude_patterns)
-
         if root.is_file():
             relative = root.relative_to(project_root).as_posix() if root.is_relative_to(project_root) else root.as_posix()
-            if filtered(relative):
+            if matches_path_filters(relative, include=include, exclude=exclude):
                 yield root
             return
 
@@ -232,7 +223,7 @@ class GrepTool(PydanticTool[GrepArgs]):
                     continue
                 if gitignore is not None and gitignore.is_ignored(rel, is_directory=False):
                     continue
-                if not filtered(rel):
+                if not matches_path_filters(rel, include=include, exclude=exclude):
                     continue
                 yield candidate
 
@@ -393,12 +384,12 @@ class GrepTool(PydanticTool[GrepArgs]):
         pattern: re.Pattern[str],
     ) -> ToolResult:
         target = args.target_path
-        if args.context or args.include is not None or args.exclude is not None or not args.include_hidden or args.respect_gitignore:
+        if args.context or not args.include_hidden or args.respect_gitignore:
             raise_tool_diagnostic(
-                message="grep resource searches do not support file context or filesystem filters",
+                message="grep resource searches do not support context, include_hidden, or respect_gitignore",
                 error_kind="tool_input_mismatch",
                 reason="resource_search_arguments_unsupported",
-                retry_guidance="Retry with only pattern, regex, ignore_case, offset, and limit for a resource URI.",
+                retry_guidance="Remove those options. See info://resources for readers that support include/exclude.",
                 details={"uri": target},
             )
         page = resource_page(
@@ -413,6 +404,8 @@ class GrepTool(PydanticTool[GrepArgs]):
                     ignore_case=args.ignore_case,
                     offset=args.offset,
                     limit=min(args.limit, MAX_RESOURCE_PAGE_ITEMS),
+                    include=tuple(args.include or ()),
+                    exclude=tuple(args.exclude or ()),
                 )
             ),
         )

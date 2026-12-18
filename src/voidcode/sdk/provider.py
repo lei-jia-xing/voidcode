@@ -8,6 +8,7 @@ plain mapping, never as a catalog type.
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -170,6 +171,20 @@ class ProviderTokenUsage:
     uncached_input_tokens: int | None = None
     #: USD computed once from catalog rates at report time (never repriced).
     cost_usd: float | None = None
+
+    def __post_init__(self) -> None:
+        for field_name, count in (
+            ("input_tokens", self.input_tokens),
+            ("output_tokens", self.output_tokens),
+            ("cache_read_tokens", self.cache_read_tokens),
+            ("cache_write_tokens", self.cache_write_tokens),
+            ("uncached_input_tokens", self.uncached_input_tokens),
+        ):
+            if count is not None and (type(count) is not int or count < 0):
+                raise ValueError(f"{field_name} must be a non-negative integer or None")
+        cost = self.cost_usd
+        if cost is not None and (type(cost) not in (int, float) or cost < 0 or not math.isfinite(cost)):
+            raise ValueError("cost_usd must be a finite non-negative number or None")
 
     def metadata_payload(self) -> dict[str, int | float | None]:
         return {

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import threading
 import time
@@ -14,15 +13,14 @@ import pytest
 
 from tests.fixtures.core_factory import loopback_server, open_core_for_test, write_loopback_config
 from tests.fixtures.polling import wait_for
+from tests.fixtures.processes import wait_for_exit
 from tests.fixtures.reload_plugin import PROBE_TOOL, PROCESS_READ_TOOL, PROCESS_TOOL, write_reload_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
-from voidcode.core.activation import SandboxPolicy
 from voidcode.core.engine import Core
 from voidcode.core.plugins import LeaseContext, LeaseIdentity
-from voidcode.core.processes import ProcessRegistry
-from voidcode.core.sandbox import SandboxBackend
+from voidcode.core.processes import ProcessLaunch, ProcessRegistry
 from voidcode.core.services import RuntimeServices
-from voidcode.sdk.services import ProcessHandle, ProcessResult
+from voidcode.sdk.services import ProcessResult
 
 PLUGIN_ID = "reload-fixture"
 
@@ -62,31 +60,6 @@ def _revision_id(core: Core) -> str:
     return admission.revision_id
 
 
-def _pid_alive(pid: int, *, marker: str | None = None) -> bool:
-    """Whether the process started by this test is still alive.
-
-    A bare `kill(pid, 0)` answers for whoever holds the number *now*: under the parallel
-    suite a reaped test process's pid is routinely reused within seconds, which turns this
-    probe into a false "still alive" forever. The marker (the test's own unique pid-file
-    path, embedded in the sleeper's `python -c` command line) re-verifies the identity, so
-    a recycled pid counts as exited.
-    """
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    if marker is not None:
-        try:
-            command = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", errors="replace")
-        except OSError:
-            return False
-        if marker not in command:
-            return False
-    return True
-
-
 #: A full bundled cold start, a service spawn, and a group kill/reap all need more than
 #: the old 10 s bound when the suite runs under parallel xdist workers.
 _STARTUP_DEADLINE_SECONDS = 60.0
@@ -95,23 +68,6 @@ _STARTUP_DEADLINE_SECONDS = 60.0
 def _wait_for_file(path: Path, *, timeout: float = _STARTUP_DEADLINE_SECONDS) -> str:
     wait_for(path.exists, what=f"{path} written", timeout=timeout)
     return path.read_text(encoding="utf-8")
-
-
-def _wait_for_pid_exit(pid: int, *, marker: str | None = None, timeout: float = _STARTUP_DEADLINE_SECONDS) -> bool:
-    """A killed group leader can linger briefly as a zombie; poll until it is really gone."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not _pid_alive(pid, marker=marker):
-            return True
-        if not Path(f"/proc/{pid}").exists():
-            return True
-        state = Path(f"/proc/{pid}/stat")
-        if state.exists():
-            fields = state.read_text(encoding="utf-8").split()
-            if len(fields) > 2 and fields[2] == "Z":
-                return True
-        time.sleep(0.05)
-    return False
 
 
 def _python(*lines: str) -> list[str]:
@@ -301,8 +257,8 @@ def test_run_process_timeout_kills_the_whole_group(tmp_path: Path) -> None:
         grandchild_pid = int(_wait_for_file(grandchild_pid_file))
         # The whole group dies, not just the process the runtime spawned. Each probe carries the
         # sleeper's own unique command line, so a recycled pid cannot read as still alive.
-        assert _wait_for_pid_exit(leader_pid, marker=str(leader_pid_file))
-        assert _wait_for_pid_exit(grandchild_pid, marker=str(grandchild_pid_file))
+        wait_for_exit(leader_pid, marker=str(leader_pid_file), timeout=_STARTUP_DEADLINE_SECONDS)
+        wait_for_exit(grandchild_pid, marker=str(grandchild_pid_file), timeout=_STARTUP_DEADLINE_SECONDS)
 
 
 def test_session_cancel_kills_the_process_group_and_reports_cancellation(tmp_path: Path) -> None:
@@ -329,7 +285,7 @@ def test_session_cancel_kills_the_process_group_and_reports_cancellation(tmp_pat
         assert core.cancel_session("sess-process-cancel", reason="test cancel") is True
         worker.join(timeout=_STARTUP_DEADLINE_SECONDS)
         assert not worker.is_alive()
-        assert _wait_for_pid_exit(leader_pid, marker=str(leader_pid_file))
+        wait_for_exit(leader_pid, marker=str(leader_pid_file), timeout=_STARTUP_DEADLINE_SECONDS)
 
 
 def test_a_cancelled_run_reports_what_the_child_had_already_written(tmp_path: Path) -> None:
@@ -477,7 +433,7 @@ def test_host_close_reaps_live_process_groups(tmp_path: Path) -> None:
 
         core.close()
         worker.join(timeout=_STARTUP_DEADLINE_SECONDS)
-        assert _wait_for_pid_exit(pid, marker=str(pid_file))
+        wait_for_exit(pid, marker=str(pid_file), timeout=_STARTUP_DEADLINE_SECONDS)
 
 
 def test_read_only_lease_allows_run_query_process_and_hook_lease_rejects_both(tmp_path: Path) -> None:
@@ -525,47 +481,6 @@ def test_read_only_lease_allows_run_query_process_and_hook_lease_rejects_both(tm
             hook_services.run_process(_python("print('should not run')"))
         with pytest.raises(PermissionError, match="hook"):
             hook_services.run_query_process(_python("print('should not run')"))
-
-
-def test_run_query_process_enforces_read_only_sandbox_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    core = open_core_for_test(tmp_path)
-    runtime = core.plugin_runtime
-    ro_lease = LeaseContext(
-        LeaseIdentity(
-            token="ro-token-sb",
-            owner="test-plugin",
-            session_id="sess-ro-sb",
-            workspace=core.workspace,
-            run_id="run-ro-sb",
-            revision_id=_revision_id(core),
-            invocation_id="inv-ro-sb",
-            readonly=True,
-        )
-    )
-    fake_backend = SandboxBackend(
-        policy=SandboxPolicy(mode="workspace-write", writable_roots=("/tmp",)),
-        helper_path="/bin/true",
-        protected_paths=(),
-    )
-    runtime.sandbox_backend = fake_backend
-
-    recorded_sandbox: list[SandboxBackend | None] = []
-
-    def _intercept_run(*args: object, **kwargs: object) -> ProcessResult:
-        sandbox = kwargs.get("sandbox")
-        assert sandbox is None or isinstance(sandbox, SandboxBackend)
-        recorded_sandbox.append(sandbox)
-        return ProcessResult(exit_code=0, stdout="intercepted", stderr="", duration_ms=1)
-
-    monkeypatch.setattr(runtime.processes, "run", _intercept_run)
-    services = RuntimeServices(runtime, ro_lease)
-    res = services.run_query_process(["echo", "hi"])
-    assert res.stdout == "intercepted"
-    assert len(recorded_sandbox) == 1
-    passed_sb = recorded_sandbox[0]
-    assert passed_sb is not None
-    assert passed_sb.policy.mode == "read-only"
-    assert passed_sb.policy.writable_roots == ()
 
 
 def test_read_only_lease_allows_spawn_query_service_process_with_strict_isolation(tmp_path: Path) -> None:
@@ -665,43 +580,36 @@ def test_read_only_lease_allows_spawn_query_service_process_with_strict_isolatio
         rw_services.cancel_process(bg_job.process_id)
 
 
-def test_spawn_query_service_process_enforces_read_only_sandbox_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_query_processes_always_request_read_only_launches(tmp_path: Path) -> None:
+    class RecordingSandbox:
+        def __init__(self) -> None:
+            self.launches: list[tuple[str, bool]] = []
+
+        def prepare(self, argv: tuple[str, ...], *, workspace: Path, cwd: Path, env: Mapping[str, str], read_only: bool) -> ProcessLaunch:
+            assert workspace == core.workspace
+            self.launches.append((argv[-1], read_only))
+            return ProcessLaunch(argv, cwd, None)
+
     core = open_core_for_test(tmp_path)
     runtime = core.plugin_runtime
-    ro_lease = LeaseContext(
+    sandbox = RecordingSandbox()
+    runtime.processes = ProcessRegistry(runtime.process_host, sandbox=sandbox)
+    lease = LeaseContext(
         LeaseIdentity(
-            token="ro-svc-sb",
+            token="ro",
             owner="test-plugin",
-            session_id="sess-ro-sb",
+            session_id="sess",
             workspace=core.workspace,
-            run_id="run-ro-sb",
+            run_id="run",
             revision_id=_revision_id(core),
-            invocation_id="inv-ro-sb",
-            readonly=True,
+            invocation_id="inv",
+            readonly=False,
         )
     )
-    runtime.sandbox_backend = SandboxBackend(
-        policy=SandboxPolicy(mode="workspace-write", writable_roots=("/tmp",)),
-        helper_path="/bin/true",
-        protected_paths=(),
-    )
-    recorded_sandbox: list[SandboxBackend | None] = []
-    recorded_flags: list[tuple[bool, bool]] = []
-
-    def _intercept_spawn(*_args: object, **kwargs: object) -> ProcessHandle:
-        sandbox = kwargs.get("sandbox")
-        assert sandbox is None or isinstance(sandbox, SandboxBackend)
-        recorded_sandbox.append(sandbox)
-        recorded_flags.append((bool(kwargs.get("service")), bool(kwargs.get("query_service"))))
-        return ProcessHandle(process_id="svc-sb", pid=1, start_time="t", stdout_path="out", stderr_path="err")
-
-    monkeypatch.setattr(runtime.processes, "spawn", _intercept_spawn)
-    services = RuntimeServices(runtime, ro_lease)
-    handle = services.spawn_query_service_process(["echo", "hi"], process_id="svc-sb")
-    assert handle.process_id == "svc-sb"
-    assert recorded_flags == [(True, True)]
-    assert len(recorded_sandbox) == 1
-    passed_sb = recorded_sandbox[0]
-    assert passed_sb is not None
-    assert passed_sb.policy.mode == "read-only"
-    assert passed_sb.policy.writable_roots == ()
+    services = RuntimeServices(runtime, lease)
+    services.run_process(_python("pass"))
+    services.run_query_process(_python("print(1)"))
+    services.spawn_process(_python("print(2)"))
+    services.spawn_query_service_process(_python("print(3)"))
+    services.spawn_service_process(_python("print(4)"))
+    assert sandbox.launches == [("pass", False), ("print(1)", True), ("print(2)", False), ("print(3)", True), ("print(4)", False)]

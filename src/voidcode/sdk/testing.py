@@ -179,9 +179,8 @@ class MemoryArtifactStore(ArtifactServices):
         reader = self._readers.get(request.scheme)
         if reader is None:
             raise ResourceUnavailable(f"no resource reader registered for scheme {request.scheme!r}")
-        if reader.search is None:
-            raise ResourceUnsupported(f"{request.scheme}:// does not support search")
-        return reader.search(request, self._caller, self._reader_services())
+        handler = reader.require_search(request)
+        return handler(request, self._caller, self._reader_services())
 
 
 class MemoryResourceReaderServices(ResourceReaderServices):

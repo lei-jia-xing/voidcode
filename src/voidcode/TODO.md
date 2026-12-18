@@ -32,9 +32,31 @@
 - [x] **[跨语言符号索引 `repo_map`](plugins/repo_map/README.md)** 通过 [`syntax`](../../pyproject.toml) extra 读取本地 tree-sitter 语法包，无需 LSP。
   - [x] `sym://` 支持按文件或目录读取、枚举和搜索，缺少依赖时返回 `ResourceDependencyUnavailable`。移除 `edit`、`range_edit` 和 `ast_grep_replace` 的自动语法检查。
 
+## Batch I：进程通信与插件可用性
+
+- [x] **[`ServiceProcessTransport.read`](sdk/services/processes.py) 支持可选超时**。[Core 传输层](core/processes/_transport.py)区分超时、取消和 EOF，无超时调用保持原行为。[`browser`](plugins/browser/__init__.py) 在整次请求的剩余时间内读取分块响应，移除关闭传输的 `threading.Timer`。[测试](../../tests/unit/core/test_process_transport.py)覆盖无响应、超时后继续读取和取消。
+- [x] **减少浏览器截图重复落盘**。实时服务可用 `persist_stdout=False` 关闭 stdout 持久化，默认开启。[浏览器测试](../../tests/unit/plugins/test_browser.py)验证截图可通过 PNG artifact 读取，stdout 不保存 Base64 副本，stderr 仍可供 `console://` 和 `netlog://` 查询。保留 [LSP](plugins/lsp/protocol.py) 依赖的 stdout 分页读取。
+- [x] **改善 [`repo_map`](plugins/repo_map/README.md) 在大仓库的搜索**。`grep` 支持在 `sym://` 下按 `include` 和 `exclude` 筛选工作区相对路径，再应用 `max_files`。[测试](../../tests/unit/plugins/test_repo_map.py)验证第 200 个文件之后的定义、URI 与偏移量回读，以及搜索范围不完整提示。实测按路径缩小范围即可降低开销，暂不维护持久索引。
+- [x] **扩展 [`doctor`](_cli_doctor.py) 的插件依赖检查**。`doctor --plugins` 按启用配置离线检查 Playwright、匹配的 Chromium、本地语法包和显式选择的 `gh`。[测试](../../tests/unit/test_doctor.py)覆盖终端与 JSON 修复建议、禁用及自定义插件、只读凭据和 SQLite 状态检查。
+
+## 架构决策（已实施）
+
+- [x] **系统沙箱作为[可选扩展](extensions/sandbox.py)接入**。普通安装只需 Python。[产品层](bootstrap.py)按 `[sandbox]` 配置装配隔离后端，扩展负责平台探测、[原生助手协议](../../native/sandbox-adapter/src/protocol.rs)和变更报告解码。沿用现有[进程入口](core/processes/_launch.py)，等有第二种实际后端时再评估通用 `ExecutionBackend` 接口。
+  - 工具通过 SDK 的 `ToolEffect` 声明权限。Core 保留审批、只读限制、进程租约、取消、重载和回退时的生命周期管理。工具声明与[实际观测](../../docs/contracts/facts.md)分别记录。缺少可靠观测时，Shell 造成的文件变化保持未知。
+  - [集成测试](../../tests/integration/test_sandbox_backend.py)覆盖一次性命令、后台任务和常驻服务。未配置沙箱时无需助手，已配置但后端不可用时明确拒绝启动。查询进程继续受只读限制，重载前启动的后台任务保留原策略。
+
+## Batch J · Core 精简
+
+本轮允许破坏性变更。直接删除旧接口、别名和兼容分支，同步更新仓库内的调用方、测试和文档，无需为旧版本保留适配层。
+
+- [x] **P0 合并一次性进程的执行逻辑**。普通执行和隔离执行共用 [`run_oneshot`](core/processes/_exec.py) 的进程登记、输出捕获、超时、取消和回收逻辑。扩展负责准备启动参数和解码隔离报告。[同组测试](../../tests/integration/test_sandbox_backend.py)覆盖非零退出、输出截断、超时、取消和进程组回收。
+- [x] **P0 只保留事务内的后台动作入队路径**。[工具挂起](core/engine/_tool_suspension.py)、归档和清理计划测试统一走[事务提交](core/storage/commits.py)。[存储测试](../../tests/unit/core/test_storage.py)验证回滚不留待执行动作、重复提交不重复入队，恢复时沿用提交时的根授权、预算和只读限制。
+- [x] **P1 精简 [`Core` 的转发方法](core/engine/__init__.py)**。[交互提问](core/engine/interactive_ask.py)和[运行协调器](core/engine/_run_contracts.py)共用[恢复授权校验](core/engine/_resume_settlement.py)与 `captured_child_root_id`。删除重复转发，保留有授权或事务检查的入口。[子会话测试](../../tests/unit/plugins/test_subagents_waiting_gates.py)覆盖提问、恢复和根授权不匹配。
+- [x] **P1 统一类型化事实投影**。[`fact_for_event`](core/facts.py) 直接返回 `PluginFact | None`，供[观察者投递](core/fact_delivery.py)和[分页读取](core/plugins/_facts.py)共用。[集成测试](../../tests/integration/test_sdk_facts.py)验证同一事件在实时投递、重放与分页读取时得到相同的事实，切换插件版本后仍以事件记录为准。仅无对应事实的事件返回 `None`，[非法字段](../../tests/unit/core/test_facts.py)在投影时明确报错。
+
 ## 架构保留边界（暂不动）
 
-- **Core 暂不拆出的强耦合不变量**：`processes/` + `sandbox.py`（9 处租约/rewind/read-only 刚性不变量）、`delegation/`（`root_budgets` + `session_child_bindings` + 级联 `/rewind` 事务保护）、`foreground_composition`、`interactive_ask`、`coverage.py`、`history_renderer.py`。
+- **Core 暂不拆出的强耦合不变量**包括 `processes/` 的租约、`/rewind` 与只读约束，`delegation/` 的 `root_budgets`、`session_child_bindings` 与级联 `/rewind` 事务保护，以及 `foreground_composition`、`interactive_ask`、`coverage.py`、`history_renderer.py`。
 
 ## 暂缓事项
 
@@ -49,7 +71,7 @@
 - **LSP format-on-write / `willRenameFiles` 自动接线**：无新真实误改案例不回滚/不自动改写。
 - **ACP / stdio NDJSON RPC**：WS RPC + `SessionClient` 已覆盖程序化接入，等明确编辑器宿主需求再议。
 - **Provider fallback chain**：per-role 故障转移 + 多凭证轮换（需落审计事件）。触发：真实 429/配额撞墙记录成立。
-- **其他观察项**：advisor 式只读回合审查、`OverlayState` Minor Mode 扩展、剩余 5 个动态 schema 工具（`ask`/`lsp`/`lsp_apply`/`task`/`task_batch`）、会话书签/置顶、插件测试/脚手架检查（`doctor --plugins`）、跨 schema 版本逃生导出导入；`container://` 仅在 `/plan` 只读模式下频繁需要免 `EXECUTE` 查容器日志时再议（常规场景直接用 `shell_exec` + `artifact://`）。
+- **其他观察项**：advisor 式只读回合审查、`OverlayState` Minor Mode 扩展、剩余 5 个动态 schema 工具（`ask`/`lsp`/`lsp_apply`/`task`/`task_batch`）、会话书签/置顶、插件测试与脚手架检查、跨 schema 版本逃生导出导入。`container://` 仅在 `/plan` 只读模式下频繁需要免 `EXECUTE` 查容器日志时再议（常规场景直接用 `shell_exec` + `artifact://`）。
 
 ### 已排除的方案
 

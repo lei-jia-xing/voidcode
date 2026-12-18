@@ -137,6 +137,25 @@ def test_fact_owners_are_frozen_on_the_event_across_restart_with_changed_source(
         worker.join(timeout=5)
 
 
+@pytest.mark.parametrize("owners", [None, ["observer", "observer"], [""], [1]])
+def test_observer_settlement_rejects_invalid_frozen_owners(tmp_path: Path, owners: object) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _config(workspace, {})
+    with open_core(workspace, state_dir=tmp_path / "state") as core:
+        core.create_session("s")
+        core.store.commit_staged(
+            "s",
+            run_id="run",
+            revision_id=core.revision_id,
+            events=(EventDraft("core.run_completed", "core", "core", {"eligible_owners": owners}),),
+            status=SessionStatus.COMPLETED,
+        )
+        with pytest.raises(ValueError, match="eligible_owners"):
+            core.fact_delivery.settlement_candidates("s")
+        assert not core.store.observer_receipts_for_session("s")
+
+
 def test_observer_delivery_requires_captured_root_authorization(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()

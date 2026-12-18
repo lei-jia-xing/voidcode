@@ -24,7 +24,6 @@ from ._rows import (
     _RootBudgetColumns,
 )
 from ._values import (
-    BACKGROUND_ACTION_SOURCE,
     MAX_CONTINUATION_PAYLOAD_BYTES,
     ContinuationRecord,
     ContinuationStatus,
@@ -317,8 +316,6 @@ class _ContinuationsMixin(_ConnectionStore):
         admission_guard: Callable[[], bool] | None = None,
     ) -> str:
         """Queue a continuation with its stable action-chain identity."""
-        if source == BACKGROUND_ACTION_SOURCE:
-            raise ValueError("enqueue_continuation is model-only; background actions are internal only")
         if role not in ("system", "user"):
             raise ValueError("continuation role must be 'system' or 'user'")
         if not isinstance(root_id, str) or not root_id:

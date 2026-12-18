@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import time
 from collections.abc import Mapping
@@ -11,6 +10,7 @@ from pathlib import Path
 
 from tests.fixtures.core_factory import loopback_server, open_core_for_test, write_loopback_config
 from tests.fixtures.narrowing import as_mapping, as_sequence
+from tests.fixtures.processes import process_alive, wait_for_exit
 from tests.fixtures.reload_plugin import SERVICES_TOOL, write_reload_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 
@@ -71,28 +71,6 @@ def _python(*lines: str) -> list[str]:
     return [sys.executable, "-c", "\n".join(lines)]
 
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def _wait_gone(pid: int, *, timeout: float = 10.0) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if not _pid_alive(pid) or not Path(f"/proc/{pid}").exists():
-            return True
-        state = Path(f"/proc/{pid}/stat")
-        if state.exists() and state.read_text(encoding="utf-8").split()[2] == "Z":
-            return True
-        time.sleep(0.05)
-    return False
-
-
 def _wait_content(path: Path, needle: str, *, timeout: float = 10.0) -> str:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -144,7 +122,7 @@ def test_a_supervised_process_outlives_the_call_and_lists_itself(tmp_path: Path)
 
         # The call has returned; the process is still alive and its log is a real file.
         _wait_content(_stdout_path(handle), "daemon up")
-        assert _pid_alive(_pid(handle))
+        assert process_alive(_pid(handle))
 
         assert core.run("list them", session_id="sess-bg").status == "completed"
         listed = _handles(server, 3)
@@ -256,7 +234,7 @@ def test_a_live_id_cannot_be_started_twice_and_cancel_kills_the_group(tmp_path: 
         assert core.run("start it", session_id="sess-bg-cancel").status == "completed"
         handle = _handle(server, 1)
         assert handle["process_id"] == "fixed-id"
-        assert _pid_alive(_pid(handle))
+        assert process_alive(_pid(handle))
 
         # A retried start must never silently create a second process.
         assert core.run("start it again", session_id="sess-bg-cancel").status == "completed"
@@ -264,7 +242,7 @@ def test_a_live_id_cannot_be_started_twice_and_cancel_kills_the_group(tmp_path: 
 
         assert core.run("stop it", session_id="sess-bg-cancel").status == "completed"
         assert _payload(server, 5)["stopped"] is True
-        assert _wait_gone(_pid(handle))
+        wait_for_exit(_pid(handle))
 
 
 def test_another_session_cannot_see_or_stop_a_supervised_process(tmp_path: Path) -> None:
@@ -303,7 +281,7 @@ def test_another_session_cannot_see_or_stop_a_supervised_process(tmp_path: Path)
         assert isinstance(cancel_error, str)
         assert output_error.startswith("ValueError:")
         assert cancel_error.startswith("ValueError:")
-        assert _pid_alive(_pid(handle))
+        assert process_alive(_pid(handle))
 
 
 def test_core_shutdown_stops_supervised_processes_by_group(tmp_path: Path) -> None:
@@ -336,7 +314,7 @@ def test_core_shutdown_stops_supervised_processes_by_group(tmp_path: Path) -> No
         core = open_core_for_test(tmp_path)
         core.create_session("sess-bg-shutdown")
         assert core.run("start it", session_id="sess-bg-shutdown").status == "completed"
-        assert _pid_alive(_pid(_handle(server, 1)))
+        assert process_alive(_pid(_handle(server, 1)))
 
         leader = int(_wait_file(leader_file))
         grandchild = int(_wait_file(grandchild_file))
@@ -344,5 +322,5 @@ def test_core_shutdown_stops_supervised_processes_by_group(tmp_path: Path) -> No
         core.close()
 
         # The owner going away stops the whole group, not just the supervised leader.
-        assert _wait_gone(leader)
-        assert _wait_gone(grandchild)
+        wait_for_exit(leader)
+        wait_for_exit(grandchild)

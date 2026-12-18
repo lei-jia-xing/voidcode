@@ -70,8 +70,9 @@ class _Services(FakeServices):
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
         live_stdio: bool = False,
+        persist_stdout: bool = True,
     ) -> ProcessHandle:
-        _ = live_stdio
+        _ = live_stdio, persist_stdout
         return self._spawn_service_common(
             "spawn_query_service_process",
             argv,
@@ -88,8 +89,9 @@ class _Services(FakeServices):
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
         live_stdio: bool = False,
+        persist_stdout: bool = True,
     ) -> ProcessHandle:
-        _ = live_stdio
+        _ = live_stdio, persist_stdout
         return self._spawn_service_common(
             "spawn_service_process",
             argv,

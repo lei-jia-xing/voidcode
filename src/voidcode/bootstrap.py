@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import sys
 from collections.abc import Generator, Mapping, Sequence
@@ -14,8 +13,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 from uuid import uuid4
 
-from ._paths import SANDBOX_HELPER_HINT
-from ._paths import locate_sandbox_helper as locate_sandbox_helper
 from ._paths import state_directory as state_directory
 from .auth_store import AuthStore, auth_path
 from .config import (
@@ -27,12 +24,11 @@ from .config import (
     parse_config,
     resolve_providers,
 )
-from .core.activation import Admission, ExecutionConfig, ExecutionPolicy, SandboxPolicy
+from .core.activation import Admission, ExecutionConfig, ExecutionPolicy
 from .core.clock import Clock
 from .core.engine import Core
 from .core.plugins import PluginRuntime, PluginSource
-from .core.processes import ProcessHost
-from .core.sandbox import ENV_BASELINE_KEYS, SandboxBackend, check_helper
+from .core.processes import ProcessHost, Sandbox
 from .core.state_lock import STATE_LOCK_FILENAME, state_directory_lease
 from .core.storage.store import (
     DATABASE_FILENAME,
@@ -494,57 +490,20 @@ def validate_providers(config: Config, registered: Sequence[str], *, providers: 
         raise ValueError(f"provider {missing[0]!r} is not registered by any admitted plugin")
 
 
-def _sandbox_env_baseline() -> dict[str, str]:
-    """Minimal deliberate env baseline for confined children: login/shell basics only."""
-    baseline: dict[str, str] = {}
-    for key in ENV_BASELINE_KEYS:
-        value = os.environ.get(key)
-        if value:
-            baseline[key] = value
-    return baseline
-
-
-def sandbox_backend_for(
-    *,
-    config: Config | None,
-    workspace: Path,
-    state_dir: Path,
-    admission: Admission,
-) -> SandboxBackend | None:
-    """Assemble the transparent exec backend, or None when no sandbox section is configured.
-
-    Product maps config to neutral core policy; core never sees voidcode.toml. A configured
-    sandbox with a missing backend refuses loudly, naming the missing piece. No silent
-    degrade. Absent section means unconfined, today's behavior exactly.
-    """
-    if config is None or config.sandbox is None:
+def _sandbox_for(config: Config, workspace: Path, state_dir: Path, admission: Admission) -> Sandbox | None:
+    if config.sandbox is None:
         return None
-    helper = locate_sandbox_helper()
-    if helper is None:
-        raise ValueError("sandbox is configured but the native helper is missing. " + SANDBOX_HELPER_HINT)
-    check_helper(helper)
-    workspace = workspace.resolve(strict=True)
-    protected = [str(workspace / CONFIG_FILE_NAME)]
-    for source in admission.plugins:
-        try:
-            protected.append(str(source.root.resolve(strict=True)))
-        except OSError:
-            protected.append(str(source.root))
-    protected.append(str(helper))
-    protected.append(str(state_dir / PRIVATE_DIR_NAME))
-    protected.append(str(state_dir / DATABASE_FILENAME))
-    protected.append(str(state_dir / STATE_LOCK_FILENAME))
-    protected.append(str(state_dir / "process-spool"))
-    return SandboxBackend(
-        policy=SandboxPolicy(
-            mode=config.sandbox.mode,
-            network=config.sandbox.effective_network,
-            writable_roots=tuple(config.sandbox.writable_roots),
-        ),
-        helper_path=str(helper),
-        protected_paths=tuple(dict.fromkeys(protected)),
-        env_baseline=tuple(sorted(_sandbox_env_baseline().items())),
+    from .extensions.sandbox import NativeSandbox
+
+    protected = (
+        workspace / CONFIG_FILE_NAME,
+        *(source.root.resolve() for source in admission.plugins),
+        state_dir / PRIVATE_DIR_NAME,
+        state_dir / DATABASE_FILENAME,
+        state_dir / STATE_LOCK_FILENAME,
+        state_dir / "process-spool",
     )
+    return NativeSandbox.configure(config.sandbox, protected)
 
 
 def open_core(
@@ -581,7 +540,6 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
             bundled_sources=bundled_sources(),
             implicit_default_config=implicit_default,
         )
-        snapshots.write(admission.revision_id, admission.private_snapshot)
     else:
         if current_payload is None or recorded_schema is None:
             raise ValueError(f"workspace revision {current_revision} disappeared from the database")
@@ -597,7 +555,11 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
             config=config,
         )
 
-    def load_revision(target: str | None) -> tuple[Admission, SandboxBackend | None]:
+    sandbox = _sandbox_for(config, workspace, state_dir, admission)
+    if current_revision is None:
+        snapshots.write(admission.revision_id, admission.private_snapshot)
+
+    def load_revision(target: str | None) -> tuple[Admission, Sandbox | None]:
         """Use the approved configuration when one is pinned, reading current plugin source."""
         nonlocal implicit_default
         if target is None:
@@ -614,7 +576,7 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
             use_environment=target is None,
             implicit_default_config=next_implicit,
         )
-        backend = sandbox_backend_for(config=cfg, workspace=workspace, state_dir=state_dir, admission=candidate)
+        backend = _sandbox_for(cfg, workspace, state_dir, candidate)
         if target is None:
             snapshots.write(candidate.revision_id, candidate.private_snapshot)
             implicit_default = next_implicit
@@ -630,7 +592,7 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
         revision_payload=admission.revision_payload,
         admission=admission,
         load_revision=load_revision,
-        sandbox_backend=sandbox_backend_for(config=config, workspace=workspace, state_dir=state_dir, admission=admission),
+        sandbox=sandbox,
         usage_projector_factory=UsageProjector,
         trace_projector_factory=TraceProjector,
         process_host=process_host,

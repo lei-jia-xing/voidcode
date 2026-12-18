@@ -107,7 +107,7 @@ In a source checkout without the console script installed, use `uv run python -m
 | `voidcode state usage` / `compact` / `gc` / `adopt` | Inspect state-dir sizes, compact SQLite pages offline, preview/reclaim unreachable artifacts and expired process spools (`--confirm`), or adopt the current configuration generation. |
 | `voidcode rpc <catalog\|invoke\|confirm\|views\|drain\|answer-ask\|cancel-ask\|approval-policies>` | Inspect the admitted catalog, invoke commands, resolve confirmations/asks, render views, drain continuations, or inspect session approval policies. |
 | `voidcode serve` | Start the loopback WebSocket/HTTP RPC server (`--host`, `--port`, `--bearer-token`). |
-| `voidcode doctor` | Diagnose workspace configuration, state directory, credentials, and sandbox availability offline. |
+| `voidcode doctor [--plugins]` | Diagnose workspace configuration, state, credentials and sandbox availability offline. Add `--plugins` to check enabled plugin dependencies. |
 | `voidcode completions <bash\|zsh\|fish>` | Generate shell completion scripts from the declarative CLI schema. |
 
 ### In-session commands

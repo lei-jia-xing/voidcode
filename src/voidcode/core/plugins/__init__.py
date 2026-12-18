@@ -30,8 +30,7 @@ from voidcode.sdk.trace import SessionTraceReport
 
 from ..artifacts import ArtifactStore
 from ..child_contracts import ChildCompletionReceipt, ChildSpawnRequest, ChildWaitDelivery
-from ..processes import ProcessHost, ProcessRegistry
-from ..sandbox import SandboxBackend
+from ..processes import ProcessHost, ProcessRegistry, Sandbox
 from ..storage.store import SqliteStore, UnknownWorkspace
 from ._base import MAX_QUERY_RESULT_BYTES, RESERVED_COMMAND_NAMES, RESERVED_COMMAND_PREFIXES, RESERVED_TOOL_NAMES
 from ._contracts import (
@@ -111,7 +110,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         validate_model_callback: Callable[[str], tuple[str, str]] | None = None,
         artifacts_dir: Path | None = None,
         local_root: Path | None = None,
-        sandbox_backend: SandboxBackend | None = None,
+        sandbox: Sandbox | None = None,
         process_host: ProcessHost | None = None,
     ) -> None:
         self.workspace = Path(workspace).resolve()
@@ -164,9 +163,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         #: Core-lifetime background supervisor; reload candidates receive the same host.
         self.process_host = process_host if process_host is not None else ProcessHost()
         #: Every child process this generation started; reaped/stopped on close.
-        self.processes = ProcessRegistry(self.process_host)
-        #: Transparent exec backend for this generation; None means unconfined host exec.
-        self.sandbox_backend: SandboxBackend | None = sandbox_backend
+        self.processes = ProcessRegistry(self.process_host, sandbox=sandbox)
 
         self._tools = {}
         self._tool_sources = {}

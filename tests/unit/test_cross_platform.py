@@ -26,10 +26,10 @@ from voidcode.capabilities.worktrees import (
     is_owner_alive,
 )
 from voidcode.core import artifacts as artifacts_mod
-from voidcode.core import sandbox as sandbox_mod
 from voidcode.core import workspace_lock
 from voidcode.core.processes import _background as bg_mod
 from voidcode.core.processes import _procfs as procfs_mod
+from voidcode.extensions import sandbox as sandbox_mod
 from voidcode.plugins.hooks import hook_executor
 from voidcode.tui import clipboard_image, themes
 
@@ -162,7 +162,7 @@ def test_atomic_file_trace_sandbox_and_artifacts_fallbacks(tmp_path: Path, monke
 
     # Sandbox scratch dir falls back to tempdir instead of '/tmp'.
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-    assert Path(sandbox_mod.scratch_dir(str(tmp_path))).parent == fake_tmp
+    assert sandbox_mod.scratch_dir().parent == fake_tmp
 
     # ArtifactStore._sync_directory is a safe no-op without O_DIRECTORY.
     monkeypatch.delattr(os, "O_DIRECTORY", raising=False)

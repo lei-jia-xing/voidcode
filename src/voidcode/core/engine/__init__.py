@@ -9,7 +9,6 @@ from contextlib import AbstractContextManager, ExitStack
 from pathlib import Path
 from threading import Lock
 from typing import Literal
-from uuid import uuid4
 
 from ...sdk._client_common import SessionRow, SessionSearchHit
 from ...sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
@@ -47,8 +46,7 @@ from ..execution import _Cursor, _Execution
 from ..fact_delivery import BirthAuthorization, FactDelivery
 from ..output_projection import ResultProjector
 from ..plugins import PluginSource
-from ..processes import ProcessHost
-from ..sandbox import SandboxBackend
+from ..processes import ProcessHost, Sandbox
 from ..state_lock import state_directory_lease
 from ..storage.store import (
     DATABASE_FILENAME,
@@ -108,7 +106,7 @@ class Core(
         auto_drain: bool = True,
         admission: Admission | None = None,
         load_revision: RevisionLoader | None = None,
-        sandbox_backend: SandboxBackend | None = None,
+        sandbox: Sandbox | None = None,
         usage_projector_factory: Callable[[SqliteStore], UsageProjectorPort],
         trace_projector_factory: Callable[[SqliteStore], TraceProjectorPort],
         process_host: ProcessHost | None = None,
@@ -190,7 +188,7 @@ class Core(
                 config=config,
                 admission=admission,
                 plugins=plugins,
-                sandbox_backend=sandbox_backend,
+                sandbox=sandbox,
             )
             resources.callback(self._close_runtime)
             self._assert_state_schema_compatible()
@@ -240,9 +238,6 @@ class Core(
 
     def artifact_page(self, digest: str, offset: int, limit: int) -> ArtifactPage:
         return self._projection.page(digest, offset, limit)
-
-    def create_session_row(self, session_id: str) -> SessionRecord:
-        return self._create_session_row(session_id)
 
     # Follow-up queue and ask facade: logic lives in FollowupManager and
     # InteractiveAskManager.
@@ -321,9 +316,6 @@ class Core(
     def session_read_only(self, session_id: str) -> bool:
         """Effective read-only for one session: the frozen core policy OR owner overlays."""
         return self._governance.session_read_only(session_id)
-
-    def settle_parked_cancel(self, session_id: str, reason: str, stop_cause: StopCause) -> None:
-        self._settle_parked_cancel(session_id, reason, stop_cause)
 
     def prepare_report(self, result: ToolResult) -> tuple[ToolResult, int, bool]:
         return self._projection.prepare_report(result)
@@ -448,7 +440,7 @@ class Core(
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
         """Read immutable workspace artifact bytes, never a caller-supplied path."""
         self.ensure_open()
-        return self._projection.read(sha256, offset=offset, limit=limit)
+        return self._projection.page(sha256, offset, limit)
 
     def run(
         self,
@@ -529,12 +521,6 @@ class Core(
             foreground_composition_id=foreground_composition_id,
             action_abort=action_abort,
         )
-
-    def create_session(self, session_id: str | None = None) -> SessionRecord:
-        """Create a new durable session in idle state bound to workspace and active revision."""
-        self.ensure_open()
-        sid = uuid4().hex if session_id is None else session_id
-        return self._create_session_row(sid)
 
     # Rewind facade: causal fork orchestration lives in SessionRewindManager.
 
@@ -625,7 +611,7 @@ class Core(
     ) -> CommandResult:
         """Resolve a pending confirmation request by exact ID and state version."""
         self.ensure_open()
-        self._check_expected_revision(expected_revision)
+        self.check_expected_revision(expected_revision)
         return self._command_runtime.confirm(
             self.session(session_id),
             request_id,
@@ -761,11 +747,8 @@ class Core(
     ) -> CancelSubtreeReceipt:
         return self._delegation.cancel_descendant_subtree(bound_session_id, target_session_id, expected_run_id=expected_run_id, reason=reason)
 
-    def child_captured_root_id(self, child_session_id: str) -> str:
-        return self._delegation._captured_child_root_id(child_session_id)
-
     def captured_child_root_id(self, session_id: str) -> str:
-        return self._delegation._captured_child_root_id(session_id)
+        return self._delegation.captured_child_root_id(session_id)
 
     def raw_birth_record(self, session_id: str) -> Mapping[str, object] | None:
         return self._delegation._birth_record(session_id)

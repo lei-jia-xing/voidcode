@@ -637,7 +637,7 @@ class _DelegationSpawn(_DelegationPublication):
         run_id = ""
         budget_exhaustion: BudgetExhaustion | None = None
         try:
-            root_id = self._captured_child_root_id(child_id)
+            root_id = self.captured_child_root_id(child_id)
             result = self.core.run_internal(
                 prompt,
                 session_id=child_id,

@@ -54,7 +54,7 @@ def _target(uri: str, caller: ResourceReadCaller) -> Path | None:
 def _partial_reason(missing: tuple[str, ...], *, limit: int | None = None, skipped: int = 0) -> str | None:
     notes: list[str] = []
     if limit is not None:
-        notes.append(f"File limit reached ({limit}). Narrow the directory.")
+        notes.append(f"File limit reached ({limit}). Results are incomplete. Narrow the directory or use grep with include/exclude.")
     if missing:
         languages = ", ".join(missing[:6]) + (" and others" if len(missing) > 6 else "")
         notes.append(f"Skipped files without local grammars ({languages}).")
@@ -84,17 +84,18 @@ class _Scope:
 
 
 def _make_sym_reader(cfg: RepoMapConfig) -> ResourceReader:
-    def scope(uri: str, caller: ResourceReadCaller) -> _Scope | None:
-        root = _target(uri, caller)
+    def scope(request: ResourceReadRequest | ResourceSearchRequest, caller: ResourceReadCaller) -> _Scope | None:
+        root = _target(request.uri, caller)
         if root is None:
             return None
         missing: set[str] = set()
-        candidates = sources(root, caller, respect_gitignore=cfg.respect_gitignore, missing=missing)
+        filters = request if isinstance(request, ResourceSearchRequest) else None
+        candidates = sources(root, caller, respect_gitignore=cfg.respect_gitignore, missing=missing, request=filters)
         files = tuple(islice(candidates, cfg.max_files + 1))
         return _Scope(files[: cfg.max_files], tuple(sorted(missing)), len(files) > cfg.max_files, root.is_file())
 
     def read_sym(request: ResourceReadRequest, caller: ResourceReadCaller, _services: ResourceReaderServices) -> ResourcePage | None:
-        target = scope(request.uri, caller)
+        target = scope(request, caller)
         if target is None:
             return None
         limit = min(request.limit or 2000, 2000)
@@ -119,7 +120,7 @@ def _make_sym_reader(cfg: RepoMapConfig) -> ResourceReader:
         return replace(page, partial_reason=_partial_reason(tuple(sorted(missing)))) if missing else page
 
     def search_sym(request: ResourceSearchRequest, caller: ResourceReadCaller, _services: ResourceReaderServices) -> ResourceSearchPage | None:
-        target = scope(request.uri, caller)
+        target = scope(request, caller)
         if target is None:
             return None
         skipped = 0
@@ -148,6 +149,7 @@ def _make_sym_reader(cfg: RepoMapConfig) -> ResourceReader:
         enumerate=enumerate_sym,
         search=search_sym,
         pattern_filter=True,
+        search_path_filter=True,
     )
 
 

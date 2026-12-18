@@ -86,7 +86,7 @@ class _DelegationPublication(_DelegationDelivery):
             notice_root_id: str | None = None
             notice_id: str | None = None
             if notify:
-                notice_root_id = self._captured_child_root_id(child_id)
+                notice_root_id = self.captured_child_root_id(child_id)
                 notice_id = child_completion_notice_id(parent_session_id, logical_child_id, run_id)
             payload = self.child_fact_payload(
                 child_id,

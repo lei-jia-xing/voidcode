@@ -24,6 +24,7 @@ class CoreMcpProcessServices:
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
         live_stdio: bool = False,
+        persist_stdout: bool = True,
     ) -> ProcessHandle:
         identifier = process_id or f"mcp-test-{len(self.registry.list_background(owner=self.owner, session_id=self.session_id))}"
         self.root.mkdir(parents=True, exist_ok=True)
@@ -39,6 +40,7 @@ class CoreMcpProcessServices:
             process_id=identifier,
             service=True,
             live_stdio=live_stdio,
+            persist_stdout=persist_stdout,
         )
 
     def spawn_query_service_process(
@@ -49,8 +51,9 @@ class CoreMcpProcessServices:
         env: Mapping[str, str] | None = None,
         process_id: str | None = None,
         live_stdio: bool = False,
+        persist_stdout: bool = True,
     ) -> ProcessHandle:
-        return self.spawn_service_process(argv, cwd=cwd, env=env, process_id=process_id, live_stdio=live_stdio)
+        return self.spawn_service_process(argv, cwd=cwd, env=env, process_id=process_id, live_stdio=live_stdio, persist_stdout=persist_stdout)
 
     def spawn_process(
         self,

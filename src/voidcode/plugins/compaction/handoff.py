@@ -141,7 +141,7 @@ def _collect_touched_files(services: PluginServices) -> tuple[tuple[str, ...], t
         for fact in page.facts:
             if not isinstance(fact, InvocationFinishedFact):
                 continue
-            for change in fact.changes:
+            for change in fact.changes or ():
                 if change.path and change.path not in modified_seen:
                     modified_seen.add(change.path)
                     modified.append(change.path)

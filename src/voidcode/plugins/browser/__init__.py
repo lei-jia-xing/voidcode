@@ -9,6 +9,7 @@ import threading
 from collections.abc import Mapping
 from concurrent.futures import CancelledError
 from dataclasses import dataclass, field
+from time import monotonic
 from typing import ClassVar, Literal
 
 from voidcode.sdk.invocation import ToolContext
@@ -71,23 +72,24 @@ def _failure(message: str, kind: ToolDiagnosticKind, execution: ExecutionObserva
     return ToolFailure("browser", message, output=TextOutput(message), diagnostics=ToolDiagnostics(kind=kind, summary=message), execution=execution)
 
 
-def _exchange(transport: ServiceProcessTransport, args: Action, timeout: int) -> Reply:
+def _exchange(transport: ServiceProcessTransport, args: Action, timeout: float) -> Reply:
+    deadline = monotonic() + timeout
     data = ACTIONS.dump_json(args) + b"\n"
-    timer = threading.Timer(timeout, transport.close)
-    timer.start()
-    try:
-        if transport.write(data) != len(data):
-            raise OSError("incomplete browser request")
-        frame = bytearray()
-        while chunk := transport.read(65536):
-            frame.extend(chunk)
-            if len(frame) > MAX_FRAME_BYTES + 1:
-                raise ValueError("oversized browser response")
-            if frame.endswith(b"\n"):
-                return REPLIES.validate_json(frame)
-        raise OSError("browser disconnected")
-    finally:
-        timer.cancel()
+    if transport.write(data) != len(data):
+        raise OSError("incomplete browser request")
+    frame = bytearray()
+    while True:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("browser response timed out")
+        chunk = transport.read(65536, timeout_seconds=remaining)
+        if not chunk:
+            raise OSError("browser disconnected")
+        frame.extend(chunk)
+        if len(frame) > MAX_FRAME_BYTES + 1:
+            raise ValueError("oversized browser response")
+        if frame.endswith(b"\n"):
+            return REPLIES.validate_json(frame)
 
 
 def _result(reply: Reply, services: PluginServices) -> ToolResult:
@@ -146,6 +148,7 @@ class BrowserTool(PydanticTool[Action]):
                         [sys.executable, "-I", "-u", "-m", "voidcode.plugins.browser.worker", self._config.model_dump_json()],
                         env={key: os.environ[key] for key in ("PLAYWRIGHT_BROWSERS_PATH", "XDG_CACHE_HOME") if key in os.environ},
                         live_stdio=True,
+                        persist_stdout=False,
                     )
                 except OSError, ValueError:
                     return _failure(
@@ -159,12 +162,14 @@ class BrowserTool(PydanticTool[Action]):
                 reply = _exchange(transport, args, timeout + 5)
                 session.closed = args.action == "close" or (isinstance(reply, Failure) and reply.fatal)
                 return _result(reply, services)
-            except OSError, ValueError, CancelledError:
+            except (OSError, ValueError, CancelledError) as exc:
                 stopped = services.cancel_process(process_id)
-                session.closed = stopped
+                session.closed = True
                 observation = CONFIRMED_CANCELLED_STOP if stopped else UnconfirmedStop(cancellation_signalled=True)
-                if context.abort_signal is not None and context.abort_signal.cancelled:
+                if isinstance(exc, CancelledError) or (context.abort_signal is not None and context.abort_signal.cancelled):
                     return _failure("Browser action cancelled.", "tool_cancelled", observation)
+                if isinstance(exc, TimeoutError):
+                    return _failure("Browser response timed out. Action outcome unknown. Check before retrying.", "tool_execution_error", observation)
                 return _failure(
                     "Browser service lost or invalid reply. Action outcome unknown. Check before retrying.", "tool_execution_error", observation
                 )

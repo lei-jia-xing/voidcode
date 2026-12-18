@@ -67,7 +67,7 @@ class ModelQueryHost(Protocol):
     def reasoning_effort(self) -> ProviderReasoningEffort | None: ...
 
     @property
-    def abort_signal(self) -> Cancellation: ...
+    def default_abort(self) -> Cancellation: ...
 
     def ensure_open(self) -> None: ...
 
@@ -256,7 +256,7 @@ class ModelQueryRuntime:
 
     def _abort_signal(self, abort_signal: ProviderAbortSignal | None) -> ProviderAbortSignal:
         """Use the invoking lease's signal, falling back to the core-wide default."""
-        return self._host.abort_signal if abort_signal is None else abort_signal
+        return self._host.default_abort if abort_signal is None else abort_signal
 
     def _commit_usage(
         self,

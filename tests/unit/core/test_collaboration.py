@@ -1506,6 +1506,7 @@ def test_startup_recovery_does_not_start_an_explicitly_cancelled_reservation(
             child = core.spawn_child(parent, "cancelled child", notify_on_completion=False)
         assert core.cancel_child(parent, child, reason="pre-start cancel") is True
         assert core.session(child).status is SessionStatus.INTERRUPTED
+        assert core.plugin_runtime.fact_page(child, 0, 100).facts == ()
         cancel_run_id = core.session(child).run_id
         core.close()
         discard_core(core)
@@ -1514,6 +1515,7 @@ def test_startup_recovery_does_not_start_an_explicitly_cancelled_reservation(
         reopened.recover_unstarted_child_drivers()
         cancelled_now = reopened.session(child)
         assert (cancelled_now.status, cancelled_now.run_id) == (SessionStatus.INTERRUPTED, cancel_run_id)
+        assert reopened.plugin_runtime.fact_page(child, 0, 100).facts == ()
         assert len(server.requests) == 0, "the cancelled reservation never dispatched a provider turn"
         assert _child_facts(reopened, parent) == [], "a pre-start cancel publishes no fabricated run fact"
 
@@ -1567,10 +1569,13 @@ def test_recovery_publication_surfaces_provider_result_decode_failure(
     with loopback_server(replies) as server:
         core = _open(tmp_path, server)
         parent = core.create_session("parent").session_id
+        publication_attempted = threading.Event()
         with monkeypatch.context() as patch:
-            patch.setattr(core.delegation, "publish_child_terminal", lambda *args, **kwargs: None)
+            patch.setattr(core.delegation, "publish_child_terminal", lambda *args, **kwargs: publication_attempted.set())
             child = core.spawn_child(parent, "child prompt", notify_on_completion=False)
-            _wait_for(lambda: core.session(child).status == "completed", what="the child's terminal commit")
+            # The terminal commit can be visible before the driver calls the stub.
+            assert publication_attempted.wait(timeout=15)
+            assert core.session(child).status == "completed"
             run_id = core.session(child).run_id
             assert run_id is not None
             assert _child_facts(core, parent) == []
@@ -1615,7 +1620,7 @@ def test_child_without_captured_root_fails_publication_visibly(
         def _missing_root(child_id: str) -> str:
             raise StoreConflict(f"child {child_id!r} has no captured root action identity")
 
-        monkeypatch.setattr(core.delegation, "_captured_child_root_id", _missing_root)
+        monkeypatch.setattr(core.delegation, "captured_child_root_id", _missing_root)
         with pytest.raises(StoreConflict, match="no captured root action identity"):
             core.recover_child_publications()
         assert _child_facts(core, parent) == []

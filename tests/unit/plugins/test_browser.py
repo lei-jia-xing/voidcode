@@ -105,6 +105,7 @@ def _worker(monkeypatch: pytest.MonkeyPatch, script: str) -> None:
     def substitute(services, argv, **kwargs):
         assert argv[1:5] == ["-I", "-u", "-m", "voidcode.plugins.browser.worker"]
         assert kwargs["live_stdio"]
+        assert kwargs["persist_stdout"] is False
         return spawn(services, [sys.executable, "-I", "-u", "-c", script, argv[-1]], **kwargs)
 
     monkeypatch.setattr(RuntimeServices, "spawn_query_service_process", substitute)
@@ -124,6 +125,31 @@ runpy.run_module('voidcode.plugins.browser.worker', run_name='__main__')
         assert isinstance(failure, ToolFailure)
         assert failure.diagnostics.kind == "tool_environment_error"
         assert "playwright install chromium" in failure.error
+
+
+def test_slow_browser_chunks_share_one_deadline_and_retire_the_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _worker(
+        monkeypatch,
+        """
+import sys, time
+sys.stdin.readline()
+print('{"kind":"page","url":"https://example.org","text":"ready"}')
+sys.stdin.readline()
+print("console\\tstarted", file=sys.stderr)
+for part in ('{"kind":"page",', '"url":"https://example.org",', '"text":"late"}\\n'):
+    time.sleep(2.5)
+    sys.stdout.write(part)
+""",
+    )
+    with _runtime(tmp_path, timeout_seconds=1) as runtime:
+        assert isinstance(_invoke(runtime, "navigate", url="https://example.org"), ToolSuccess)
+        failure = _invoke(runtime, "click", selector="#go")
+        assert isinstance(failure, ToolFailure) and "timed out" in failure.error
+        assert failure.execution.execution_stopped
+        assert isinstance(_invoke(runtime, "snapshot"), ToolFailure)
+        (job,) = runtime.processes.list_background(owner="browser", session_id="one")
+        assert not job.running and Path(job.stdout_path).read_bytes() == b""
+        assert "started" in _read(runtime, "console://").output.text
 
 
 def test_cancel_reused_browser_terminates_the_service_and_never_replays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -236,7 +262,9 @@ def test_chromium_navigation_actions_logs_and_screenshot(tmp_path: Path) -> None
                 )
             assert not clipped and ref.uri in summary
             assert len(images) == 1 and images[0].artifact_id == ref.sha256 and images[0].media_type == "image/png"
-            assert len(runtime.processes.list_background(owner="browser", session_id="one")) == 1
+            (job,) = runtime.processes.list_background(owner="browser", session_id="one")
+            assert Path(job.stdout_path).stat().st_size == 0
+            assert Path(job.stderr_path).stat().st_size > 0
             assert isinstance(_invoke(runtime, "snapshot", session_id="two"), ToolFailure)
             assert isinstance(_read(runtime, "console://", session_id="two"), ToolFailure)
             assert "clicked" in _read(runtime, "console://", offset=2).output.text

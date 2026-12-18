@@ -43,10 +43,6 @@ class ResultProjector:
             raise FileNotFoundError(f"artifact is not stored: {digest}") from exc
         return ArtifactPage(ArtifactReference(digest, total, media_type), offset, data, eof)
 
-    def read(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
-        """Read immutable workspace artifact bytes, never a caller-supplied path."""
-        return self.page(sha256, offset, limit)
-
     def persist(self, result: ToolResult, *, force: bool) -> tuple[ToolResult, int]:
         """Publish canonical JSON before any compact event can refer to it; never hash a self-reference."""
         result = replace(result, result_reference=None)

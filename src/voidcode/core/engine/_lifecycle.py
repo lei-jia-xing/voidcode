@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Generator, Mapping, Sequence
-from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
@@ -145,7 +145,7 @@ class CoreLifecycle:
             if self._closed or self._background_started:
                 return
             self._background_started = True
-            worker = threading.Thread(target=self._recover_pending_work, name="CoreStartupRecovery", daemon=True)
+            worker = threading.Thread(target=self._run_coordinator.recover_pending_work, name="CoreStartupRecovery", daemon=True)
             worker.start()
             self._background_workers.append(worker)
             self._background_workers.append(self._background.start())
@@ -166,7 +166,7 @@ class CoreLifecycle:
         self._process_host.stop_background()
 
     @contextmanager
-    def _session_lock(self, session_id: str, *, blocking: bool = True) -> Generator[None]:
+    def session_lock(self, session_id: str, *, blocking: bool = True) -> Generator[None]:
         """Serialize work of ONE session; different sessions never block each other."""
         with self._session_locks_guard:
             lock = self._session_locks.get(session_id)
@@ -318,21 +318,10 @@ class CoreLifecycle:
         target: CancelTarget = CURRENT,
     ) -> bool:
         """Signal the currently executing run and command invocations of one session."""
-        return self.cancel_session_run(session_id, reason, cause=cause, target=target)
-
-    def cancel_session_run(self, session_id: str, reason: str, *, cause: StopCause, target: CancelTarget) -> bool:
         return cancel_session_run(self, session_id, reason, cause=cause, target=target)
 
-    def _settle_parked_cancel(
-        self,
-        session_id: str,
-        reason: str,
-        cause: StopCause,
-        *,
-        expected_run_id: str | None = None,
-        is_bound: bool = False,
-    ) -> bool:
-        return settle_parked_cancel(self, session_id, reason, cause, expected_run_id=expected_run_id, is_bound=is_bound)
+    def settle_parked_cancel(self, session_id: str, reason: str, stop_cause: StopCause) -> None:
+        settle_parked_cancel(self, session_id, reason, stop_cause)
 
     def admits_fresh_work(self, session: SessionRecord) -> bool:
         """Whether a session accepts a fresh user turn or auto-driven follow-up work.
@@ -382,7 +371,7 @@ class CoreLifecycle:
     def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRecord:
         """Archive or restore a root session and its delegated descendants."""
         validated_session_id(session_id)
-        with self._session_lock(session_id, blocking=False), self._calls_lock:
+        with self.session_lock(session_id, blocking=False), self._calls_lock:
             self.ensure_open()
             root = self.session(session_id)
             if root.parent_session_id is not None:
@@ -396,7 +385,7 @@ class CoreLifecycle:
                     raise StoreConflict(f"session branch {session_id!r} has active work; settle it before archiving")
                 processes = self.plugin_runtime.processes
                 for member in (root, *self.store.descendant_sessions(session_id)):
-                    if self.has_abort(member.session_id) or processes.running_session_processes(member.session_id):
+                    if self._cancellations.has_abort(member.session_id) or processes.running_session_processes(member.session_id):
                         raise StoreConflict(f"session {member.session_id!r} has active work; settle it before archiving")
             record = self.store.set_session_archived(session_id, workspace=str(self.workspace), archived=archived)
         self.notify_commit()
@@ -404,8 +393,11 @@ class CoreLifecycle:
             self._background.notify()
         return record
 
-    def _create_session_row(self, session_id: str) -> SessionRecord:
+    def create_session(self, session_id: str | None = None) -> SessionRecord:
         """Create a session on the workspace's recorded revision, retrying if it moves first."""
+        self.ensure_open()
+        if session_id is None:
+            session_id = uuid4().hex
         for _attempt in range(3):
             recorded = self.store.workspace_current(str(self.workspace)) or self.revision_id
             try:
@@ -419,18 +411,12 @@ class CoreLifecycle:
             raise ValueError("session workspace or revision mismatch")
         session.require_unarchived()
 
-    def _check_expected_revision(self, expected_revision: str) -> None:
+    def check_expected_revision(self, expected_revision: str) -> None:
         """Bind a client action to the catalog generation it displayed."""
         if not isinstance(expected_revision, str) or not expected_revision.strip():
             raise InvalidRevision("expected_revision must be the revision the client displayed", expected_revision)
         if expected_revision != self.revision_id:
             raise StaleRevision(f"displayed catalog revision {expected_revision} is stale; refresh the catalog", expected_revision, self.revision_id)
-
-    def check_expected_revision(self, expected_revision: str) -> None:
-        self._check_expected_revision(expected_revision)
-
-    def session_lock(self, session_id: str, *, blocking: bool = True) -> AbstractContextManager[None]:
-        return self._session_lock(session_id, blocking=blocking)
 
     @property
     def session_locks_guard(self) -> Lock:
@@ -533,10 +519,6 @@ class CoreLifecycle:
         return provider_name, model_name
 
     @property
-    def abort_signal(self) -> Cancellation:
-        return self._abort
-
-    @property
     def cancellations(self) -> CancellationCoordinator:
         return self._cancellations
 
@@ -548,20 +530,8 @@ class CoreLifecycle:
     def default_abort(self) -> Cancellation:
         return self._abort
 
-    def register_run(self, session_id: str, run_id: str | None, abort: Cancellation) -> None:
-        self._cancellations.register_run(session_id, run_id, abort)
-
-    def unregister_run(self, session_id: str) -> None:
-        self._cancellations.unregister_run(session_id)
-
-    def has_abort(self, session_id: str) -> bool:
-        return self._cancellations.has_abort(session_id)
-
     def active_abort(self, session_id: str) -> Cancellation | None:
         return self._cancellations.active_abort(session_id)
-
-    def reset_abort(self) -> None:
-        self._abort.set_cancelled(False)
 
     @contextmanager
     def activation_fence(self) -> Generator[None]:
@@ -586,6 +556,3 @@ class CoreLifecycle:
     def install_snapshot(self, snapshot: CapabilityGeneration) -> None:
         with self._calls_lock:
             self._snapshot = snapshot
-
-    def _recover_pending_work(self) -> None:
-        self._run_coordinator.recover_pending_work()

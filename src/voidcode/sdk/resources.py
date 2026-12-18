@@ -200,15 +200,18 @@ class ResourceSchemeCaps:
     detail: str
     inventory_uri: str | None = None
     pattern_filter: bool = False
+    search_path_filter: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.scheme, str) or _READER_SCHEME_PATTERN.fullmatch(self.scheme) is None:
             raise ValueError(f"invalid resource scheme: {self.scheme!r}")
-        for name in ("enumerable", "searchable", "line_paging", "byte_paging", "pattern_filter"):
+        for name in ("enumerable", "searchable", "line_paging", "byte_paging", "pattern_filter", "search_path_filter"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"resource scheme capabilities {name} must be a boolean")
         if self.pattern_filter and not self.enumerable:
             raise ValueError("resource scheme capabilities pattern_filter requires enumerable=True")
+        if self.search_path_filter and not self.searchable:
+            raise ValueError("resource scheme capabilities search_path_filter requires searchable=True")
         if self.inventory_uri is not None and (not isinstance(self.inventory_uri, str) or not self.inventory_uri.startswith(f"{self.scheme}://")):
             raise ValueError("resource capabilities inventory_uri must be None or a URI in this scheme")
         if not isinstance(self.detail, str) or not self.detail.strip():
@@ -296,6 +299,8 @@ class ResourceSearchRequest:
     ignore_case: bool = False
     offset: int = 1
     limit: int | None = None
+    include: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _validate_resource_uri(self.uri)
@@ -308,7 +313,10 @@ class ResourceSearchRequest:
             raise ValueError("resource search offset must be a positive integer")
         if self.limit is not None and (type(self.limit) is not int or not 1 <= self.limit <= MAX_RESOURCE_PAGE_ITEMS):
             raise ValueError(f"resource search limit must be between 1 and {MAX_RESOURCE_PAGE_ITEMS} or None")
-        _validate_resource_text_payload((self.uri, self.pattern), name="resource search request")
+        for name, patterns in (("include", self.include), ("exclude", self.exclude)):
+            if not isinstance(patterns, tuple) or not all(isinstance(item, str) and item.strip() for item in patterns):
+                raise ValueError(f"resource search {name} must be a tuple of non-empty path patterns")
+        _validate_resource_text_payload((self.uri, self.pattern, *self.include, *self.exclude), name="resource search request")
 
     @property
     def scheme(self) -> str:
@@ -541,6 +549,7 @@ class ResourceReader:
     enumerate: Callable[[ResourceEnumRequest, ResourceReadCaller, ResourceReaderServices], ResourceEnumPage | None] | None = None
     search: Callable[[ResourceSearchRequest, ResourceReadCaller, ResourceReaderServices], ResourceSearchPage | None] | None = None
     pattern_filter: bool = False
+    search_path_filter: bool = False
 
     capabilities: ResourceSchemeCaps = field(init=False, repr=False)
 
@@ -559,8 +568,18 @@ class ResourceReader:
             enumerable=self.enumerate is not None,
             searchable=self.search is not None,
             pattern_filter=self.pattern_filter,
+            search_path_filter=self.search_path_filter,
         )
         object.__setattr__(self, "capabilities", caps)
+
+    def require_search(
+        self, request: ResourceSearchRequest
+    ) -> Callable[[ResourceSearchRequest, ResourceReadCaller, ResourceReaderServices], ResourceSearchPage | None]:
+        if self.search is None:
+            raise ResourceUnsupported(f"resource scheme {self.scheme!r} does not support search")
+        if (request.include or request.exclude) and not self.search_path_filter:
+            raise ResourceUnsupported(f"resource scheme {self.scheme!r} does not support include/exclude path filters")
+        return self.search
 
 
 class _UnsetType:

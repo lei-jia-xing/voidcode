@@ -109,7 +109,7 @@ class ToolExecutionHost(Protocol):
     def prepare_report(self, result: ToolResult) -> tuple[ToolResult, int, bool]: ...
 
 
-def merge_result_changes(result: ToolResult, staged_observations: tuple[Change, ...]) -> ToolResult:
+def merge_result_changes(result: ToolResult, staged_observations: tuple[Change, ...] | None) -> ToolResult:
     """Merge runtime-observed host changes into ``result.changes`` idempotently."""
     if not staged_observations:
         return result

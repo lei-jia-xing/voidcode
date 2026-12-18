@@ -90,7 +90,7 @@ class _DelegationCancellation(_DelegationSpawn):
                     if (self.core.store.session(node_id).run_id or None) != observed_run:
                         moved.append(node_id)
                         continue
-                stopped = self.core.cancel_session_run(node_id, reason, cause="owner_cancel", target=RUN_BOUND(observed_run))
+                stopped = self.core.cancel_session(node_id, reason, cause="owner_cancel", target=RUN_BOUND(observed_run))
                 if not stopped and (self.core.store.session(node_id).run_id or None) != observed_run:
                     # The bound signal refused: a newer run claimed after the
                     # pre-signal read. It was never signalled; report distinctly.
