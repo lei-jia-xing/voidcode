@@ -29,12 +29,11 @@ from voidcode.sdk.tools import (
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
 from ._resource_access import resource_page
+from ._search import search_files
 from .gitignore import GitIgnoreMatcher
 from .paths import (
     LOCAL_URI_PREFIX,
     MAX_RESULT_LIMIT,
-    has_hidden_component,
-    is_default_ignored,
     matches_path_filters,
     parse_local_relative,
     resolve_target_path,
@@ -175,57 +174,6 @@ class GrepTool(PydanticTool[GrepArgs]):
         effects=frozenset({ToolEffect.READ}),
         path_argument_keys=("path",),
     )
-
-    @staticmethod
-    def _iter_targets(
-        root: Path,
-        *,
-        project_root: Path,
-        context: ToolContext,
-        include: list[str] | None,
-        exclude: list[str] | None,
-        include_hidden: bool = True,
-        gitignore: GitIgnoreMatcher | None = None,
-    ) -> Iterator[Path]:
-        if context.abort_signal is not None and context.abort_signal.cancelled:
-            return
-        if root.is_file():
-            relative = root.relative_to(project_root).as_posix() if root.is_relative_to(project_root) else root.as_posix()
-            if matches_path_filters(relative, include=include, exclude=exclude):
-                yield root
-            return
-
-        def fail_walk(error: OSError) -> None:
-            raise error
-
-        for directory, dirnames, filenames in root.walk(top_down=True, on_error=fail_walk):
-            if context.abort_signal is not None and context.abort_signal.cancelled:
-                return
-            directory_relative = directory.relative_to(project_root)
-            # Default-ignore names are judged below the requested root, so an explicit
-            # ``path`` naming one is honored; gitignore rules stay project-relative.
-            dirnames[:] = sorted(
-                name
-                for name in dirnames
-                if not is_default_ignored((directory / name).relative_to(root), is_directory=True)
-                and (include_hidden or not has_hidden_component(directory_relative / name))
-                and (gitignore is None or not gitignore.is_ignored((directory_relative / name).as_posix(), is_directory=True))
-            )
-            for name in sorted(filenames):
-                if context.abort_signal is not None and context.abort_signal.cancelled:
-                    return
-                candidate = directory / name
-                if not candidate.is_file():
-                    continue
-                rel_path = candidate.relative_to(project_root)
-                rel = rel_path.as_posix()
-                if not include_hidden and has_hidden_component(rel_path):
-                    continue
-                if gitignore is not None and gitignore.is_ignored(rel, is_directory=False):
-                    continue
-                if not matches_path_filters(rel, include=include, exclude=exclude):
-                    continue
-                yield candidate
 
     @staticmethod
     def _iter_matches(
@@ -516,12 +464,10 @@ class GrepTool(PydanticTool[GrepArgs]):
             effective_root = candidate if is_external and candidate.is_dir() else workspace_root
             gitignore = GitIgnoreMatcher.load(effective_root) if args.respect_gitignore else None
         pattern = self._compile_pattern(args)
-        targets = self._iter_targets(
+        targets = search_files(
             candidate,
             project_root=effective_root,
-            context=context,
-            include=args.include,
-            exclude=args.exclude,
+            signal=context.abort_signal,
             include_hidden=args.include_hidden,
             gitignore=gitignore,
         )
@@ -537,15 +483,17 @@ class GrepTool(PydanticTool[GrepArgs]):
         is_directory_search = candidate.is_dir()
         try:
             for target in targets:
+                if not matches_path_filters(target.relative, include=args.include, exclude=args.exclude):
+                    continue
                 files_scanned += 1
-                if is_local and resolved_local is not None:
-                    file_display = f"{LOCAL_URI_PREFIX}{target.relative_to(resolved_local).as_posix()}"
+                if is_local:
+                    file_display = f"{LOCAL_URI_PREFIX}{target.relative}"
                 elif is_external:
-                    file_display = str(target.resolve())
+                    file_display = str(target.path.resolve())
                 else:
-                    file_display = target.relative_to(workspace_root).as_posix()
+                    file_display = target.relative
                 try:
-                    for match in self._iter_matches(target, relative_path=file_display, pattern=pattern, args=args, invocation=context):
+                    for match in self._iter_matches(target.path, relative_path=file_display, pattern=pattern, args=args, invocation=context):
                         result_index += 1
                         if result_index < args.offset:
                             continue

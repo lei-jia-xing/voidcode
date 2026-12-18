@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import heapq
-import stat
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
-from itertools import takewhile
-from pathlib import Path, PurePath
+from pathlib import Path
 from typing import ClassVar
 
 from pydantic import Field, ValidationInfo, field_validator
@@ -30,13 +28,11 @@ from voidcode.sdk.tools import (
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
 from ._resource_access import resource_page
+from ._search import search_files
 from .gitignore import GitIgnoreMatcher
 from .paths import (
-    DEFAULT_IGNORE_PATTERNS,
     LOCAL_URI_PREFIX,
     MAX_RESULT_LIMIT,
-    full_match_path,
-    has_hidden_component,
     parse_local_relative,
     resolve_workspace_path,
 )
@@ -140,77 +136,26 @@ class GlobTool(PydanticTool[GlobArgs]):
         limit: int = LIMIT,
     ) -> tuple[list[str], bool, str | None]:
         """Return the newest project-relative paths, breaking mtime ties by path."""
-        search_prefix = search_dir.relative_to(project_root)
         selected: list[tuple[float, str]] = []
         truncated = False
         search_error = None
-
-        def fail_walk(error: OSError) -> None:
-            raise error
-
-        # A literal prefix such as logs/ explicitly opts into that ignored directory.
-        explicit_prefix = tuple(takewhile(lambda part: not any(ch in part for ch in "*?["), PurePath(pattern).parts[:-1]))
-
-        def project_path(scanned: PurePath) -> PurePath:
-            return search_prefix / scanned if search_prefix.parts else scanned
-
-        def excluded(relative: PurePath, *, is_directory: bool) -> bool:
-            return (not include_hidden and has_hidden_component(relative)) or (
-                gitignore is not None and gitignore.is_ignored(relative.as_posix(), is_directory=is_directory)
-            )
-
-        def prune_directory(scanned: PurePath) -> bool:
-            # The top-down walk has already checked all parent directories.
-            if scanned.name in DEFAULT_IGNORE_PATTERNS and scanned.parts != explicit_prefix[: len(scanned.parts)]:
-                return True
-            return excluded(project_path(scanned), is_directory=True)
-
-        walk_root = search_dir
-        raw_parts = pattern.split("/")
-        literal_parts: list[str] = []
-        for part in raw_parts[:-1]:
-            if part in ("", ".", "..") or any(ch in part for ch in "*?[{"):
-                break
-            literal_parts.append(part)
-        if literal_parts:
-            narrowed = search_dir.joinpath(*literal_parts)
-            if narrowed.is_dir() and not narrowed.is_symlink():
-                if prune_directory(narrowed.relative_to(search_dir)):
-                    return [], False, None
-                walk_root = narrowed
-            elif not narrowed.exists():
-                return [], False, None
-
+        files = search_files(
+            search_dir,
+            project_root=project_root,
+            signal=context.abort_signal,
+            include_hidden=include_hidden,
+            gitignore=gitignore,
+            pattern=pattern,
+        )
         try:
-            if context.abort_signal is not None and context.abort_signal.cancelled:
-                return [], False, None
-            for directory, dirnames, filenames in walk_root.walk(on_error=fail_walk):
-                if context.abort_signal is not None and context.abort_signal.cancelled:
-                    return [], False, None
-                scanned_dir = directory.relative_to(search_dir)
-                dirnames[:] = sorted(name for name in dirnames if not prune_directory(scanned_dir / name))
-                for name in sorted(filenames):
-                    if context.abort_signal is not None and context.abort_signal.cancelled:
-                        return [], False, None
-                    scanned = scanned_dir / name
-                    if not full_match_path(scanned, pattern):
-                        continue
-                    relative = project_path(scanned)
-                    if excluded(relative, is_directory=False):
-                        continue
-                    try:
-                        metadata = (directory / name).stat()
-                    except OSError:
-                        continue
-                    if not stat.S_ISREG(metadata.st_mode):
-                        continue
-                    # The worst retained match is at the root of the bounded max-heap.
-                    entry = (-metadata.st_mtime, relative.as_posix())
-                    if len(selected) < limit:
-                        heapq.heappush_max(selected, entry)
-                    else:
-                        truncated = True
-                        heapq.heappushpop_max(selected, entry)
+            for file in files:
+                # The worst retained match is at the root of the bounded max-heap.
+                entry = (-file.mtime, file.relative)
+                if len(selected) < limit:
+                    heapq.heappush_max(selected, entry)
+                else:
+                    truncated = True
+                    heapq.heappushpop_max(selected, entry)
         except OSError as exc:
             search_error = str(exc)
         return [path for _, path in sorted(selected)], truncated, search_error

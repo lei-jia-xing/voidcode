@@ -388,6 +388,31 @@ def test_glob_and_grep_accept_explicit_null_path_as_workspace_root(tmp_path: Pat
     assert [match.file for match in grep_res.body.matches] == ["sample.txt"]
 
 
+def test_subdirectory_search_keeps_glob_and_grep_filter_roots_distinct(tmp_path: Path) -> None:
+    src = tmp_path / "src"
+    (src / "nested").mkdir(parents=True)
+    (tmp_path / ".gitignore").write_text("/src/nested/drop.py\n")
+    for name in ("keep.py", "drop.py", ".hidden.py"):
+        (src / "nested" / name).write_text("needle\n")
+
+    scope = {"path": "src", "respect_gitignore": True, "include_hidden": False}
+    glob = invoke(GlobTool(), tmp_path, {**scope, "pattern": "nested/*.py"})
+    grep = invoke(GrepTool(), tmp_path, {**scope, "pattern": "needle", "include": ["src/nested/*.py"]})
+    assert glob.body.matches == ("src/nested/keep.py",)
+    assert [match.file for match in grep.body.matches] == ["src/nested/keep.py"]
+    assert invoke(GlobTool(), tmp_path, {**scope, "pattern": "src/nested/*.py"}).body.matches == ()
+    assert invoke(GrepTool(), tmp_path, {**scope, "pattern": "needle", "include": ["nested/*.py"]}).body.matches == ()
+
+
+def test_grep_explicit_file_bypasses_directory_rules_and_obeys_filters(tmp_path: Path) -> None:
+    (tmp_path / ".gitignore").write_text("*.py\n")
+    (tmp_path / ".sample.py").write_text("needle\n")
+    args = {"path": ".sample.py", "pattern": "needle", "respect_gitignore": True, "include_hidden": False}
+    result = invoke(GrepTool(), tmp_path, args)
+    assert [match.file for match in result.body.matches] == [".sample.py"]
+    assert invoke(GrepTool(), tmp_path, {**args, "exclude": ["*.py"]}).body.matches == ()
+
+
 def test_glob_pattern_with_explicit_ignored_directory_prefix_finds_matches(tmp_path: Path) -> None:
     (tmp_path / "logs").mkdir()
     (tmp_path / "logs" / "run1.jsonl").write_text("{}\n", encoding="utf-8")
