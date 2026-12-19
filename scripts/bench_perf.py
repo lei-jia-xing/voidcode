@@ -18,7 +18,7 @@ from typing import TypedDict
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKER = Path(__file__).with_name("perf_workloads.py").resolve()
-GROUPS = ("cli", "core", "files", "runtime")
+DEFAULT_GROUPS = ("cli", "core", "files", "runtime")
 # Bump when changes to the fixture or timing boundaries invalidate old samples.
 SUITE_VERSION = 1
 type Samples = dict[str, list[float]]
@@ -144,7 +144,12 @@ def _summary(samples: Samples, baseline: dict[str, float] | None) -> Summary:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--group", action="append", choices=GROUPS, help="Repeat to select several groups. Defaults to all.")
+    parser.add_argument(
+        "--group",
+        action="append",
+        choices=(*DEFAULT_GROUPS, "history"),
+        help="Repeat to select several groups. The 50-turn history workload is opt-in.",
+    )
     parser.add_argument("--repeat", type=int, default=7, help="Recorded samples per group (default 7, use at least 20 for p95).")
     parser.add_argument("--warmup", type=int, default=1, help="Discarded samples per group (default 1).")
     parser.add_argument("--json", action="store_true", help="Print only the machine-readable report.")
@@ -162,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.output and args.baseline and args.output.resolve() == args.baseline.resolve():
         parser.error("--output must not overwrite --baseline")
 
-    groups = tuple(dict.fromkeys(args.group or GROUPS))
+    groups = tuple(dict.fromkeys(args.group or DEFAULT_GROUPS))
     try:
         baseline = _baseline(args.baseline) if args.baseline else None
         samples, reference = _collect(

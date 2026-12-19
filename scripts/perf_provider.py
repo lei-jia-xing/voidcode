@@ -1,4 +1,4 @@
-"""Local provider fixture for two governed read turns. Never contacts a model."""
+"""Local provider fixture for governed read turns. Never contacts a model."""
 
 from collections.abc import Mapping
 

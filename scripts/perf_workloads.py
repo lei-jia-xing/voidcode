@@ -11,6 +11,10 @@ import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from voidcode.core.engine import CoreResult
 
 
 @contextmanager
@@ -20,7 +24,7 @@ def _measure(times: dict[str, float], name: str) -> Generator[None]:
     times[name] = (time.perf_counter_ns() - start) / 1_000_000
 
 
-def core(root: Path) -> dict[str, float]:
+def _read_workspace(root: Path, *, turns: int) -> tuple[Path, Path]:
     ws, state = root / "workspace", root / "state"
     provider = ws / ".voidcode" / "plugins" / "perf"
     provider.mkdir(parents=True)
@@ -29,9 +33,18 @@ def core(root: Path) -> dict[str, float]:
         'schema_version = 1\n[model]\nmodel = "perf/offline"\n[providers.perf]\napi_key = "fixture"\nbase_url = "http://127.0.0.1:1"\n',
         encoding="utf-8",
     )
-    for i in (1, 2):
+    for i in range(1, turns + 1):
         (ws / f"input-{i}.txt").write_text(f"verified-{i}\n", encoding="utf-8")
+    return ws, state
 
+
+def _check_read(result: CoreResult, turn: int) -> None:
+    if result.status != "completed" or result.output != f"verified-{turn}":
+        raise RuntimeError(f"Read turn {turn} failed ({result.status}): {result.error or result.output}")
+
+
+def core(root: Path) -> dict[str, float]:
+    ws, state = _read_workspace(root, turns=2)
     times: dict[str, float] = {}
     with _measure(times, "import_cli"):
         importlib.import_module("voidcode.cli")
@@ -50,8 +63,7 @@ def core(root: Path) -> dict[str, float]:
         for i, label in enumerate(("first_read_turn", "next_read_turn"), start=1):
             with _measure(times, label):
                 result = app.run(f"Read input-{i}.txt", session_id=session.session_id, max_steps=2)
-            if result.status != "completed" or result.output != f"verified-{i}":
-                raise RuntimeError(f"{label} failed ({result.status}): {result.error or result.output}")
+            _check_read(result, i)
         closing = time.perf_counter_ns()
     times["close"] = (time.perf_counter_ns() - closing) / 1_000_000
     start = time.perf_counter_ns()
@@ -59,6 +71,22 @@ def core(root: Path) -> dict[str, float]:
         times["reopen"] = (time.perf_counter_ns() - start) / 1_000_000
         if reopened.command_catalog().revision_id != catalog.revision_id:
             raise RuntimeError("Reopening the fixture changed its revision")
+    return times
+
+
+def history(root: Path) -> dict[str, float]:
+    """Measure equal blocks of work as committed history accumulates in one session."""
+    from voidcode.bootstrap import open_core
+
+    ws, state = _read_workspace(root, turns=50)
+    times: dict[str, float] = {}
+    with open_core(ws, state_dir=state) as app:
+        session = app.create_session()
+        for start in range(1, 51, 10):
+            with _measure(times, f"turns_{start:02}_{start + 9:02}"):
+                for turn in range(start, start + 10):
+                    result = app.run(f"Read input-{turn}.txt", session_id=session.session_id, max_steps=2)
+                    _check_read(result, turn)
     return times
 
 
@@ -153,6 +181,6 @@ def runtime(root: Path) -> dict[str, float]:
 
 
 if __name__ == "__main__":
-    workload = {"core": core, "files": files, "runtime": runtime}[sys.argv[1]]
+    workload = {"core": core, "history": history, "files": files, "runtime": runtime}[sys.argv[1]]
     with tempfile.TemporaryDirectory() as directory:
         print(json.dumps(workload(Path(directory)), allow_nan=False))
