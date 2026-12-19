@@ -8,9 +8,6 @@ from typing import Literal
 from voidcode.sdk._client_rewind_models import IrreversibleEffectSummary
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.plugin import SessionForkContext, StateSchema
-from voidcode.sdk.services import (
-    EventView,
-)
 from voidcode.sdk.transcript import ContextHistory, TranscriptEntry, TranscriptPage
 
 from ..events import EventType
@@ -119,39 +116,6 @@ class PluginState(PluginRuntimeState):
             consumed += 1
             cursor = event.sequence
         return TranscriptPage(tuple(entries), cursor, len(source) > consumed, consumed)
-
-    def event_views(self, session_id: str, after: int, limit: int, include_payload: bool) -> tuple[EventView, ...]:
-        """One bounded page of a session's events; the payload budget is shared by the page."""
-        from voidcode.sdk.services import EventView as View
-
-        store = self.require_store()
-        views: list[EventView] = []
-        budget = 64 * 1024
-        sizes = store.event_payload_bytes(session_id, after_sequence=after, limit=limit)
-        for event in store.events(session_id, after_sequence=after, limit=limit):
-            payload_wire: dict[str, object] | None = None
-            truncated = False
-            if include_payload:
-                original_bytes = sizes[event.sequence]
-                if original_bytes > budget:
-                    truncated = True
-                    payload_wire = {"truncated": True, "original_bytes": original_bytes}
-                else:
-                    budget -= original_bytes
-                    payload_wire = json_wire_object(event.payload)
-            views.append(
-                View(
-                    sequence=event.sequence,
-                    event_type=event.event_type,
-                    run_id=event.run_id,
-                    revision_id=event.revision_id,
-                    source=event.source,
-                    actor=event.actor,
-                    payload=payload_wire,
-                    payload_truncated=truncated,
-                )
-            )
-        return tuple(views)
 
     def is_descendant(self, child: SessionRecord, caller_id: str) -> bool:
         """Whether the caller sits on the child's own parent chain (never a peer)."""

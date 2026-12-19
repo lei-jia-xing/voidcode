@@ -11,12 +11,16 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from ..events import EventType
 from ._database import _ConnectionStore, atomic_transaction
-from ._rows import _decode_checkpoint, _decode_event, _decode_usage_event, _decode_waiting_ask
+from ._rows import _decode_checkpoint, _decode_event, _decode_event_views, _decode_usage_event, _decode_waiting_ask
 from ._values import Checkpoint, ProviderUsageEventRow, SessionRecord, StoredEvent, WaitingAskPark
 from .session_queries import read_session
+
+if TYPE_CHECKING:
+    from ...sdk.services import EventView
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +85,23 @@ class _EventStreamMixin(_ConnectionStore):
             self._check_open()
             self.session(session_id)
             return _read_events(self._connection, session_id, after_sequence, limit, until_sequence)
+
+    def event_views(self, session_id: str, *, after_sequence: int, limit: int, payload_budget: int | None) -> tuple[EventView, ...]:
+        """Read a bounded page. Omit bodies that cannot fit even on an empty page."""
+        payload = "NULL" if payload_budget is None else "CASE WHEN payload_bytes <= :budget THEN payload_json END"
+        with self._lock:
+            self._check_open()
+            self.session(session_id)
+            rows = self._connection.execute(
+                f"""
+                SELECT sequence, event_type, run_id, revision_id, source, actor, payload_bytes, {payload}
+                FROM session_events
+                WHERE session_id = :session AND sequence > :after
+                ORDER BY sequence LIMIT :limit
+                """,
+                {"session": session_id, "after": after_sequence, "limit": limit, "budget": payload_budget},
+            )
+            return _decode_event_views(rows, payload_budget=payload_budget)
 
     def tail_window(self, session_id: str, *, after_sequence: int = 0, tail_limit: int) -> tuple[int, int]:
         """Return ``(start_after_sequence, skipped_events)`` covering at most the newest ``tail_limit`` events after ``after_sequence``."""

@@ -539,6 +539,47 @@ def _payload_of_size(size: int) -> dict[str, object]:
     return {"pad": "x" * pad}
 
 
+def test_event_views_read_headers_without_payloads_and_charge_only_returned_bytes(tmp_path: Path) -> None:
+    with SqliteStore(tmp_path / "views.db") as store:
+        rev = store.put_revision({})
+        store.record_workspace_revision("/ws", rev)
+        store.create_session("s", "/ws", rev)
+        payloads = ({"n": 1}, _payload_of_size(100), _payload_of_size(200), _payload_of_size(90), {"a": [1]})
+        store.commit_staged(
+            "s",
+            run_id="run",
+            revision_id=rev,
+            events=tuple(EventDraft("plugin.sample", "sample", "model", payload) for payload in payloads),
+            status=SessionStatus.COMPLETED,
+        )
+
+        def deny_payload(action: int, table: str | None, column: str | None, *_: object) -> int:
+            if action == sqlite3.SQLITE_READ and table == "session_events" and column == "payload_json":
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        store._connection.set_authorizer(deny_payload)
+        try:
+            headers = store.event_views("s", after_sequence=1, limit=2, payload_budget=None)
+        finally:
+            store._connection.set_authorizer(None)
+        assert [view.sequence for view in headers] == [2, 3]
+        assert all(view.payload is None and not view.payload_truncated for view in headers)
+        assert (headers[0].event_type, headers[0].run_id, headers[0].revision_id, headers[0].source, headers[0].actor) == (
+            "plugin.sample",
+            "run",
+            rev,
+            "sample",
+            "model",
+        )
+
+        first, oversized, too_late, last = store.event_views("s", after_sequence=1, limit=4, payload_budget=109)
+        assert first.payload == payloads[1] and not first.payload_truncated
+        assert oversized.payload_truncated and oversized.payload == {"truncated": True, "original_bytes": 200}
+        assert too_late.payload_truncated and too_late.payload == {"truncated": True, "original_bytes": 90}
+        assert last.payload == {"a": (1,)} and not last.payload_truncated
+
+
 def test_commit_staged_rejects_oversized_event_payload_atomically(tmp_path: Path) -> None:
     """An event past the committed-event bound fails the whole commit visibly, writing nothing."""
     payload = _payload_of_size(MAX_COMMITTED_EVENT_BYTES + 1)

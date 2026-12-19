@@ -73,7 +73,9 @@ class ReadServices(ServiceLease):
             raise ValueError("after_sequence must be >= 0 and limit within 1..200")
         if type(include_payload) is not bool:
             raise ValueError("include_payload must be a boolean")
-        return self._runtime.event_views(lease.identity.session_id, after_sequence, limit, include_payload)
+        return self._runtime.require_store().event_views(
+            lease.identity.session_id, after_sequence=after_sequence, limit=limit, payload_budget=64 * 1024 if include_payload else None
+        )
 
     def session_info(self) -> SessionInfo:
         lease = self._active_lease()

@@ -19,7 +19,7 @@ after read-back. Without the normalization a JSON array decodes as a list and
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -52,7 +52,7 @@ from ._values import (
 if TYPE_CHECKING:
     from ...sdk.plugin import StateScope
     from ...sdk.provider import ProviderReasoningEffort
-    from ...sdk.services import PluginBudget, SessionInfo
+    from ...sdk.services import EventView, PluginBudget, SessionInfo
 
 
 class _SessionColumns(NamedTuple):
@@ -98,6 +98,17 @@ class _EventColumns(NamedTuple):
     actor: str
     revision_id: str
     payload_json: str
+
+
+class _EventViewColumns(NamedTuple):
+    sequence: int
+    event_type: str
+    run_id: str
+    revision_id: str
+    source: str
+    actor: str
+    payload_bytes: int
+    payload_json: str | None
 
 
 class _ProjectionColumns(NamedTuple):
@@ -354,10 +365,14 @@ def _decode_session_info(row: Sequence[Any]) -> SessionInfo:
     )
 
 
+def _check_event_type(event_type: str, sequence: int) -> None:
+    if event_type.startswith("core."):
+        _decode_closed_enum(EventType, event_type, field="event_type", record=f"event {sequence}")
+
+
 def _decode_event(row: Sequence[Any]) -> StoredEvent:
     cols = _EventColumns(*row)
-    if cols.event_type.startswith("core."):
-        _decode_closed_enum(EventType, cols.event_type, field="event_type", record=f"event {cols.sequence}")
+    _check_event_type(cols.event_type, cols.sequence)
     return StoredEvent(
         session_id=cols.session_id,
         sequence=cols.sequence,
@@ -368,6 +383,39 @@ def _decode_event(row: Sequence[Any]) -> StoredEvent:
         revision_id=cols.revision_id,
         payload=own_json_object(json.loads(cols.payload_json)),
     )
+
+
+def _decode_event_views(rows: Iterable[Sequence[Any]], *, payload_budget: int | None) -> tuple[EventView, ...]:
+    from ...sdk.services import EventView
+
+    views: list[EventView] = []
+    for row in rows:
+        cols = _EventViewColumns(*row)
+        _check_event_type(cols.event_type, cols.sequence)
+        payload = None
+        truncated = False
+        if payload_budget is not None:
+            if cols.payload_bytes > payload_budget:
+                payload = {"truncated": True, "original_bytes": cols.payload_bytes}
+                truncated = True
+            else:
+                if cols.payload_json is None:
+                    raise StorageError(f"event {cols.sequence} is missing its payload")
+                payload = json.loads(cols.payload_json)
+                payload_budget -= cols.payload_bytes
+        views.append(
+            EventView(
+                sequence=cols.sequence,
+                event_type=cols.event_type,
+                run_id=cols.run_id,
+                revision_id=cols.revision_id,
+                source=cols.source,
+                actor=cols.actor,
+                payload=payload,
+                payload_truncated=truncated,
+            )
+        )
+    return tuple(views)
 
 
 def _decode_role(value: str, *, record: str) -> ScheduledMessageRole:
