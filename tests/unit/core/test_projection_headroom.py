@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
+from unittest.mock import patch
 
 from tests.fixtures.narrowing import as_mapping
 from voidcode.bootstrap import bundled_sources, open_core
@@ -398,6 +399,20 @@ def test_rate_pairs_newest_same_model_dispatch_and_skips_other_models() -> None:
     assert measured_tokens_per_character(events, provider_name="headroom", model_name="tight") == 0.5
     assert measured_tokens_per_character(events, provider_name="headroom", model_name="other") == 0.5
     assert measured_tokens_per_character(events, provider_name="headroom", model_name="missing") is None
+
+
+def test_rate_only_decodes_windows_for_turns_with_input_usage() -> None:
+    events = [
+        _intent(1, "headroom", "tight", _window(1000)),
+        _turn(2, "headroom", "tight", 1, 250),
+        _intent(3, "headroom", "tight", _window(2000)),
+        _turn(4, "headroom", "tight", 3, None),
+        _intent(5, "headroom", "tight", _window(3000)),
+        _turn(6, "headroom", "tight", 5, 0),
+    ]
+    with patch.object(RequestWindow, "from_payload", wraps=RequestWindow.from_payload) as decode:
+        assert measured_tokens_per_character(events, provider_name="headroom", model_name="tight") == 0.25
+        decode.assert_called_once_with(events[0].payload["request_window"])
 
 
 def test_rate_skips_image_polluted_and_pre_inventory_windows() -> None:

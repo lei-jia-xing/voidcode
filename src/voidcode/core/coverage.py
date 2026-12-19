@@ -435,6 +435,18 @@ def measured_tokens_per_character(events: Sequence[CommittedEvent], *, provider_
         dispatch = payload.get("dispatch_sequence")
         if type(dispatch) is not int:
             continue
+        # A request window contains one segment per message in the entire dispatch.
+        # Only decode it for a turn that can actually supply a measurement.
+        result = payload.get("result")
+        if not isinstance(result, Mapping) or result.get("usage") is None:
+            continue
+        try:
+            turn = decode_provider_result(result)
+        except ValueError, KeyError, TypeError:
+            continue
+        tokens = None if turn.usage is None else turn.usage.input_tokens
+        if type(tokens) is not int or tokens <= 0:
+            continue
         intent_payload = intent_payloads.get(dispatch)
         if not isinstance(intent_payload, Mapping):
             continue
@@ -449,16 +461,6 @@ def measured_tokens_per_character(events: Sequence[CommittedEvent], *, provider_
             continue
         characters = window.total_characters
         if characters <= 0:
-            continue
-        result = payload.get("result")
-        if not isinstance(result, Mapping):
-            continue
-        try:
-            turn = decode_provider_result(result)
-        except ValueError, KeyError, TypeError:
-            continue
-        tokens = None if turn.usage is None else turn.usage.input_tokens
-        if type(tokens) is not int or tokens <= 0:
             continue
         return tokens / characters
     return None
