@@ -374,6 +374,16 @@ sibling, and unrelated sessions are refused).
 `read_session_history(..., page_bytes=8192)` requests a smaller page than the
 default 40 KiB bound; continue with the returned sequence/UTF-8 offset cursor,
 never reconstruct a cursor from trimmed display text.
+- `services.session_info().fork_origin` returns a `SessionForkOrigin` for a
+  rewound session, or `None` if it has no rewind source. Its `source_session_id`
+  identifies the immediate source and `through_sequence` is the inclusive cut.
+  Zero means the branch kept no source events. Delegation is tracked separately
+  by `parent_session_id`.
+- `services.read_events(include_payload=False)` reads up to 200 event headers
+  without fetching their JSON bodies. With payloads enabled, the page shares
+  a 64 KiB budget. Events too large for the remaining budget carry
+  `payload_truncated=True` and the original size. Smaller subsequent events
+  can still fit.
 - Cross-plugin descendant monitoring uses `list_descendants()` and the typed
   `DescendantNode` projection, not a concrete delegation-plugin import.
   `cancel_descendant_subtree(target, expected_run_id=...)` is a mutating,

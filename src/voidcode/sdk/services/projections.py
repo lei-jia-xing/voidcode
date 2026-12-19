@@ -374,6 +374,25 @@ class CancelSubtreeReceipt:
 
 
 @dataclass(frozen=True, slots=True)
+class SessionForkOrigin:
+    """The immediate source session and inclusive event cut of a rewind."""
+
+    source_session_id: str
+    through_sequence: int
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, object]) -> SessionForkOrigin:
+        source = payload.get("source_session_id")
+        through = payload.get("through_sequence")
+        if not isinstance(source, str) or not source or type(through) is not int or through < 0:
+            raise ValueError("invalid session rewind origin")
+        return cls(source, through)
+
+    def as_payload(self) -> dict[str, object]:
+        return {"source_session_id": self.source_session_id, "through_sequence": self.through_sequence}
+
+
+@dataclass(frozen=True, slots=True)
 class SessionInfo:
     """Neutral facts about one session, read as one row (never a scan).
 
@@ -397,6 +416,7 @@ class SessionInfo:
     chain_reserved: int | None = None
     budget: PluginBudget | None = None
     result_schema: Mapping[str, object] | None = None
+    fork_origin: SessionForkOrigin | None = None
 
     def __post_init__(self) -> None:
         if self.pending_approval is not None:
@@ -425,6 +445,8 @@ class SessionInfo:
         }
         if self.result_schema is not None:
             payload["result_schema"] = json_wire_object(self.result_schema)
+        if self.fork_origin is not None:
+            payload["fork_origin"] = self.fork_origin.as_payload()
         return payload
 
 

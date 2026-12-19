@@ -18,7 +18,7 @@ from voidcode.core.events import EventType
 from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore
 from voidcode.projections.trace import TraceProjector
 from voidcode.projections.usage import UsageProjector
-from voidcode.sdk import OverlayState, validate_reasoning_effort
+from voidcode.sdk import OverlayState, SessionForkOrigin, validate_reasoning_effort
 from voidcode.tui.local_client import CoreLocalClient
 
 
@@ -720,6 +720,17 @@ def test_session_rows_read_fork_origins_and_client_lineage(tmp_path: Path) -> No
         assert store.session_row("src-0000").forked_from_session_id is None
         fork = store.session_row("dst-0000")
         assert (fork.forked_from_session_id, fork.forked_through_sequence) == ("src-0000", 1)
+        assert store.session_info("src-0000", "tester").fork_origin is None
+        queries.clear()
+        store._connection.set_trace_callback(queries.append)
+        try:
+            info = store.session_info("dst-0000", "tester")
+        finally:
+            store._connection.set_trace_callback(None)
+        assert info.fork_origin == SessionForkOrigin("src-0000", 1)
+        assert len(queries) == 1
+        plan = store._connection.execute("EXPLAIN QUERY PLAN " + queries[0]).fetchall()
+        assert any("session_events_lookup_idx" in step[-1] for step in plan)
 
     core = Core(
         workspace=workspace,
@@ -745,6 +756,7 @@ def test_session_rows_read_fork_origins_and_client_lineage(tmp_path: Path) -> No
         receipt = core.rewind_session(src.session_id, before_sequence=1, new_session_id="tree-fork")
         assert receipt.session.forked_from_session_id == src.session_id
         assert receipt.session.forked_through_sequence == 0
+        assert core.store.session_info("tree-fork", "tester").fork_origin == SessionForkOrigin("tree-root", 0)
 
         client = CoreLocalClient(core, workspace=workspace)
         by_id = {row.session_id: row for row in client.list_sessions(limit=20)}

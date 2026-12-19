@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar
 from uuid import uuid4
@@ -29,7 +30,7 @@ from voidcode.sdk.hooks import (
     ToolIntent,
 )
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import PluginServices, StateConflict
+from voidcode.sdk.services import PluginServices, SessionForkOrigin, StateConflict
 from voidcode.sdk.tools import Change, ToolEffect
 from voidcode.sdk.ui import UiViewData
 
@@ -39,7 +40,6 @@ from .models import (
     CapturedPreImage,
     ChildSessionLink,
     DiskBaseline,
-    SessionForkLink,
     SnapshotExternalEntry,
     SnapshotFileEntry,
     SnapshotsConfig,
@@ -60,7 +60,6 @@ from .planner import (
     build_preview_ui,
     build_snapshots_overview_ui,
     plan_restore,
-    resolve_session_fork_link,
 )
 
 OWNER_ID = "snapshots"
@@ -127,17 +126,20 @@ class SnapshotsCoordinator:
     def observe(self, fact: PluginFact, context: ToolContext, services: PluginServices) -> None:
         """Persist CAS pre-images, child-spawn links, fork links, and external-command boundaries."""
         if isinstance(fact, RunRequestedFact):
-            self._record_fork_link_if_needed(services, fact.session_id)
+            origin = services.session_info().fork_origin
+            if origin is not None:
+                _mutate_workspace_state(
+                    services,
+                    max_entries=self._config.max_entries,
+                    transform=lambda state: state.with_fork(fact.session_id, origin),
+                )
             return
         if isinstance(fact, ChildSpawnedFact):
             _mutate_workspace_state(
                 services,
                 max_entries=self._config.max_entries,
-                transform=lambda state: SnapshotsState(
-                    schema_version=SCHEMA_VERSION,
-                    file_entries=state.file_entries,
-                    external_entries=state.external_entries,
-                    fork_links=state.fork_links,
+                transform=lambda state: replace(
+                    state,
                     child_links={
                         **state.child_links,
                         fact.child_session_id: ChildSessionLink(
@@ -145,7 +147,6 @@ class SnapshotsCoordinator:
                             parent_sequence=fact.event_sequence,
                         ),
                     },
-                    disk_baselines=state.disk_baselines,
                 ),
             )
             return
@@ -155,30 +156,6 @@ class SnapshotsCoordinator:
         if isinstance(fact, InvocationFinishedFact):
             captured = self._pop_pending(fact.session_id, fact.run_id, fact.tool_call_id or "")
             self._record_invocation(fact, context.workspace.resolve(), services, captured)
-
-    def _record_fork_link_if_needed(self, services: PluginServices, session_id: str) -> None:
-        state, _ = load_workspace_state(services)
-        if session_id in state.fork_links:
-            return
-        link = resolve_session_fork_link(services, session_id)
-        if link is None:
-            return
-        _mutate_workspace_state(
-            services,
-            max_entries=self._config.max_entries,
-            transform=lambda cur: (
-                cur
-                if session_id in cur.fork_links
-                else SnapshotsState(
-                    schema_version=SCHEMA_VERSION,
-                    file_entries=cur.file_entries,
-                    external_entries=cur.external_entries,
-                    fork_links={**cur.fork_links, session_id: link},
-                    child_links=cur.child_links,
-                    disk_baselines=cur.disk_baselines,
-                )
-            ),
-        )
 
     def _record_invocation(
         self,
@@ -208,14 +185,7 @@ class SnapshotsCoordinator:
                 if touched_paths and state.disk_baselines
                 else state.disk_baselines
             )
-            return SnapshotsState(
-                schema_version=SCHEMA_VERSION,
-                file_entries=files,
-                external_entries=externals,
-                fork_links=state.fork_links,
-                child_links=state.child_links,
-                disk_baselines=baselines,
-            )
+            return replace(state, file_entries=files, external_entries=externals, disk_baselines=baselines)
 
         _mutate_workspace_state(services, max_entries=self._config.max_entries, transform=_append)
 
@@ -371,6 +341,8 @@ def _mutate_workspace_state(
     for _attempt in range(3):
         current, version = load_workspace_state(services)
         updated = transform(current)
+        if updated is current:
+            return current
         try:
             save_workspace_state(services, updated, expected_version=version, max_entries=max_entries)
             return updated
@@ -379,21 +351,15 @@ def _mutate_workspace_state(
     raise RuntimeError("snapshots state conflicted repeatedly across concurrent updates")
 
 
-def _load_with_fork_backfill(services: PluginServices, target_session_id: str) -> SnapshotsState:
+def _load_with_fork_backfill(services: PluginServices, target_session_id: str) -> tuple[SnapshotsState, SessionForkOrigin | None]:
+    """Commands can run on a new branch before its first run observer has recorded the fork."""
     state, _ = load_workspace_state(services)
-    current_sid = services.session_info().session_id
-    if target_session_id == current_sid and target_session_id not in state.fork_links:
-        link = resolve_session_fork_link(services, target_session_id)
-        if link is not None:
-            return SnapshotsState(
-                schema_version=SCHEMA_VERSION,
-                file_entries=state.file_entries,
-                external_entries=state.external_entries,
-                fork_links={**state.fork_links, target_session_id: link},
-                child_links=state.child_links,
-                disk_baselines=state.disk_baselines,
-            )
-    return state
+    info = services.session_info()
+    if info.fork_origin is None or info.session_id in state.fork_links:
+        return state, None
+    if target_session_id == info.session_id:
+        state = state.with_fork(info.session_id, info.fork_origin)
+    return state, info.fork_origin
 
 
 def _format_plan_summary(plan: RestorePlan) -> str:
@@ -433,7 +399,7 @@ class _SnapshotsOverviewCommand(PydanticCommand[NoArguments]):
     )
 
     def _build_view(self, context: ToolContext, services: PluginServices) -> tuple[SnapshotsState, dict[str, object], UiViewData]:
-        state = _load_with_fork_backfill(services, context.session_id)
+        state, _ = _load_with_fork_backfill(services, context.session_id)
         fork_origin = state.fork_links.get(context.session_id)
         recent_file_count = 0
         recent_warnings = ()
@@ -515,7 +481,7 @@ class _SnapshotsPreviewCommand(PydanticCommand[SnapshotPreviewArgs]):
         services: PluginServices,
     ) -> CommandResult:
         target_sid = args.source_session_id or invocation.context.session_id
-        state = _load_with_fork_backfill(services, target_sid)
+        state, _ = _load_with_fork_backfill(services, target_sid)
         plan = plan_restore(
             invocation.context.workspace,
             state,
@@ -558,19 +524,7 @@ class _SnapshotsRestoreCommand(PydanticCommand[SnapshotRestoreArgs]):
     ) -> CommandResult:
         current_sid = invocation.context.session_id
         target_sid = args.source_session_id or current_sid
-        state = _load_with_fork_backfill(services, target_sid)
-        discovered_link: SessionForkLink | None = None
-        if current_sid not in state.fork_links:
-            discovered_link = resolve_session_fork_link(services, current_sid)
-            if discovered_link is not None and current_sid == target_sid:
-                state = SnapshotsState(
-                    schema_version=SCHEMA_VERSION,
-                    file_entries=state.file_entries,
-                    external_entries=state.external_entries,
-                    fork_links={**state.fork_links, current_sid: discovered_link},
-                    child_links=state.child_links,
-                    disk_baselines=state.disk_baselines,
-                )
+        state, discovered_link = _load_with_fork_backfill(services, target_sid)
         plan = plan_restore(
             invocation.context.workspace,
             state,
@@ -608,20 +562,10 @@ class _SnapshotsRestoreCommand(PydanticCommand[SnapshotRestoreArgs]):
         if applied_baselines or discovered_link is not None:
 
             def _record_restore(cur: SnapshotsState) -> SnapshotsState:
-                forks = (
-                    {**cur.fork_links, current_sid: discovered_link}
-                    if discovered_link is not None and current_sid not in cur.fork_links
-                    else cur.fork_links
-                )
-                baselines = {**cur.disk_baselines, **applied_baselines} if applied_baselines else cur.disk_baselines
-                return SnapshotsState(
-                    schema_version=SCHEMA_VERSION,
-                    file_entries=cur.file_entries,
-                    external_entries=cur.external_entries,
-                    fork_links=forks,
-                    child_links=cur.child_links,
-                    disk_baselines=baselines,
-                )
+                updated = cur.with_fork(current_sid, discovered_link)
+                if not applied_baselines:
+                    return updated
+                return replace(updated, disk_baselines={**cur.disk_baselines, **applied_baselines})
 
             _mutate_workspace_state(services, max_entries=self._max_entries, transform=_record_restore)
         return CommandResult(

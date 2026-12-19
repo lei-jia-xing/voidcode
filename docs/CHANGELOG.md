@@ -6,6 +6,11 @@ Historical verification entries describe the tree at the time. References to the
 
 ## Unreleased
 
+### Long sessions and rewind provenance
+
+- Plugins can read the immediate rewind source and inclusive event cut through `services.session_info().fork_origin`. The snapshots plugin uses this typed projection and keeps its existing on-disk state format.
+- `read_events(include_payload=False)` omits event bodies at the database. Context sizing skips historical request windows for turns without measured input tokens. The optional [history benchmark](testing.md#performance-measurements) measures 50 verified read turns in one session.
+
 ### Provider configuration and startup
 
 - The provider registry now selects the configuration model for each built-in provider. Admission validates configured entries and loads the model catalog on demand. The `voidcode.toml` format and plugin SDK are unchanged.

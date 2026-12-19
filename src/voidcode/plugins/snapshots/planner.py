@@ -14,14 +14,13 @@ from voidcode.sdk.services import (
     ArtifactReadStalled,
     ArtifactReference,
     ArtifactServices,
-    PluginServices,
+    SessionForkOrigin,
     read_artifact_bytes,
 )
 from voidcode.sdk.ui import UiNode, UiViewData, ViewAction
 
 from .models import (
     PlanStatus,
-    SessionForkLink,
     SnapshotExternalEntry,
     SnapshotFileEntry,
     SnapshotsState,
@@ -119,36 +118,6 @@ class RestoreReceipt:
             "uncaptured": list(self.uncaptured),
             "external_warnings": [warn.as_payload() for warn in self.external_warnings],
         }
-
-
-def resolve_session_fork_link(services: PluginServices, session_id: str) -> SessionForkLink | None:
-    """Locate ``core.session_rewound`` provenance on a derived session without decoding unrelated payloads."""
-    _ = session_id
-    after = 0
-    rewound_seq: int | None = None
-    while True:
-        page = services.read_events(after_sequence=after, limit=200, include_payload=False)
-        if not page:
-            break
-        for ev in page:
-            if ev.event_type == "core.session_rewound":
-                rewound_seq = ev.sequence
-        after = page[-1].sequence
-        if len(page) < 200:
-            break
-    if rewound_seq is None:
-        return None
-    full_page = services.read_events(after_sequence=max(0, rewound_seq - 1), limit=1, include_payload=True)
-    if not full_page or full_page[0].sequence != rewound_seq:
-        return None
-    payload = full_page[0].payload
-    if payload is None:
-        return None
-    src = payload.get("source_session_id")
-    seq = payload.get("through_sequence")
-    if isinstance(src, str) and src and type(seq) is int and seq >= 0:
-        return SessionForkLink(source_session_id=src, through_sequence=seq)
-    return None
 
 
 def _active_spans(state: SnapshotsState, *, session_id: str, through_sequence: int) -> tuple[tuple[str, int, int | None], ...]:
@@ -588,7 +557,7 @@ def build_snapshots_overview_ui(
     session_id: str,
     recent_file_count: int,
     recent_warnings: Sequence[ExternalToolWarning],
-    fork_origin: SessionForkLink | None = None,
+    fork_origin: SessionForkOrigin | None = None,
 ) -> UiViewData:
     """Build ``/snapshots`` overview UI for the current session or its recent fork source."""
     nodes: list[UiNode] = [

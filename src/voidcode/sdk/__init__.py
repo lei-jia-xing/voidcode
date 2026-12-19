@@ -255,6 +255,7 @@ _EXPORTS = {
     "QueryUnavailable": "services",
     "RawStreamCapture": "services",
     "ServiceProcessTransport": "services",
+    "SessionForkOrigin": "services",
     "SessionInfo": "services",
     "SessionUsageReport": "services",
     "StateServices": "services",

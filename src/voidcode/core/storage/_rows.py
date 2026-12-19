@@ -52,7 +52,7 @@ from ._values import (
 if TYPE_CHECKING:
     from ...sdk.plugin import StateScope
     from ...sdk.provider import ProviderReasoningEffort
-    from ...sdk.services import EventView, PluginBudget, SessionInfo
+    from ...sdk.services import EventView, PluginBudget, SessionForkOrigin, SessionInfo
 
 
 class _SessionColumns(NamedTuple):
@@ -85,6 +85,7 @@ class _SessionInfoTailColumns(NamedTuple):
     budget_max_total_tokens: int | None
     budget_max_cost_usd: float | None
     budget_max_elapsed_seconds: float | None
+    rewind_json: str | None
 
 
 class _EventColumns(NamedTuple):
@@ -328,6 +329,17 @@ def _decode_session(row: Sequence[Any]) -> SessionRecord:
     )
 
 
+def _decode_fork_origin(raw: str | None) -> SessionForkOrigin | None:
+    from ...sdk.services import SessionForkOrigin
+
+    if raw is None:
+        return None
+    payload = json.loads(raw)
+    if not isinstance(payload, Mapping):
+        raise ValueError("invalid session rewind origin")
+    return SessionForkOrigin.from_payload(payload)
+
+
 def _decode_session_info(row: Sequence[Any]) -> SessionInfo:
     """Map the session/checkpoint/budget join row onto the SDK's neutral facts."""
     from ...sdk.services import PluginBudget, SessionInfo
@@ -362,6 +374,7 @@ def _decode_session_info(row: Sequence[Any]) -> SessionInfo:
         chain_budget=tail.root_budget,
         chain_reserved=tail.root_reserved,
         budget=budget,
+        fork_origin=_decode_fork_origin(tail.rewind_json),
     )
 
 

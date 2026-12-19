@@ -119,8 +119,8 @@ class HistoryServices(Protocol):
     def session_info(self) -> SessionInfo:
         """Facts about the bound session: status, run, revision, lineage, approval, chain budget.
 
-        One row read of this session's own record; the chain budget it reports is the caller's
-        root chain, which is what bounds delegation and nested invocation.
+        ``fork_origin`` is the immediate rewind source, independent of the delegated parent.
+        The chain budget bounds delegation and nested invocation for the caller's root chain.
         """
         ...
 

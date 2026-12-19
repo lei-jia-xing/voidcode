@@ -4,7 +4,32 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from voidcode.plugins.snapshots.models import extract_candidate_paths, normalize_workspace_relative
+from tests.fixtures.fake_services import FakeServices
+from voidcode.plugins.snapshots.models import extract_candidate_paths, load_workspace_state, normalize_workspace_relative
+from voidcode.plugins.snapshots.snapshots_plugin import create_snapshots_plugin
+from voidcode.sdk import RunRequestedFact, SessionForkOrigin
+from voidcode.sdk.testing import make_tool_context
+
+
+def test_snapshots_record_fork_origin_once_without_replaying_events(tmp_path: Path) -> None:
+    services = FakeServices(session_id="derived", owner="snapshots", fork_origin=SessionForkOrigin("source", 0))
+    ctx = make_tool_context(workspace=tmp_path, session_id=services.session_id)
+    coordinator, _ = create_snapshots_plugin(None)
+    fact = RunRequestedFact(
+        session_id=ctx.session_id,
+        run_id=ctx.run_id,
+        revision_id=ctx.revision_id,
+        logical_turn=ctx.logical_turn,
+        event_sequence=2,
+        resumed=False,
+        trigger="user",
+    )
+    coordinator.observe(fact, ctx, services)
+    coordinator.observe(fact, ctx, services)
+    state, version = load_workspace_state(services)
+    assert version == 1
+    assert state.fork_links == {"derived": SessionForkOrigin("source", 0)}
+    assert state.as_payload()["fork_links"] == {"derived": {"source_session_id": "source", "through_sequence": 0}}
 
 
 def test_normalize_workspace_relative_decodes_local_file_uris_and_rejects_escapes(tmp_path: Path) -> None:

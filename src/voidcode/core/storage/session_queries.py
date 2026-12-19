@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from ..events import EventType
 from ._database import _ConnectionStore, open_read_only
-from ._rows import _decode_event, _decode_session, _decode_session_info
+from ._rows import _decode_event, _decode_fork_origin, _decode_session, _decode_session_info
 from ._values import SessionRecord, StoredEvent
 
 if TYPE_CHECKING:
@@ -24,12 +24,15 @@ _SESSION_COLUMNS = """
 """
 
 # The (session_id, event_type, sequence) index serves both ends of each stream.
+_FORK_ORIGIN = """
+    (SELECT payload_json FROM session_events e
+     WHERE e.session_id = s.session_id AND e.event_type = ? ORDER BY sequence DESC LIMIT 1)
+"""
 _SESSION_ROWS = f"""
     SELECT {_SESSION_COLUMNS}, created_at, updated_at,
            (SELECT payload_json FROM session_events e
             WHERE e.session_id = s.session_id AND e.event_type = ? ORDER BY sequence ASC LIMIT 1),
-           (SELECT payload_json FROM session_events e
-            WHERE e.session_id = s.session_id AND e.event_type = ? ORDER BY sequence DESC LIMIT 1)
+           {_FORK_ORIGIN}
     FROM sessions s
 """
 _ROW_EVENTS = (EventType.USER_MESSAGE, EventType.SESSION_REWOUND)
@@ -58,17 +61,6 @@ def _extract_summary(raw_payload_json: object) -> str | None:
     return None
 
 
-def _fork_origin(raw: str | None) -> tuple[str | None, int | None]:
-    if raw is None:
-        return None, None
-    payload = json.loads(raw)
-    if isinstance(payload, Mapping):
-        source, through = payload.get("source_session_id"), payload.get("through_sequence")
-        if isinstance(source, str) and source and type(through) is int and through >= 0:
-            return source, through
-    raise ValueError("invalid session rewind origin")
-
-
 def _decode_session_row(row: Sequence[object]) -> SessionRow:
     from ...sdk._session_row import SessionRow
 
@@ -76,7 +68,7 @@ def _decode_session_row(row: Sequence[object]) -> SessionRow:
     created_at, updated_at, message, rewind = row[12:]
     if type(created_at) is not int or type(updated_at) is not int or not isinstance(rewind, str | None):
         raise ValueError("invalid session metadata")
-    source, through = _fork_origin(rewind)
+    origin = _decode_fork_origin(rewind)
     return SessionRow(
         session_id=record.session_id,
         workspace=record.workspace,
@@ -89,8 +81,8 @@ def _decode_session_row(row: Sequence[object]) -> SessionRow:
         created_at=created_at,
         updated_at=updated_at,
         summary=_extract_summary(message),
-        forked_from_session_id=source,
-        forked_through_sequence=through,
+        forked_from_session_id=origin.source_session_id if origin is not None else None,
+        forked_through_sequence=origin.through_sequence if origin is not None else None,
     )
 
 
@@ -308,12 +300,12 @@ class _SessionQueriesMixin(_ConnectionStore):
         with self._lock:
             self._check_open()
             row = self._connection.execute(
-                """
+                f"""
                 SELECT s.session_id, s.workspace, s.status, s.active_revision_id, s.run_id,
                        s.turn, s.last_event_sequence, s.parent_session_id, s.root_session_id,
                        s.depth, s.tool_allowlist_json, s.archived_at, a.payload_json, r.budget, r.reserved,
                        b.owner, b.since_sequence, b.max_input_tokens, b.max_output_tokens,
-                       b.max_total_tokens, b.max_cost_usd, b.max_elapsed_seconds
+                       b.max_total_tokens, b.max_cost_usd, b.max_elapsed_seconds, {_FORK_ORIGIN}
                 FROM sessions s
                 LEFT JOIN checkpoints c ON c.session_id = s.session_id AND c.run_id = s.run_id
                 LEFT JOIN session_events a ON a.session_id = s.session_id
@@ -323,7 +315,7 @@ class _SessionQueriesMixin(_ConnectionStore):
                 LEFT JOIN session_budgets b ON b.session_id = s.session_id AND b.owner = ?
                 WHERE s.session_id = ?
                 """,
-                (EventType.APPROVAL_REQUESTED, owner, session_id),
+                (EventType.SESSION_REWOUND, EventType.APPROVAL_REQUESTED, owner, session_id),
             ).fetchone()
             if row is None:
                 raise KeyError(f"unknown session: {session_id}")

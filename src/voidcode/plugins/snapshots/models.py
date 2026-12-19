@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from voidcode.capabilities.plugin_state import require_keys
 from voidcode.sdk.plugin import parse_plugin_config
-from voidcode.sdk.services import ArtifactReference, StateServices
+from voidcode.sdk.services import ArtifactReference, SessionForkOrigin, StateServices
 
 SCHEMA_VERSION = 1
 DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -411,26 +411,6 @@ class SnapshotExternalEntry:
 
 
 @dataclass(frozen=True, slots=True)
-class SessionForkLink:
-    source_session_id: str
-    through_sequence: int
-
-    def as_payload(self) -> dict[str, object]:
-        return {
-            "source_session_id": self.source_session_id,
-            "through_sequence": self.through_sequence,
-        }
-
-    @staticmethod
-    def from_payload(raw: Mapping[str, object]) -> SessionForkLink:
-        src = raw.get("source_session_id")
-        seq = raw.get("through_sequence")
-        if not isinstance(src, str) or not src or type(seq) is not int or seq < 0:
-            raise ValueError("invalid session fork link in snapshots state")
-        return SessionForkLink(source_session_id=src, through_sequence=seq)
-
-
-@dataclass(frozen=True, slots=True)
 class ChildSessionLink:
     parent_session_id: str
     parent_sequence: int
@@ -476,9 +456,14 @@ class SnapshotsState:
     schema_version: int = SCHEMA_VERSION
     file_entries: tuple[SnapshotFileEntry, ...] = ()
     external_entries: tuple[SnapshotExternalEntry, ...] = ()
-    fork_links: Mapping[str, SessionForkLink] = field(default_factory=dict)
+    fork_links: Mapping[str, SessionForkOrigin] = field(default_factory=dict)
     child_links: Mapping[str, ChildSessionLink] = field(default_factory=dict)
     disk_baselines: Mapping[str, DiskBaseline] = field(default_factory=dict)
+
+    def with_fork(self, session_id: str, origin: SessionForkOrigin | None) -> SnapshotsState:
+        if origin is None or session_id in self.fork_links:
+            return self
+        return replace(self, fork_links={**self.fork_links, session_id: origin})
 
     def with_bounded(self, *, max_entries: int) -> SnapshotsState:
         trimmed_files = self.file_entries[-max_entries:]
@@ -523,7 +508,7 @@ def parse_state(data: Mapping[str, object]) -> SnapshotsState:
         raise ValueError("snapshots links and baselines must be objects")
     files = tuple(SnapshotFileEntry.from_payload(_req_map(item, "file entry")) for item in raw_files)
     external = tuple(SnapshotExternalEntry.from_payload(_req_map(item, "external entry")) for item in raw_external)
-    forks = {str(k): SessionForkLink.from_payload(_req_map(v, "fork link")) for k, v in raw_forks.items()}
+    forks = {str(k): SessionForkOrigin.from_payload(_req_map(v, "fork link")) for k, v in raw_forks.items()}
     children = {str(k): ChildSessionLink.from_payload(_req_map(v, "child link")) for k, v in raw_children.items()}
     baselines = {str(k): DiskBaseline.from_payload(_req_map(v, "disk baseline")) for k, v in raw_baselines.items()}
     return SnapshotsState(

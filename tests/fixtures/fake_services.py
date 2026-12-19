@@ -57,6 +57,7 @@ from voidcode.sdk.services import (
     ProcessResult,
     ProcessStream,
     ServiceProcessTransport,
+    SessionForkOrigin,
     SessionInfo,
     SessionUsageReport,
     StateConflict,
@@ -123,6 +124,7 @@ class FakeServices(PluginServices):
     join_calls: list[tuple[str, float]] = field(default_factory=list)
     wait_calls: list[tuple[str, ...]] = field(default_factory=list)
     parent_session_id: str | None = None
+    fork_origin: SessionForkOrigin | None = None
     result_schema: Mapping[str, object] | None = None
     published_results: list[ChildPublicationDraft] = field(default_factory=list)
     parent_send_calls: list[dict[str, object]] = field(default_factory=list)
@@ -328,6 +330,7 @@ class FakeServices(PluginServices):
             last_event_sequence=last_event_sequence,
             tool_allowlist=None,
             result_schema=self.result_schema,
+            fork_origin=self.fork_origin,
         )
 
     # --- Child Sessions ---
