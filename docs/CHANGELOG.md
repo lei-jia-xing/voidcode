@@ -9,7 +9,7 @@ Historical verification entries describe the tree at the time. References to the
 ### Long sessions and rewind provenance
 
 - Plugins can read the immediate rewind source and inclusive event cut through `services.session_info().fork_origin`. The snapshots plugin uses this typed projection and keeps its existing on-disk state format.
-- `read_events(include_payload=False)` omits event bodies at the database. Context sizing skips historical request windows for turns without measured input tokens. The optional [history benchmark](testing.md#performance-measurements) measures 50 verified read turns in one session.
+- `read_events(include_payload=False)` omits event bodies at the database. Context sizing skips historical request windows for turns without measured input tokens. The optional [history benchmarks](testing.md#performance-measurements) measure 50 verified read turns with and without synthetic token usage.
 - Stored provider requests decode on first access. Context replay passes immutable event fields directly to the SDK decoders. File rule discovery visits each directory once per request and picks up new overrides on the next request.
 - Rewind scans native tool batches once. An explicit root cut still rejects an unfinished batch, and a causal child cut retreats to the last complete batch.
 

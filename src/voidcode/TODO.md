@@ -64,7 +64,7 @@
 
 ## Batch L · 长会话与回退
 
-- [x] **量化历史增长的成本**。[离线基准](../../scripts/perf_workloads.py)增加可选的 [`--group history`](../../docs/testing.md#performance-measurements)。同一会话连续读取 50 个不同文件，逐轮核对结果，每 10 轮计时。该组排除启动时间，使用不报告 token 用量的本地提供商。
+- [x] **量化历史增长的成本**。[离线基准](../../scripts/perf_workloads.py)增加 [`history` 和 `history-usage`](../../docs/testing.md#performance-measurements)，分别覆盖用量未知和上报模拟 token 用量的场景。同一会话连续读取 50 个不同文件，逐轮核对结果，每 10 轮计时。启动和最终用量检查不计时。
 - [x] **减少历史读取和解码**。[事件分页](core/storage/event_stream.py)按需读取正文并遵守字节预算。[存储层](core/storage/_rows.py)保留独立的请求 JSON，首次读取字段时再解码并冻结。[上下文估算](core/coverage.py)只为有实测输入 token 的回合解析请求窗口。[回放](core/context_projection.py)把不可变对象直接交给 SDK 校验。
 - [x] **让插件直接读取回退来源**。[`session_info().fork_origin`](../../docs/contracts/plugin.md) 返回直接来源会话和包含在内的最后一个事件序号。[快照插件](plugins/snapshots/snapshots_plugin.py)无需扫描私有事件，已有状态可继续读取。
 - [x] **合并重复遍历**。[规则查找](plugins/skills/rules.py)在每次请求中只探测一次同一目录，下次请求可见新规则。[回退校验](core/engine/_rewind.py)一次扫描定位最近完整的工具批次，根会话拒绝非法切点，子会话保留最近完整前缀。

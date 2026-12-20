@@ -32,7 +32,7 @@ samples and records the reference measurements under `baseline`.
 ```sh
 uv run --no-sync python scripts/bench_perf.py --group cli --group core --repeat 20 \
     --baseline-root ../voidcode-before --output .evals/comparison.json
-uv run --no-sync python scripts/bench_perf.py --group history --repeat 3 \
+uv run --no-sync python scripts/bench_perf.py --group history --group history-usage --repeat 20 \
     --baseline-root ../voidcode-before --output .evals/history.json
 ```
 
@@ -41,6 +41,7 @@ uv run --no-sync python scripts/bench_perf.py --group history --repeat 3 \
 | `cli` | Complete child process lifetime for an empty interpreter, `--help` and `rpc catalog`. Each command starts a fresh interpreter. OS and bytecode caches may be warm. |
 | `core` | Sequential imports, initial admission with a local fixture provider, catalog, session creation, two governed `read` turns in one session, shutdown, then a same-process reopen. The provider checks that each tool's distinct file content reached the next request. |
 | `history` (opt-in) | Five consecutive blocks of ten verified `read` turns in one session, excluding startup. Compare the time for turns 41–50 with turns 1–10 to see how the cost changes with history length. The local provider reports no token usage. |
+| `history-usage` (opt-in) | The same 50 turns with synthetic token usage. Each of the two provider calls at turn `n` reports `1000 + 50 * n` input tokens and 60 output tokens. This exercises context sizing with a measured request window. |
 | `files` | Real `files` dispatch over a fixed 256-file tree with 98,304 lines. Includes a capped glob and full scans for literal and regex-with-context queries. Fixture generation is outside the timer. |
 | `runtime` | One transaction with 500 events, selection and decoding of the last 200, and incremental rendering of 40 Markdown updates at simulated 150 ms intervals. |
 
@@ -49,9 +50,12 @@ sum `core.import_cli`, `core.import_bootstrap` and `core.open_fresh` for each
 sample in `samples_ms` before computing the median or p95. Check the first
 read turn too, since lazy imports can shift costs into the first request.
 
-For the full 50-turn duration, sum the five `history.turns_*` blocks at
-each sample index, then take the median of those sums. Keep the first and
-last blocks separate when checking how much slower a long session becomes.
+Both history workloads verify all 100 provider calls and their aggregate
+usage outside the timed blocks. The counts are deterministic test inputs
+and carry no pricing or tokenizer assumptions. For the full 50-turn duration,
+sum the five blocks within a group at each sample index, then take the median
+or p95 of those sums. Keep the first and last blocks separate when checking
+how much slower a long session becomes.
 
 Repeat `--group` to select multiple groups. Every sample has a private workspace,
 home and state directory. The benchmark uses no model credentials. It rejects
