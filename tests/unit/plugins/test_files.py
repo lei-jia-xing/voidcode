@@ -530,6 +530,7 @@ def test_read_tool_renders_binary_file_as_attachment(tmp_path: Path) -> None:
 
     assert isinstance(result, ToolSuccess)
     assert "Binary file binary.bin" in result.output.text  # type: ignore[union-attr]
+    assert 'read(path="artifact://' not in result.output.text  # type: ignore[union-attr]
     assert result.coverage == ()
 
 
@@ -2810,3 +2811,47 @@ def test_local_resource_reader_read_enumerate_search(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="escapes"):
         read_local_resource(ResourceReadRequest("local://../secret"), caller, services)
+
+
+def test_read_tool_routes_local_subdirectory_to_resource_reader(tmp_path: Path) -> None:
+    local_dir = tmp_path / "local"
+    plans_dir = local_dir / "plans"
+    plans_dir.mkdir(parents=True)
+    (plans_dir / "01-auth.md").write_text("# Auth\n", encoding="utf-8")
+    seen_uris: list[str] = []
+
+    class _LocalServices:
+        def session_local_dir(self, *, create: bool = False) -> Path:
+            _ = create
+            return local_dir
+
+        def read_resource(self, request: object) -> object:
+            from voidcode.capabilities.files.resource_readers import read_local_resource
+            from voidcode.sdk.resources import ResourceReadCaller
+            from voidcode.sdk.resources import ResourceReadRequest as Req
+
+            assert isinstance(request, Req)
+            seen_uris.append(request.uri)
+            return read_local_resource(
+                request,
+                ResourceReadCaller(session_id="s", workspace=tmp_path, revision_id="rev", run_id="run"),
+                _LocalReadServices(local_dir),
+            )
+
+    class _LocalReadServices:
+        def __init__(self, root: Path) -> None:
+            self._root = root
+
+        def session_local_dir(self) -> Path:
+            return self._root
+
+    plugin = create_plugin({})
+    read_tool = next(t for t in plugin.tools if t.definition.name == "read")
+    result = read_tool.invoke(
+        ToolCall(tool_name="read", arguments={"path": "local://plans"}),
+        context=_context(tmp_path),
+        services=_LocalServices(),  # type: ignore[arg-type]
+    )
+    assert seen_uris == ["local://plans"]
+    assert isinstance(result, ToolSuccess)
+    assert "local://plans/01-auth.md" in result.output.text  # type: ignore[union-attr]

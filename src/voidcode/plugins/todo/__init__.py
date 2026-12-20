@@ -18,10 +18,7 @@ from .context import (
     todo_context,
 )
 from .limits import (
-    MAX_TODO_BLOCKER_BYTES,
-    MAX_TODO_PHASE_NAME_BYTES,
     MAX_TODO_PHASES,
-    MAX_TODO_TASK_CONTENT_BYTES,
     MAX_TODO_TASKS_PER_PHASE,
 )
 from .models import TODO_STATUSES
@@ -56,7 +53,8 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
                             "required": ["name", "tasks"],
                             "additionalProperties": False,
                             "properties": {
-                                "name": {"type": "string", "maxLength": MAX_TODO_PHASE_NAME_BYTES},
+                                # UTF-8 byte limits are enforced by TodoState.from_payload (JSON Schema maxLength counts code points).
+                                "name": {"type": "string"},
                                 "tasks": {
                                     "type": "array",
                                     "maxItems": MAX_TODO_TASKS_PER_PHASE,
@@ -66,9 +64,9 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
                                         "additionalProperties": False,
                                         "properties": {
                                             "id": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
-                                            "content": {"type": "string", "maxLength": MAX_TODO_TASK_CONTENT_BYTES},
+                                            "content": {"type": "string"},
                                             "status": {"type": "string", "enum": list(TODO_STATUSES)},
-                                            "blocker": {"type": "string", "maxLength": MAX_TODO_BLOCKER_BYTES},
+                                            "blocker": {"type": "string"},
                                         },
                                     },
                                 },

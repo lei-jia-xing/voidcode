@@ -573,7 +573,7 @@ CLI_SPEC = CliCommand(
                         "Examples:\n"
                         "  voidcode rpc invoke SESSION help \\\n"
                         "      --expected-revision ID\n"
-                        '  voidcode rpc invoke SESSION "goal set" \\\n'
+                        "  voidcode rpc invoke SESSION goal.set \\\n"
                         '      --arguments \'{"objective": "Ship it"}\' \\\n'
                         "      --expected-revision ID"
                     ),

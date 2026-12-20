@@ -16,6 +16,7 @@ from typing import Protocol
 from uuid import uuid4
 
 import jsonschema
+from referencing import Registry
 
 from ...sdk.json_values import json_wire_object, own_json_object
 from ...sdk.provider import (
@@ -184,7 +185,7 @@ class ModelQueryRuntime:
                 done_reason=turn.done_reason,
             )
         try:
-            jsonschema.Draft202012Validator(schema_json).validate(json_wire_object(owned))
+            jsonschema.Draft202012Validator(schema_json, registry=Registry()).validate(json_wire_object(owned))
         except jsonschema.ValidationError as exc:
             return StructuredModelResult(
                 raw_text=raw_text,

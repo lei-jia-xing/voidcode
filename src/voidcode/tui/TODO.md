@@ -13,3 +13,34 @@
   - 任意插件浮层（如 `subagents.monitor`）可通过 `ViewAction(kind="switch_session", arguments={"session_id": ...})` 安全切换当前客户端附着的会话，自动加载对应会话的 `pending_ask` / `pending_approval` 进行交互解决。
 - [x] **支持 `@local://` / `@artifact://` / `@skill://` 补全与惰性异步详情预览**（[`tui/completion.py`](completion.py)、[`core/engine/_resources.py`](../core/engine/_resources.py)、[`transport/rpc.py`](../transport/rpc.py)）：
   - 输入 `@local:` / `@artifact:` / `@skill:` 展开为 `scheme://`，支持前缀与子序列模糊筛选；`artifact://` 按最新引用倒序、严格限定当前会话且跳过二进制摘要预览；高亮候选项时异步懒加载并缓存单行详情预览，切换候选/关闭弹窗自动作废旧请求。
+
+## Batch N · 真实缺陷与交互收紧
+
+> 总览与跨层收口见 [`../TODO.md`](../TODO.md#batch-n-系统收紧契约统一与体验修复)。
+
+### 立刻修复的缺陷与误导提示
+
+- [x] **移除死提示 `/show`**：[`_tool_render.py`](_tool_render.py#L108) 参数截断时不再提示不存在的 `/show {"events":true}`。
+- [x] **修正 `/rewind` 报错中的中止快捷键**：[`session_actions.py`](session_actions.py#L423)（及 `:497`、`:626`）改为提示 `Esc`；并在 [`controllers.py`](controllers.py#L251) `/hotkeys` 中补齐 `Esc` 取消 run 或关闭浮层。
+- [x] **修复 CLI epilog 失效示例与 `docs/command-ux.md` 漂移**：[`_cli_schema.py`](../_cli_schema.py#L576) 改为 `goal.set`，同步修正 `docs/command-ux.md` 中 `entry=None` 的子命令与 `goal/commands.py` 路径。（统一 CLI 根入口与 `run` 默认会话语义、`-s` 别名及 `--expected-revision` metavar 仍保留为后续项。）
+- [x] **修复 `/export md` 丢弃 `read` 输出与转义漏洞**：[`output_reuse.py`](output_reuse.py#L162-L163) 在 `presentation=""` 时回退 `output.text`，新增动态反引号围栏 `_markdown_fence` 并转义 `</details>`。（统一 `/export` 参数补全与扩展名猜测仍保留为后续项。）
+
+### 补全、命令与导航体验
+
+- [ ] **合并 `@path` 与 `@<scheme>://` 补全通道并支持裸 `@`**：将 [`completion.py`](completion.py) 收敛为单一状态机（消除 `_PathCompletionRound`/`_ResourceCompletionRound` 与 `apply`/`apply_resource` 镜像），支持裸 `@` 分类面板，并按需扩展 `info://`、`tool://`、`sym://`、`git://`、`agent://`、`proc://`。
+- [ ] **补全可见性与一致性**：
+  - 公开或文档说明 `/permissions`、`/hotkeys`、`/views`（当前 `slash_visible=False`）并补齐 `docs/command-ux.md` 缺失的 `/palette`/`/edit`/`/views` 与快捷键 `alt+p`/`ctrl+g`/`alt+l`/`alt+up`。
+  - `/effort` 无参改为交互 picker（对齐 `/model`/`/theme`/`/session`/`/rewind`）；补齐 `/session search` 与 `/session ?` 的 usage/补全、TUI `/session prune`、以及多参数补全（`/session archive <id>`、`/export md <path>`）。
+  - 解决 `/plan list <text>` 焦点词与子命令碰撞；改进 `/edit` 与工具重名、`/palette` 术语与缺失快捷键徽章、`/skills` 100 项无搜索分页上限；为 `theme.picker`/`copy.picker` 评估默认快捷键。
+- [ ] **降低结果噪音与增加高频视图**：
+  - 精简 [`_tool_render.py`](_tool_render.py#L319-L320) 每次必出的 `"Artifacts: Ctrl+O ..."` 固定文案。
+  - 状态栏默认常驻 `ctx%` 与 `cache hit%`，修复 [`statusline.py`](statusline.py#L190-L192) 在默认 `classic+native+transparent` 组合下绕过 `statusline_segments` 的跳变及隐晦 `thm:`/`ui:` 标签。
+  - 接通 `render_thinking(..., collapsed=False)`（[`rendering.py`](rendering.py#L335)）的交互展开/折叠切换。
+  - 新增一键本轮 Diff 浮层（`/diff` / `Alt+D`）并接入 `range_edit`/`ast_grep_replace`/`lsp_apply` 的统一 diff card 与 `/copy` 分类。
+  - 清晰区分运行中输入时的 **Queue（回合后）** 与 **Steer（批间插入）**。
+
+### 浮层、审批与表单修复
+
+- [ ] **修复 `InteractiveApproval`**（[`view_overlays.py`](view_overlays.py#L511-L604)）：修复 `pageUp`/`pageDown`/`space` 仅滚 1 行、按 `s` 无确认直授会话级自动审批、提示栏 80 列溢出、diff 后重复倾倒完整 JSON `arguments`、退格按码点而非字素簇、`reason_input` 缺少滚动指示与 `frame_overlay_panel` 统一样式。
+- [ ] **修复 `InteractiveAsk` 与 `InteractiveForm`**（[`view_forms.py`](view_forms.py#L125-L425)）：渲染 `request.context`/`request.media`/`q.context`、单选显示标签与选项列表、修复空 `options` 取模风险、统一 2/3 态布尔显示、补齐 `Ctrl+S`/`Tab`/`←/→` 提示、支持长表单滚动/`max_rows` 与光标移动/`Ctrl+U`/`Ctrl+W`/字素簇退格。
+- [ ] **修复 `InteractiveMarkdown` 与自动表单**：[`view_overlays.py`](view_overlays.py#L184-L200) 在 `actions` 为空时不再预留空行与提示，并转发 `max_rows`；[`command_actions.py`](command_actions.py#L469-L501) 支持 `anyOf`/nullable、`enum` 与数组字段，不再静默退化为空 `{}` 调用。

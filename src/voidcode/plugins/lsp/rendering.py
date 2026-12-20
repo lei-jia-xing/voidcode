@@ -8,9 +8,8 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Literal
-from urllib.parse import unquote, urlparse
-from urllib.request import url2pathname
 
+from .documents import path_from_file_uri
 from .lsp_manager import LspManager
 from .lsp_types import LspDocumentState, LspResponse
 
@@ -90,14 +89,13 @@ def _document_state_result(
 
 
 def _uri_to_rel_path(uri: str, workspace_root: Path) -> str:
-    parsed = urlparse(uri)
-    if parsed.scheme == "file":
-        try:
-            file_path = Path(url2pathname(unquote(parsed.path)))
-            return file_path.relative_to(workspace_root).as_posix()
-        except ValueError, OSError:
-            return unquote(parsed.path)
-    return uri
+    file_path = path_from_file_uri(uri)
+    if file_path is None:
+        return uri
+    try:
+        return file_path.relative_to(workspace_root).as_posix()
+    except ValueError, OSError:
+        return str(file_path)
 
 
 @dataclass(frozen=True, slots=True)

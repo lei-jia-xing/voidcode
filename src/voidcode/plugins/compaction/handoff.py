@@ -284,7 +284,7 @@ class HandoffCommand(PydanticCommand[_HandoffArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="handoff",
         description="Distill current goal, modified files, and local plans into a handoff prompt for a fresh session.",
-        effects=frozenset({ToolEffect.READ}),
+        effects=frozenset({ToolEffect.READ, ToolEffect.NETWORK}),
         busy_gate=False,
         entry=SlashEntry(argument="goal", hint="[next goal]"),
     )

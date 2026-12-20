@@ -248,6 +248,7 @@ def build_hotkeys_view(
         ("Tab", "Complete slash command, argument, or @path"),
         ("Up / Down", "Navigate completion or prompt history"),
         ("j / k / g / G", "Scroll open Markdown or UI overlays"),
+        ("Esc", "Cancel active run or close overlay/popup"),
         ("Ctrl+C (x2)", "Clear draft / quit interactive TUI"),
         ("Ctrl+D (empty)", "Exit interactive TUI"),
     )

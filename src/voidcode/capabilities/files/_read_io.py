@@ -267,7 +267,7 @@ def _render_file(
                 return _ReadOutcome(output=AttachmentOutput(effective_mime, None, presentation=message, bounds=bounds), body=OpaqueToolBody(body))
             presentation = (
                 f"Binary file {relative_path} ({effective_mime}, {artifact.bytes} bytes, sha256:{artifact.sha256}). "
-                f'Read full content with read(path="{uri}").'
+                f"Stored as {uri}; text decoding is skipped (use shell_exec or a format-aware tool to inspect)."
             )
             return _ReadOutcome(output=TextOutput(presentation, bounds=bounds), body=OpaqueToolBody(body))
 

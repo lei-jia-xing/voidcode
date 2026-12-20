@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 import jsonschema
 from jsonschema.protocols import Validator
 from pydantic import BaseModel
+from referencing import Registry
 
 from .commands import Command
 from .foreground import ForegroundContext
@@ -129,7 +130,7 @@ class StateSchema:
         owned = own_json_object(self.schema)
         schema = json_wire_object(owned)
         object.__setattr__(self, "schema", owned)
-        object.__setattr__(self, "_validator", jsonschema.Draft202012Validator(schema))
+        object.__setattr__(self, "_validator", jsonschema.Draft202012Validator(schema, registry=Registry()))
 
     def validate(self, payload: Mapping[str, object]) -> None:
         """Check a state snapshot against this declaration."""

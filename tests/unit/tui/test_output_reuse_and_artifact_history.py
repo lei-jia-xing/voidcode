@@ -337,3 +337,17 @@ def test_ctrl_o_browses_session_tool_artifact_history_and_clears_on_switch() -> 
         assert app.state.latest_tool_artifacts is None
     finally:
         app._work.shutdown(join_timeout=2)
+
+
+def test_export_markdown_keeps_empty_presentation_text_and_escapes_fences_and_details() -> None:
+    from voidcode.sdk.provider import ProviderTurnResult
+    from voidcode.tui.output_reuse import export_transcript_markdown
+
+    read_res = ToolSuccess("read", TextOutput(text="line 1\n```\nfence\n```", presentation=""))
+    entries = (
+        TranscriptEntry(1, "r1", "rev", "provider", ProviderTurnResult(output="ok", reasoning="check </details> tag")),
+        TranscriptEntry(2, "r1", "rev", "tool", TranscriptTool(ToolCall("read", {"path": "a.py"}), read_res, False, 1, False)),
+    )
+    rendered = export_transcript_markdown("s-md", entries)
+    assert "check &lt;/details&gt; tag" in rendered
+    assert "````text\nline 1\n```\nfence\n```\n````" in rendered

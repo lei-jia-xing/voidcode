@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import jsonschema
 from pydantic import ValidationError
+from referencing import Registry
 
 from ...sdk._client_run_models import ResumeSpec
 from ...sdk.arguments import NoArguments
@@ -434,8 +435,12 @@ class CommandRuntime:
         if plan.read_only and denied_under_restriction(plan.effects):
             return CommandOutcome(CommandResult(status="error", error="read-only policy denies command write effects"))
         if descriptor.argument_schema:
+            snapshot = self._host.snapshot
+            validator = snapshot.plugin_runtime.command_validator(descriptor.name) if snapshot is not None else None
+            if validator is None:
+                validator = jsonschema.Draft202012Validator(json_wire_object(descriptor.argument_schema), registry=Registry())
             try:
-                jsonschema.Draft202012Validator(json_wire_object(descriptor.argument_schema)).validate(json_wire_object(plan.arguments))
+                validator.validate(json_wire_object(plan.arguments))
             except jsonschema.ValidationError as val_err:
                 return CommandOutcome(CommandResult(status="error", error=f"Command arguments failed schema: {val_err.message}"))
         return None

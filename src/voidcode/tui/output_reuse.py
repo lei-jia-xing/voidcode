@@ -160,7 +160,7 @@ def _tool_plain_output(tool: TranscriptTool) -> str:
     output = result.output
     bodies: list[str] = []
     if isinstance(output, TextOutput):
-        text = output.presentation if output.presentation is not None else output.text
+        text = output.presentation if output.presentation else output.text
         if text:
             bodies.append(text)
     elif isinstance(output, EmptyOutput):
@@ -406,6 +406,20 @@ class InteractiveCopyPicker:
         return frame_overlay_panel(text, title=self.title, width=width, styles=resolved, panel_box=panel_box, max_rows=max_rows)
 
 
+def _markdown_fence(text: str, lang: str) -> str:
+    longest = 2
+    run = 0
+    for ch in text:
+        if ch == "`":
+            run += 1
+            if run > longest:
+                longest = run
+        else:
+            run = 0
+    fence = "`" * (longest + 1)
+    return f"{fence}{lang}\n{text}\n{fence}"
+
+
 def export_transcript_markdown(session_id: str, entries: Sequence[TranscriptEntry]) -> str:
     """Render committed ``TranscriptEntry`` history as portable Markdown."""
     sections: list[str] = [f"# Session `{session_id}`"]
@@ -425,7 +439,8 @@ def export_transcript_markdown(session_id: str, entries: Sequence[TranscriptEntr
         elif isinstance(content, ProviderTurnResult):
             parts = ["## Assistant"]
             if isinstance(content.reasoning, str) and content.reasoning.strip():
-                parts.append(f"<details>\n<summary>Thinking ({len(content.reasoning)} chars)</summary>\n\n{content.reasoning.rstrip()}\n\n</details>")
+                reasoning = content.reasoning.rstrip().replace("</details>", "&lt;/details&gt;")
+                parts.append(f"<details>\n<summary>Thinking ({len(content.reasoning)} chars)</summary>\n\n{reasoning}\n\n</details>")
             if isinstance(content.output, str) and content.output.strip():
                 parts.append(content.output.rstrip())
             if len(parts) > 1:
@@ -437,11 +452,11 @@ def export_transcript_markdown(session_id: str, entries: Sequence[TranscriptEntr
             diff_info = _extract_tool_diff(content)
             if diff_info is not None:
                 path, diff_text, additions, deletions = diff_info
-                block.append(f"Diff `{path}` (+{additions} -{deletions}):\n\n```diff\n{diff_text.rstrip()}\n```")
+                block.append(f"Diff `{path}` (+{additions} -{deletions}):\n\n{_markdown_fence(diff_text.rstrip(), 'diff')}")
             else:
                 text = _tool_plain_output(content)
                 if text:
-                    block.append(f"```text\n{text}\n```")
+                    block.append(_markdown_fence(text, "text"))
             sections.append("\n\n".join(block))
         elif isinstance(content, TranscriptRun) and content.status != "completed":
             detail = content.error or content.reason or content.status

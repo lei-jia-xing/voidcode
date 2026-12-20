@@ -11,7 +11,7 @@ def test_arguments_have_a_bounded_preview_with_history_access() -> None:
     assert len(rows) <= 3
     assert "path=a.py" in "\n".join(rows)
     assert "shortened" in rows[-1]
-    assert '/show {"events":true}' in rows[-1]
+    assert "/show" not in rows[-1]
 
 
 def test_success_preserves_the_selected_inline_text_without_business_line_caps() -> None:

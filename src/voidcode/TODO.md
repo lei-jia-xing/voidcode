@@ -82,6 +82,46 @@ Linux、CPython 3.14.10 同机交替运行 `9abb7029` 与 `a28b800f`，预热 1 
 
 Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 组、记录 20 组）：`core.open_fresh` `796.0 -> 476.5 ms`（`-40.1%`），`core.next_read_turn` `16.9 -> 12.8 ms`（`-23.9%`），`files.grep_literal` `52.3 -> 46.5 ms`（`-11.0%`），`files.grep_regex_context` `102.8 -> 87.1 ms`（`-15.3%`），`history.50_turns` `2328.3 -> 762.9 ms`（`-67.2%`，20/20 更快；第 41–50 轮 `723.3 -> 161.7 ms`，`-77.6%`），`history-usage.50_turns` `2350.5 -> 722.7 ms`（`-69.3%`，20/20 更快；第 41–50 轮 `743.9 -> 153.1 ms`，`-79.4%`）。（冷启动首调 `files.glob` 受 Gen-1 GC 阈值偏移影响出现单次 13.7 vs 7.8 ms；稳态仍约 7 ms。）
 
+## Batch N · 系统收紧、契约统一与体验修复
+
+> 无未发布包袱，允许破坏性变更：直接删除旧接口、兼容重导出与重复实现，不留适配层。插件与工具契约明细见 [`plugins/TODO.md`](plugins/TODO.md)，TUI/CLI 交互明细见 [`tui/TODO.md`](tui/TODO.md)。
+
+### N0 · 真实缺陷与误导性契约（已修复）
+
+- [x] **修复 `read("local://<subdir>")` 子目录列举不可达**：[`read_tool.py`](capabilities/files/read_tool.py#L169-L179) 对 `local://` 根目录及真实存在的子目录转交 `read_local_resource`，常规文件继续走 `read_workspace_file`。
+- [x] **修复二进制文件 `read` 诱导模型解码乱码**：[`_read_io.py`](capabilities/files/_read_io.py#L268-L271) 不再提示对非图片二进制文件调用 `read(path="artifact://...")`，改为说明跳过文本解码并保留 artifact URI 供专用工具处理。
+- [x] **修复 `/handoff` 权限声明失真**：[`handoff.py`](plugins/compaction/handoff.py#L287) 补齐 `ToolEffect.NETWORK`。
+- [x] **修复 `todo` schema `maxLength` 单位错配**：[`todo/__init__.py`](plugins/todo/__init__.py#L58-L76) 移除按码点计数的 `MAX_TODO_*_BYTES` `maxLength`，统一由 `TodoState.from_payload` 按 UTF-8 字节数校验。
+- [x] **修复 `lsp` 两套不一致的 `file://` 解码**：[`lsp/rendering.py`](plugins/lsp/rendering.py#L91-L97) 复用 [`lsp/documents.py`](plugins/lsp/documents.py#L248-L259) 的 `path_from_file_uri`，删除二次 unquote 与忽略 `netloc` 的副本。
+- [x] **修复 `core/engine/command_runtime.py` 重复编译 validator & 外部 `$ref` 不一致**：[`command_runtime.py`](core/engine/command_runtime.py#L437-L445) 复用 [`_catalog.py`](core/plugins/_catalog.py#L274-L278) 预编译的 `command_validator`；补齐 `sdk/plugin.py`、`sdk/result_schema.py`、`_catalog.py`、`command_runtime.py`、`model_query.py` 的 `registry=Registry()`。
+- [x] **修复 `tui` 误导性提示、`/export md` 丢 `read` 输出与 CLI 示例失效**：详见 [`tui/TODO.md`](tui/TODO.md#立刻修复的缺陷与误导提示)。
+
+### N1 · 去“各写各的”与架构收紧（零向后兼容）
+
+- [ ] **收口重复基础工具函数**：
+  - 模糊匹配 3→1：合并 [`core/engine/_resources.py`](core/engine/_resources.py#L117-L137) 与 [`path_queries.py`](capabilities/files/path_queries.py#L202-L223) 的逐字符克隆实现（并评估统一 [`tui/picker.py`](tui/picker.py#L30-L57)）至 `sdk/`。
+  - 截断/校验/序列化统一：`truncate_utf8`（`todo/text.py` vs `skills/limits.py`）、`_bounded_text`（`mcp/_prompts.py` vs `mcp/_resources.py`）、`_non_negative_int`/`optional_text`（`todo/state.py`、`compaction_plugin.py`、`context_stats.py`、`plan/_storage.py`、`goal/state.py`）、`canonical_json`（收口 12+ 处内联 `json.dumps(..., allow_nan=False)`）、URI 解析统一用 `urlsplit`（取代混用的 `urlparse` 与 15+ 处 `.partition("://")[2]`）。
+  - 编解码去重：合并 [`model_query.py`](core/engine/model_query.py#L134-L194) 与 [`sdk/child_schema.py`](sdk/child_schema.py#L24-L88) 的结构化查询校验（统一返回形态）；清理 [`sdk/codec.py`](sdk/codec.py#L43-L56) 与 [`sdk/json_values.py`](sdk/json_values.py#L68-L82) 的重叠容器转换及 [`json_values.py`](sdk/json_values.py#L47-L48) 的死重复判断；评估 `decode_payload`（`:98-104`）直验 Python 对象而非重新 `json.dumps` 再 `validate_json`。
+  - CAS 重试循环 2→1：统一 [`snapshots_plugin.py`](plugins/snapshots/snapshots_plugin.py#L335-L351) 与 [`todo/mutations.py`](plugins/todo/mutations.py#L52-L68) 至共享 helper（扩展 [`capabilities/plugin_state.py`](capabilities/plugin_state.py) 支持 `scope="workspace"`）。
+- [ ] **合并两套 `@` 补全通道**：将 `workspace.complete_paths` 与 `resource.complete` 收敛为统一补全契约与单一 `CompletionController` 状态机（消除 `_PathCompletionRound` / `_ResourceCompletionRound`、`apply()` / `apply_resource()` 镜像代码），支持裸 `@` 分类面板与更多 `scheme://`（见 [`tui/TODO.md`](tui/TODO.md#batch-n-真实缺陷与交互收紧)）。
+- [ ] **清理无兼容包袱的遗留路径**：
+  - 删除 `awaiting_approval`（统一保留 `waiting_kind`，涉 `sdk/services/projections.py`、`core/delegation/_controls.py`、`plugins/subagents/` 共 5 处）。
+  - 删除兼容重导出门面：`plugins/find/find_tool.py`（90L）、`plugins/ast_grep/ast_grep_tool.py`（75L）、单用途 `plugins/subagents/tools.py`（16L）。
+  - 删除 `hooks` 的 `"backcompat"` 与 `legacy_commands`（`hook_config.py:33,48`、`hook_executor.py:165-170`）。
+  - 评估清理 `compaction` 无校验意义的 `continuity:<sha256-16>` 标签、`core/storage/continuations.py:193` 旧兜底、`goal` 旧 `user`-role 提示注入。
+- [ ] **收口分层泄漏与评估巨型门面**：
+  - 理清 `tui/`（`stream_handlers.py`、`local_client.py`、`operations.py`、`events.py`、`completion.py`、`shell_completion.py`、`artifact_viewer.py`、`artifact_actions.py`）对 `core/` 与 `capabilities/` 的直接依赖，以及 `transport/`（`rpc.py:15`、`projection.py:105-107`）对 `capabilities/` 的直接引用。
+  - 评估 `Core`（887L 中 73/86 方法为单行转发）与多层 mixin 链（`core/delegation/` 7 层 3,344L、`core/plugins/` 6 层 2,721L、`core/services/` 9-mixin 2,062L、`plugins/mcp/` 4-mixin）。
+- [ ] **插件状态/配置单源化与默认集瘦身**：详见 [`plugins/TODO.md`](plugins/TODO.md#batch-n-契约统一与人体工学收紧)（Pydantic 单源 `StateSchema` + `parse_plugin_config`、`skills` 双重 `enabled` 开关、`skills` `cache_scope` 拆段、`loop_guard` 去轮询、默认工具 `deferred=True` 扩充、评估 `find`/`goal`/`todo`/`plan` 边界与 `BUNDLED_PLUGIN_IDS` 默认集合）。
+
+### N2 · 高价值体验补齐
+
+- [ ] **状态栏常驻上下文水位与缓存命中率**：基于已 O(1) 化的 [`RequestWindow`](sdk/hooks.py) 直接在默认状态栏展示 `ctx%` 与 `cache hit%`，消除必须敲 `/context` 才能感知压缩时机的断层。
+- [ ] **一键本轮 Diff 浮层（`/diff` / `Alt+D`）**：基于既有 `snapshots` 展示上一轮改动彩色 unified diff 与单文件回滚。
+- [ ] **统一 Diff payload 契约**：补齐 `range_edit`、`ast_grep_replace`、`lsp_apply` 的 diff 输出（与 `edit` 正文内联精简 diff），打通 TUI diff card、`/copy` 与 `/export`。
+- [ ] **补齐 `shell_exec` 失败诊断与 `.voidcode/agents` 发现**：详见 [`plugins/TODO.md`](plugins/TODO.md#batch-n-契约统一与人体工学收紧)。
+- [ ] **补齐 `InteractiveApproval` / `InteractiveAsk` / `InteractiveForm` / `/effort` picker / 思考过程展开**：详见 [`tui/TODO.md`](tui/TODO.md#batch-n-真实缺陷与交互收紧)。
+
 ## 架构保留边界（暂不动）
 
 - **Core 暂不拆出的强耦合不变量**包括 `processes/` 的租约、`/rewind` 与只读约束，`delegation/` 的 `root_budgets`、`session_child_bindings` 与级联 `/rewind` 事务保护，以及 `foreground_composition`、`interactive_ask`、`coverage.py`、`history_renderer.py`。

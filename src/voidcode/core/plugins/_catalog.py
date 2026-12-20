@@ -13,6 +13,7 @@ from typing import get_args
 
 import jsonschema
 from jsonschema.protocols import Validator
+from referencing import Registry
 
 from voidcode.sdk.commands import CommandDescriptor, CommandInput, PrefixEntry, PydanticCommand
 from voidcode.sdk.foreground import ForegroundContext
@@ -270,12 +271,12 @@ class PluginCatalog(PluginState):
                     raise ValueError(f"Command {desc.name} entry argument must name a declared string property")
             if desc.argument_schema:
                 schema_json = json_wire_object(desc.argument_schema)
-                self._command_validators[desc.name] = jsonschema.Draft202012Validator(schema_json)
+                self._command_validators[desc.name] = jsonschema.Draft202012Validator(schema_json, registry=Registry())
                 prep_schema = dict(schema_json)
                 # Preparation validates supplied keys/types only: invocation-required
                 # fields stay missing until the real submit, so bare forms keep opening.
                 prep_schema.pop("required", None)
-                self._command_prep_validators[desc.name] = jsonschema.Draft202012Validator(prep_schema)
+                self._command_prep_validators[desc.name] = jsonschema.Draft202012Validator(prep_schema, registry=Registry())
             else:
                 self._command_validators[desc.name] = None
                 self._command_prep_validators[desc.name] = None
@@ -416,6 +417,10 @@ class PluginCatalog(PluginState):
         if self._matches_tool_pattern(tool_name, entry.match) and (entry.effects is None or (effects is not None and bool(effects & entry.effects))):
             return entry.owner
         return None
+
+    def command_validator(self, name: str) -> Validator | None:
+        """Return the precompiled JSON Schema validator for command ``name``, if any."""
+        return self._command_validators.get(name)
 
     def foreground_composition_driver(self, owner: str) -> Callable[[ForegroundContext], None] | None:
         """The foreground composition driver one owner registered, or None when it declares none."""

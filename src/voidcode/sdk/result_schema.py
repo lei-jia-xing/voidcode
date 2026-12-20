@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 import jsonschema
+from referencing import Registry
 
 from .json_values import json_wire_object, json_wire_value, own_json_object
 from .tools import ToolFailure
@@ -29,7 +30,7 @@ def validate_json_against_schema(schema: Mapping[str, object], payload: object) 
 
     Each side is wired exactly once; thin per-consumer wrappers map the error.
     """
-    jsonschema.Draft202012Validator(json_wire_object(schema)).validate(json_wire_value(payload))
+    jsonschema.Draft202012Validator(json_wire_object(schema), registry=Registry()).validate(json_wire_value(payload))
 
 
 def validate_tool_body(schema: Mapping[str, object], result: ToolResult) -> dict[str, object]:

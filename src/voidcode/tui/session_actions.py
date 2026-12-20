@@ -420,7 +420,7 @@ class SessionCoordinator:
         """Load rewind points or fork back directly for ``/rewind [turn|last] [--summary]``."""
         app = self._app
         if app.state.working.run_active:
-            app.terminal.commit_rows([app.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
+            app.terminal.commit_rows([app.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Esc).")])
             return
         tokens = arg.strip().split()
         carry_summary = False
@@ -494,7 +494,7 @@ class SessionCoordinator:
     def execute_rewind(self, *, before_sequence: int | None, carry_summary: bool = False) -> None:
         app = self._app
         if app.state.working.run_active:
-            app.terminal.commit_rows([app.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
+            app.terminal.commit_rows([app.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Esc).")])
             return
         session_id, generation = app.state.session_id, app._generation
         descriptors = catalog.get(app)
@@ -623,7 +623,7 @@ class SessionCoordinator:
     ) -> None:
         app = self._app
         if app.state.working.run_active:
-            app.terminal.commit_rows([app.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Ctrl+C).")])
+            app.terminal.commit_rows([app.styles.fg("warning", "Cannot rewind while a run is active; stop the run first (Esc).")])
             return
         session_id, generation = app.state.session_id, app._generation
         app.set_loading_status("Rewinding session & workspace..." if restore_mode != "none" else "Rewinding session...")

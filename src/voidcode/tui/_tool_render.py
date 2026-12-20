@@ -105,7 +105,7 @@ def render_tool_call(name: str, arguments: object, width: int, styles: Styles | 
         )
         rows.extend(preview[:2])
         if shortened or len(preview) > 2:
-            rows.append(clamp_row(resolved.fg("dim", '… shortened · /show {"events":true}'), width))
+            rows.append(clamp_row(resolved.fg("dim", "… shortened"), width))
     return rows
 
 

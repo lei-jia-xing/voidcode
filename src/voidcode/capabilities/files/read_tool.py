@@ -157,7 +157,7 @@ class ReadTool(PydanticTool[ReadArgs]):
                     reason="tail_with_page_arguments",
                     retry_guidance="Retry with tail alone, or use offset/limit without tail.",
                 )
-            if "://" in args.path and not local_rel:
+            if "://" in args.path and local_rel is None:
                 raise_tool_diagnostic(
                     message="tail only supports regular file paths",
                     error_kind="tool_input_mismatch",
@@ -166,9 +166,17 @@ class ReadTool(PydanticTool[ReadArgs]):
                     details={"path": args.path},
                 )
 
-        if local_rel:
+        if local_rel is not None:
             local_root = services.session_local_dir(create=False)
-            return self.read_workspace_file(args, context=context, artifacts=services, local_root=local_root)
+            is_local_dir = local_rel == ""
+            if not is_local_dir and local_root is not None:
+                resolved_root = local_root.resolve()
+                resolved_target = (resolved_root / local_rel).resolve(strict=False)
+                is_local_dir = resolved_target.is_relative_to(resolved_root) and resolved_target.is_dir()
+            if is_local_dir:
+                local_rel = None
+            else:
+                return self.read_workspace_file(args, context=context, artifacts=services, local_root=local_root)
 
         if "://" in args.path:
             page = resource_page(
