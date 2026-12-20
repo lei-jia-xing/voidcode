@@ -353,12 +353,16 @@ class FactDelivery:
     def settle_unsettled_dispatches(self, execution: _Execution) -> None:
         """Settle dispatches of this run that never produced a completion event."""
         completed: set[int] = set()
+        intents: list[StoredEvent] = []
         for event in execution.events:
-            if event.event_type in (EventType.MODEL_TURN, EventType.PROVIDER_INTERRUPTED):
+            event_type = event.event_type
+            if event_type in (EventType.MODEL_TURN, EventType.PROVIDER_INTERRUPTED):
                 dispatch_seq = event.payload.get("dispatch_sequence")
                 if type(dispatch_seq) is int:
                     completed.add(dispatch_seq)
-        for event in execution.events:
-            if event.event_type == EventType.PROVIDER_INTENT and event.sequence not in completed:
+            elif event_type == EventType.PROVIDER_INTENT:
+                intents.append(event)
+        for event in intents:
+            if event.sequence not in completed:
                 settled = self._record_unknown_dispatch(execution, event)
                 self.deliver(execution, (settled,))

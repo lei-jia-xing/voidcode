@@ -413,14 +413,19 @@ def find_pending_deferred_request(
     foreground_composition_id: str | None = None,
 ) -> DeferredToolRequest | None:
     """Return the first unsettled ``core.tool_deferred`` request matching the given scope."""
-    completed_sequences = {
-        event.payload.get("batch_sequence")
-        for event in events
-        if event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED} and event.payload.get("deferred") is True
-    }
-    terminal_request_ids = {event.payload.get("request_id") for event in events if event.event_type == EventType.TOOL_DEFERRED_CANCELLED}
+    deferred: list[StoredEvent] = [event for event in events if event.event_type == EventType.TOOL_DEFERRED]
+    if not deferred:
+        return None
+    completed_sequences: set[object] = set()
+    terminal_request_ids: set[object] = set()
     for event in events:
-        if event.event_type != EventType.TOOL_DEFERRED or event.sequence in completed_sequences:
+        if event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED}:
+            if event.payload.get("deferred") is True:
+                completed_sequences.add(event.payload.get("batch_sequence"))
+        elif event.event_type == EventType.TOOL_DEFERRED_CANCELLED:
+            terminal_request_ids.add(event.payload.get("request_id"))
+    for event in deferred:
+        if event.sequence in completed_sequences:
             continue
         req = DeferredToolRequest.from_event(event)
         if req.raw_request_id in terminal_request_ids:

@@ -7,7 +7,6 @@ from typing import Annotated, TypedDict, assert_never
 
 from pydantic import Field
 
-from voidcode.sdk.codec import decode_provider_result
 from voidcode.sdk.hooks import (
     ApprovalRequestedFact,
     ChildSpawnedFact,
@@ -128,8 +127,11 @@ def _usage_fact(event: StoredEvent, events: Sequence[StoredEvent]) -> UsageFact:
         if raw_allocation is not None:
             allocation = _mapping(raw_allocation, "projection_allocation")
         if event.event_type == EventType.MODEL_TURN:
-            usage = decode_provider_result(_mapping(event.payload.get("result"), "model turn result")).usage
-            cost = usage.cost_usd if usage is not None else None
+            result = _mapping(event.payload.get("result"), "model turn result")
+            raw_usage = result.get("usage")
+            if raw_usage is not None:
+                usage = decode_payload(ProviderTokenUsage, _mapping(raw_usage, "usage"), "usage")
+                cost = usage.cost_usd
 
     def tokens(field: str, *, minimum: int = 1) -> int | None:
         value = allocation.get(field)

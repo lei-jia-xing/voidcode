@@ -110,6 +110,12 @@ _MAX_EVENT_CACHE = 4096
 
 
 @dataclass(frozen=True, slots=True)
+class _CachedUserMessage:
+    event: StoredEvent
+    message: ProviderMessage
+
+
+@dataclass(frozen=True, slots=True)
 class _CachedModelTurn:
     event: StoredEvent
     # ProviderMessage freezes metadata and holds only immutable tuples/scalars, so it is safe to reuse directly.
@@ -122,28 +128,24 @@ class _CachedToolEvent:
     batch_event: StoredEvent
     batch_index: int
     result: ToolResult
-    inline_text: str | None
-    inline_images: tuple[ImageAttachment, ...] | None
+    inline_message: ProviderMessage | None
     label: str | None
+
+
+type _CachedEvent = _CachedUserMessage | _CachedModelTurn | _CachedToolEvent
 
 
 class ContextProjector:
     def __init__(self, host: ContextProjectionHost) -> None:
         self._host = host
         # Keyed by (session_id, sequence) and validated against the exact immutable StoredEvent object.
-        self._event_cache: OrderedDict[tuple[str, int], _CachedModelTurn | _CachedToolEvent] = OrderedDict()
+        self._event_cache: OrderedDict[tuple[str, int], _CachedEvent] = OrderedDict()
 
-    def _remember(self, key: tuple[str, int], entry: _CachedModelTurn | _CachedToolEvent) -> None:
+    def _remember(self, key: tuple[str, int], entry: _CachedEvent) -> None:
         self._event_cache[key] = entry
         self._event_cache.move_to_end(key)
         if len(self._event_cache) > _MAX_EVENT_CACHE:
             self._event_cache.popitem(last=False)
-
-    def _project_cached(self, entry: _CachedToolEvent) -> tuple[str, tuple[ImageAttachment, ...]]:
-        if entry.inline_text is not None and entry.inline_images is not None:
-            return entry.inline_text, entry.inline_images
-        text, images, _clipped = project_tool_result(entry.result, max_bytes=TOOL_OUTPUT_BYTES, artifact_reader=self._host.artifact_page)
-        return text, images
 
     def messages(
         self,
@@ -208,9 +210,17 @@ class ContextProjector:
             if event.event_type == EventType.USER_MESSAGE:
                 if pending_calls:
                     raise ValueError("user message crossed an unfinished native batch")
-                raw_images = event.payload.get("images")
-                imgs = tuple(ImageAttachment.from_payload(item) for item in raw_images) if isinstance(raw_images, (list, tuple)) else ()
-                messages.append(ProviderMessage("user", str(event.payload["content"]), images=imgs))
+                key = (event.session_id, event.sequence)
+                cached = self._event_cache.get(key)
+                if isinstance(cached, _CachedUserMessage) and cached.event is event:
+                    self._event_cache.move_to_end(key)
+                    messages.append(cached.message)
+                else:
+                    raw_images = event.payload.get("images")
+                    imgs = tuple(ImageAttachment.from_payload(item) for item in raw_images) if isinstance(raw_images, (list, tuple)) else ()
+                    user_message = ProviderMessage("user", str(event.payload["content"]), images=imgs)
+                    self._remember(key, _CachedUserMessage(event, user_message))
+                    messages.append(user_message)
             elif event.event_type == EventType.CONTINUATION_STARTED:
                 if pending_calls:
                     raise ValueError("continuation crossed an unfinished native batch")
@@ -285,7 +295,13 @@ class ContextProjector:
                         self._event_cache.move_to_end(key)
                         result = cached.result
                         label = cached.label or ""
-                        text, images = self._project_cached(cached)
+                        if cached.inline_message is not None:
+                            tool_message = cached.inline_message
+                        else:
+                            text, images, _clipped = project_tool_result(
+                                result, max_bytes=TOOL_OUTPUT_BYTES, artifact_reader=self._host.artifact_page
+                            )
+                            tool_message = ProviderMessage("user", label + (text or ""), images=images)
                     else:
                         if event.payload["call"] != request.payload["call"]:
                             raise ValueError("deferred tool result does not match its committed request")
@@ -298,9 +314,10 @@ class ContextProjector:
                             f"invocation {event.payload.get('invocation_id', 'not-dispatched')}; "
                             f"request {request.payload['request_id']}; caller {request.payload['caller_invocation_id']}]\n"
                         )
-                        inline = not project_reads_artifact(result)
-                        self._remember(key, _CachedToolEvent(event, request, -1, result, text if inline else None, images if inline else None, label))
-                    messages.append(ProviderMessage("user", label + (text or ""), images=images))
+                        tool_message = ProviderMessage("user", label + (text or ""), images=images)
+                        inline_msg = None if project_reads_artifact(result) else tool_message
+                        self._remember(key, _CachedToolEvent(event, request, -1, result, inline_msg, label))
+                    messages.append(tool_message)
                     shrinkable.append(_ShrinkableToolProjection(len(messages) - 1, result, label))
                     continue
                 if not pending_calls or event.payload["batch_sequence"] != batch_sequence or batch_event is None:
@@ -316,18 +333,24 @@ class ContextProjector:
                 ):
                     self._event_cache.move_to_end(key)
                     result = cached.result
-                    text, images = self._project_cached(cached)
+                    if cached.inline_message is not None:
+                        tool_message = cached.inline_message
+                    else:
+                        text, images, _clipped = project_tool_result(result, max_bytes=TOOL_OUTPUT_BYTES, artifact_reader=self._host.artifact_page)
+                        tool_message = ProviderMessage(
+                            "tool",
+                            text,
+                            tool_call_id=call.tool_call_id,
+                            tool_name=call.tool_name,
+                            is_error=isinstance(result, ToolFailure),
+                            images=images,
+                        )
                 else:
                     if json_wire_object(event.object_field("call")) != encode_tool_call(call):
                         raise ValueError("reported tool result does not match the active batch call")
                     result = decode_tool_result(event.object_field("result"))
                     text, images, _clipped = project_tool_result(result, max_bytes=TOOL_OUTPUT_BYTES, artifact_reader=self._host.artifact_page)
-                    inline = not project_reads_artifact(result)
-                    self._remember(
-                        key, _CachedToolEvent(event, batch_event, pending_index, result, text if inline else None, images if inline else None, None)
-                    )
-                messages.append(
-                    ProviderMessage(
+                    tool_message = ProviderMessage(
                         "tool",
                         text,
                         tool_call_id=call.tool_call_id,
@@ -335,7 +358,9 @@ class ContextProjector:
                         is_error=isinstance(result, ToolFailure),
                         images=images,
                     )
-                )
+                    inline_msg = None if project_reads_artifact(result) else tool_message
+                    self._remember(key, _CachedToolEvent(event, batch_event, pending_index, result, inline_msg, None))
+                messages.append(tool_message)
                 shrinkable.append(_ShrinkableToolProjection(len(messages) - 1, result, None))
                 pending_index += 1
                 if pending_index == len(pending_calls):

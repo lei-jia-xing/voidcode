@@ -238,11 +238,12 @@ def _applicable_rule_paths(
     if include_workspace_root:
         baseline_rules = _new_rule_paths(workspace_root, root=_find_project_root(workspace_root), visited=visited)
     dynamic_rules: list[_RuleCandidate] = []
-    # Cache per-dispatch symlink checks so files sharing a directory under the already-resolved
-    # workspace root do not repeat realpath/lstat across every ancestor component.
-    clean_dirs: dict[Path, bool] = {workspace_root: True}
+    # Cache per-dispatch symlink checks using string paths so files sharing a directory under
+    # the already-resolved workspace root avoid repeated pathlib parsing and ancestor lstats.
+    ws_str = str(workspace_root)
+    clean_dirs: dict[str, bool] = {ws_str: True}
     for raw_path in touched_paths:
-        directory = _workspace_directory(workspace_root=workspace_root, raw_path=raw_path, clean_dirs=clean_dirs)
+        directory = _workspace_directory(workspace_root=workspace_root, ws_str=ws_str, raw_path=raw_path, clean_dirs=clean_dirs)
         if directory is not None:
             dynamic_rules.extend(_new_rule_paths(directory, root=workspace_root, visited=visited))
 
@@ -258,14 +259,16 @@ def _applicable_rule_paths(
     return tuple(retained_baseline + retained_dynamic)
 
 
-def _workspace_directory(*, workspace_root: Path, raw_path: str, clean_dirs: dict[Path, bool]) -> Path | None:
-    if raw_path and not raw_path.startswith("~") and not os.path.isabs(raw_path) and "\0" not in raw_path:
-        parts = Path(raw_path).parts
+def _workspace_directory(*, workspace_root: Path, ws_str: str, raw_path: str, clean_dirs: dict[str, bool]) -> Path | None:
+    if os.sep == "/" and raw_path and not raw_path.startswith(("~", "/")) and "\0" not in raw_path and "\\" not in raw_path:
+        parts = [part for part in raw_path.split("/") if part and part != "."]
         if ".." not in parts:
-            current = workspace_root
+            if not parts:
+                return workspace_root
+            current = ws_str
             try:
                 for part in parts[:-1]:
-                    current = current / part
+                    current = f"{current}/{part}"
                     is_clean = clean_dirs.get(current)
                     if is_clean is None:
                         entry = os.lstat(current)
@@ -274,12 +277,12 @@ def _workspace_directory(*, workspace_root: Path, raw_path: str, clean_dirs: dic
                     if not is_clean:
                         break
                 else:
-                    if not parts:
-                        return workspace_root
-                    target = current / parts[-1]
+                    target = f"{current}/{parts[-1]}"
                     entry = os.lstat(target)
                     if not stat.S_ISLNK(entry.st_mode):
-                        return target if stat.S_ISDIR(entry.st_mode) else current
+                        if stat.S_ISDIR(entry.st_mode):
+                            return Path(target)
+                        return workspace_root if current == ws_str else Path(current)
             except OSError:
                 pass
     candidate = Path(raw_path).expanduser()
