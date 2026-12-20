@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
@@ -54,7 +53,7 @@ from voidcode.plugins.todo.state import (
 )
 from voidcode.plugins.todo.tool import TodoTool
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult
-from voidcode.sdk.hooks import FactPage, InvocationFinishedFact, RunFinishedFact, RunRequestedFact, RunStatus, RunTrigger, StopCause
+from voidcode.sdk.hooks import InvocationFinishedFact, RunFinishedFact, RunRequestedFact, RunStatus, RunTrigger, StopCause
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import StateConflict
@@ -129,7 +128,6 @@ def _raw_state(phases: Sequence[Mapping[str, object]], *, revision: int) -> dict
             "todo": _policy(),
             "todo_mid_run": _policy(),
             "invocations": 0,
-            "cursor_sequence": 0,
             "cycle_run_id": None,
         },
     }
@@ -523,7 +521,6 @@ def test_resetting_ops_and_clear_cancel_this_owners_queued_nudges(tmp_path: Path
 
 def test_user_stop_cancels_this_owners_queued_nudges(tmp_path: Path) -> None:
     services = FakeServices()
-    services.facts = [_request(1, "run-1")]
     _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
     services.cancelled_continuations.clear()
     todo_observer(_run_fact(status="interrupted", stop_cause="user_stop"), _context(tmp_path), services)
@@ -963,7 +960,6 @@ def test_reminder_policy_rejects_fields_from_the_other_state_machine() -> None:
 
 def test_observer_mid_run_nudge_fires_once_at_the_threshold(tmp_path: Path) -> None:
     services = FakeServices()
-    services.facts = [_request(1, "run-1")]
     _invoke(services, tmp_path, {"op": "init", "items": ["one", "two"]})
 
     for _ in range(TODO_MID_RUN_MUTATION_THRESHOLD - 1):
@@ -995,7 +991,6 @@ def test_observer_mid_run_nudge_fires_once_at_the_threshold(tmp_path: Path) -> N
 
 def test_observer_nudge_ignores_read_tier_and_resets_on_todo_touch(tmp_path: Path) -> None:
     services = FakeServices()
-    services.facts = [_request(1, "run-1")]
     _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
 
     for _ in range(20):
@@ -1016,7 +1011,6 @@ def test_observer_nudge_ignores_read_tier_and_resets_on_todo_touch(tmp_path: Pat
 
 def test_observer_completion_reminder_is_a_user_role_continuation(tmp_path: Path) -> None:
     services = FakeServices()
-    services.facts = [_request(1, "run-1")]
     _invoke(services, tmp_path, {"op": "init", "items": ["one", "two"]})
     _invoke(services, tmp_path, {"op": "block", "task": "two", "reason": "waiting"})
     todo_observer(_invocation_fact("write"), _context(tmp_path), services)
@@ -1045,7 +1039,6 @@ def test_observer_completion_reminder_is_a_user_role_continuation(tmp_path: Path
 
 def test_observer_skips_reminders_for_unfinished_runs_and_finished_lists(tmp_path: Path) -> None:
     services = FakeServices()
-    services.facts = [_request(1, "run-1")]
     _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
 
     todo_observer(_run_fact(status="failed", stop_cause="error"), _context(tmp_path), services)
@@ -1060,8 +1053,8 @@ def test_observer_skips_reminders_for_unfinished_runs_and_finished_lists(tmp_pat
 
 def test_new_user_prompt_starts_a_fresh_reminder_cycle(tmp_path: Path) -> None:
     services = FakeServices()
-    services.facts = [_request(1, "run-1")]
     _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
+    todo_observer(_request(1, "run-1"), _context(tmp_path), services)
     config = TodoRemindersConfig(max_per_cycle=1)
 
     todo_observer(_run_fact(), _context(tmp_path), services, config=config)
@@ -1069,22 +1062,21 @@ def test_new_user_prompt_starts_a_fresh_reminder_cycle(tmp_path: Path) -> None:
     todo_observer(_run_fact(), _context(tmp_path), services, config=config)
     assert len(services.staged_continuations) == 1, "the per-cycle budget is exhausted"
 
-    services.facts.append(_request(2, "run-2"))
+    todo_observer(_request(2, "run-2"), _context(tmp_path), services, config=config)
     todo_observer(_run_fact(), _context(tmp_path), services, config=config)
     assert len(services.staged_continuations) == 2, "a new user prompt opens a new cycle"
     assert _stored(services).cycle_run_id == "run-2"
     assert services.staged_continuations[-1][0]["attempt"] == 1
 
-    services.facts.append(replace(_run_fact(), event_sequence=3, run_id="run-3"))
     todo_observer(_run_fact(), _context(tmp_path), services, config=config)
     assert len(services.staged_continuations) == 2, "a continuation run stays in the same cycle"
-    services.facts.append(_request(4, "run-2", trigger="resume"))
+    todo_observer(_request(4, "run-2", trigger="resume"), _context(tmp_path), services, config=config)
     todo_observer(_run_fact(), _context(tmp_path), services, config=config)
     assert len(services.staged_continuations) == 2, "an explicit resume cannot replenish the cycle budget"
-    services.facts.append(_request(5, "run-4", trigger="followup"))
+    todo_observer(_request(5, "run-4", trigger="followup"), _context(tmp_path), services, config=config)
     todo_observer(_run_fact(), _context(tmp_path), services, config=config)
     assert len(services.staged_continuations) == 2, "a queued user follow-up is not a fresh turn"
-    services.facts.append(_request(6, "run-5", trigger="continuation"))
+    todo_observer(_request(6, "run-5", trigger="continuation"), _context(tmp_path), services, config=config)
     todo_observer(_run_fact(), _context(tmp_path), services, config=config)
     assert len(services.staged_continuations) == 2, "an automatic continuation is not a fresh turn"
     assert _stored(services).cycle_run_id == "run-2"
@@ -1093,36 +1085,21 @@ def test_new_user_prompt_starts_a_fresh_reminder_cycle(tmp_path: Path) -> None:
 
 def test_disabled_reminders_config_never_enqueues(tmp_path: Path) -> None:
     services = FakeServices()
-    services.facts = [_request(1, "run-1")]
     _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
     config = TodoRemindersConfig(enabled=False)
+    todo_observer(_request(1, "run-1"), _context(tmp_path), services, config=config)
     for _ in range(TODO_MID_RUN_MUTATION_THRESHOLD + 1):
         todo_observer(_invocation_fact("write"), _context(tmp_path), services, config=config)
     todo_observer(_run_fact(), _context(tmp_path), services, config=config)
     assert services.staged_continuations == []
 
 
-def test_cycle_scan_advances_through_empty_source_pages_without_resetting_on_resume(tmp_path: Path):
+def test_empty_todo_state_skips_observer_writes(tmp_path: Path) -> None:
     services = FakeServices()
-    services.facts = [_request(1, "run-1")]
-    _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
-    config = TodoRemindersConfig(max_per_cycle=1)
-    todo_observer(_run_fact(), _context(tmp_path), services, config=config)
-    assert len(services.staged_continuations) == 1
-
-    pages = iter((FactPage((), 201, True), FactPage((_request(202, "run-1", trigger="resume"),), 401, True), FactPage((), 405, False)))
-    cursors = []
-
-    def read_facts(*, after_sequence: int = 0, limit: int = 100) -> FactPage:
-        cursors.append(after_sequence)
-        return next(pages)
-
-    services.read_facts = read_facts
-    todo_observer(_run_fact(), _context(tmp_path), services, config=config)
-    assert cursors == [1, 201, 401]
-    assert _stored(services).cursor_sequence == 405
-    assert _stored(services).cycle_run_id == "run-1"
-    assert len(services.staged_continuations) == 1
+    todo_observer(_request(1, "run-1"), _context(tmp_path), services)
+    todo_observer(_invocation_fact("read", effects=("read",)), _context(tmp_path), services)
+    todo_observer(_run_fact(), _context(tmp_path), services)
+    assert services.row_counts.get("state", 0) == 0
 
 
 @pytest.mark.parametrize("section", [None, "todo", "todo_mid_run"], ids=["cycle", "completion", "mid-run"])
@@ -1136,20 +1113,18 @@ def test_reminder_cycle_ids_reject_empty_or_non_string_state(section: str | None
         TodoState.from_payload(payload)
 
 
-def test_todo_mutation_preserves_cycle_budget_and_cursor(tmp_path: Path) -> None:
+def test_todo_mutation_preserves_cycle_budget(tmp_path: Path) -> None:
     services = FakeServices()
-    services.facts = [_request(1, "run-1")]
     _invoke(services, tmp_path, {"op": "init", "items": ["one", "two"]})
+    todo_observer(_request(1, "run-1"), _context(tmp_path), services)
     config = TodoRemindersConfig(max_per_cycle=1)
     todo_observer(_run_fact(), _context(tmp_path), services, config=config)
     before = _stored(services)
     assert before.todo_reminder.attempts == 1
-    assert before.cursor_sequence == 1
     _invoke(services, tmp_path, {"op": "done", "task": "one"})
     after = _stored(services)
     assert after.todo_reminder == before.todo_reminder
     assert after.mid_run == before.mid_run
-    assert after.cursor_sequence == before.cursor_sequence
     assert after.invocations == before.invocations
     assert after.cycle_run_id == before.cycle_run_id
     todo_observer(_invocation_fact("todo"), _context(tmp_path), services, config=config)
@@ -1161,7 +1136,6 @@ def test_todo_mutation_preserves_cycle_budget_and_cursor(tmp_path: Path) -> None
 @pytest.mark.parametrize("status,stop_cause", [("failed", "error"), ("interrupted", "user_stop"), ("completed", "user_stop")])
 def test_unsent_reminder_does_not_consume_cycle_allowance(tmp_path: Path, status: RunStatus, stop_cause: StopCause) -> None:
     services = FakeServices()
-    services.facts = [_request(1, "run-1")]
     _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
     todo_observer(_run_fact(status=status, stop_cause=stop_cause), _context(tmp_path), services)
     assert _stored(services).todo_reminder.attempts == 0

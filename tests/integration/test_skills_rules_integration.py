@@ -171,12 +171,10 @@ def test_touched_path_brings_its_rule_file_into_the_next_dispatch(tmp_path: Path
         stored, version = core.store.plugin_state("skills", "session", session_id)
         assert stored is not None
         assert version == 1
-        assert stored["schema_version"] == 1
+        assert stored["schema_version"] == 2
         touched_paths = as_sequence(stored["touched_paths"], what="touched_paths")
         assert list(touched_paths) == ["sub/file.txt"]
-        cursor_sequence = stored["cursor_sequence"]
-        assert isinstance(cursor_sequence, int)
-        assert cursor_sequence >= 1
+        assert "cursor_sequence" not in stored
 
 
 def test_skill_catalog_precedes_the_rule_context_when_skills_are_enabled(tmp_path: Path) -> None:

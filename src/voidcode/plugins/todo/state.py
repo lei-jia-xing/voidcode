@@ -22,8 +22,8 @@ from .models import (
     todo_summary,
 )
 
-SCHEMA_VERSION = 3
-_REMINDER_KEYS: frozenset[str] = frozenset({"todo", "todo_mid_run", "invocations", "cursor_sequence", "cycle_run_id"})
+SCHEMA_VERSION = 4
+_REMINDER_KEYS: frozenset[str] = frozenset({"todo", "todo_mid_run", "invocations", "cycle_run_id"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +35,6 @@ class TodoState:
     todo_reminder: ReminderPolicy = ReminderPolicy(kind="todo")
     mid_run: ReminderPolicy = ReminderPolicy(kind="todo_mid_run")
     invocations: int = 0
-    cursor_sequence: int = 0
     cycle_run_id: str | None = None
 
     @property
@@ -61,7 +60,6 @@ class TodoState:
             todo_reminder=reminders.todo_reminder,
             mid_run=reminders.mid_run,
             invocations=reminders.invocations,
-            cursor_sequence=reminders.cursor_sequence,
             cycle_run_id=reminders.cycle_run_id,
         )
 
@@ -74,7 +72,6 @@ class TodoState:
                 "todo": _policy_payload(self.todo_reminder),
                 "todo_mid_run": _policy_payload(self.mid_run),
                 "invocations": self.invocations,
-                "cursor_sequence": self.cursor_sequence,
                 "cycle_run_id": self.cycle_run_id,
             },
         }
@@ -85,7 +82,6 @@ class _Reminders:
     todo_reminder: ReminderPolicy
     mid_run: ReminderPolicy
     invocations: int
-    cursor_sequence: int
     cycle_run_id: str | None
 
 
@@ -150,7 +146,6 @@ def parse_reminders(raw: object) -> _Reminders:
         todo_reminder=_parse_policy(raw["todo"], section="todo", kind=TODO_REMINDER_KIND),
         mid_run=_parse_policy(raw["todo_mid_run"], section="todo_mid_run", kind=TODO_MID_RUN_KIND),
         invocations=_non_negative_int(raw["invocations"], field="invocations"),
-        cursor_sequence=_non_negative_int(raw["cursor_sequence"], field="cursor_sequence"),
         cycle_run_id=_cycle_run_id(raw["cycle_run_id"], field="cycle_run_id"),
     )
 

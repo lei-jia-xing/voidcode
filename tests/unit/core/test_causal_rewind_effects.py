@@ -284,7 +284,6 @@ def test_prepare_fork_hooks_across_all_stateful_plugins() -> None:
             "todo": todo_rem,
             "todo_mid_run": mid_rem,
             "invocations": 4,
-            "cursor_sequence": 9,
             "cycle_run_id": "r1",
         },
     }

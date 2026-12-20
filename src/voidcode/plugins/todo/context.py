@@ -29,7 +29,7 @@ def prepare_todo_deactivation(
     scope_key: str,
     tip_sequence: int | None,
 ) -> Mapping[str, object]:
-    """Reset per-cycle reminder counters; the plan list and cursor survive.
+    """Reset per-cycle reminder counters; the plan list survives.
 
     Pending continuations are cancelled on deactivate, so kept counters would
     describe injections that no longer exist. A fresh user prompt starts a new cycle.

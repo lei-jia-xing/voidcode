@@ -9,25 +9,18 @@ from pathlib import Path
 from voidcode.sdk.hooks import InvocationFinishedFact, PluginFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import StateScope
-from voidcode.sdk.services import HistoryServices, PluginServices, StateServices
+from voidcode.sdk.services import PluginServices, StateServices
 
 TOUCHED_PATHS_LIMIT = 64
-RULES_STATE_SCHEMA_VERSION = 1
-_RULES_STATE_KEYS: frozenset[str] = frozenset({"schema_version", "cursor_sequence", "touched_paths"})
-_EVENT_PAGE_SIZE = 200
-_MAX_EVENT_PAGES = 8
+RULES_STATE_SCHEMA_VERSION = 2
+_RULES_STATE_KEYS: frozenset[str] = frozenset({"schema_version", "touched_paths"})
 
 
 @dataclass(frozen=True, slots=True)
 class RulesState:
-    """Session-scope record of the workspace paths this session's tools touched.
-
-    ``cursor_sequence`` is the last committed session event this owner consumed, so the
-    public resource facts that feed ``touched_paths`` stay forward-only and bounded.
-    """
+    """Session-scope record of the workspace paths this session's tools touched."""
 
     touched_paths: tuple[str, ...] = ()
-    cursor_sequence: int = 0
 
     @classmethod
     def from_payload(cls, payload: Mapping[str, object] | None) -> RulesState:
@@ -41,9 +34,6 @@ class RulesState:
             raise ValueError("skills state is missing field(s): " + ", ".join(sorted(missing)))
         if type(payload["schema_version"]) is not int or payload["schema_version"] != RULES_STATE_SCHEMA_VERSION:
             raise ValueError(f"skills state schema_version must be {RULES_STATE_SCHEMA_VERSION}")
-        cursor = payload["cursor_sequence"]
-        if not isinstance(cursor, int) or isinstance(cursor, bool) or cursor < 0:
-            raise ValueError("skills state cursor_sequence must be a non-negative integer")
         raw_paths = payload["touched_paths"]
         if not isinstance(raw_paths, (list, tuple)):
             raise ValueError("skills state touched_paths must be an array of strings")
@@ -56,12 +46,11 @@ class RulesState:
             raise ValueError(f"skills state touched_paths must contain at most {TOUCHED_PATHS_LIMIT} entries")
         if len(paths) != len(set(paths)):
             raise ValueError("skills state touched_paths must not contain duplicates")
-        return cls(touched_paths=tuple(paths), cursor_sequence=cursor)
+        return cls(touched_paths=tuple(paths))
 
     def to_payload(self) -> dict[str, object]:
         return {
             "schema_version": RULES_STATE_SCHEMA_VERSION,
-            "cursor_sequence": self.cursor_sequence,
             "touched_paths": list(self.touched_paths),
         }
 
@@ -98,31 +87,15 @@ def load_rules_state(services: StateServices) -> tuple[RulesState, int]:
     return RulesState.from_payload(payload), version
 
 
-def _consume_resource_facts(state: RulesState, services: HistoryServices) -> tuple[int, tuple[str, ...]]:
-    """Read committed resource observations without depending on event or tool names."""
-    cursor = state.cursor_sequence
-    found: list[str] = []
-    for _ in range(_MAX_EVENT_PAGES):
-        page = services.read_facts(after_sequence=cursor, limit=_EVENT_PAGE_SIZE)
-        for fact in page.facts:
-            if isinstance(fact, InvocationFinishedFact):
-                found.extend(fact.resource_paths)
-        cursor = page.next_sequence
-        if not page.has_more:
-            break
-    return cursor, tuple(found)
-
-
 def skills_observer(fact: PluginFact, context: ToolContext, services: PluginServices) -> None:
     """Record the workspace paths each finished invocation touched, for the next dispatch."""
-    if not isinstance(fact, InvocationFinishedFact):
+    if not isinstance(fact, InvocationFinishedFact) or not fact.resource_paths:
         return
     state, version = load_rules_state(services)
-    cursor, raw_paths = _consume_resource_facts(state, services)
     updated = _record_touched_paths(
-        replace(state, cursor_sequence=cursor),
+        state,
         workspace_root=context.workspace.resolve(strict=False),
-        raw_paths=raw_paths,
+        raw_paths=fact.resource_paths,
     )
     if updated != state:
         services.replace_state(updated.to_payload(), expected_version=version, scope="session")
@@ -134,10 +107,10 @@ def prepare_skills_deactivation(
     scope_key: str,
     tip_sequence: int | None,
 ) -> Mapping[str, object]:
-    """Pure deactivation transform: the observation cursor and recency list survive untouched.
+    """Pure deactivation transform: the recency list survives untouched.
 
-    Both are plain history (paths, not leases) with no live resource behind them, so the
-    parked copy keeps the payload as-is and re-enable resumes exactly where it left off.
+    It is plain history (paths, not leases) with no live resource behind it, so the
+    parked copy keeps the payload as-is and re-enable resumes from the same list.
     """
     _ = (scope, scope_key, tip_sequence)
     return state

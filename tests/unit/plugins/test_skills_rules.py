@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from pathlib import Path
 from typing import IO, Any
 
@@ -364,29 +363,27 @@ def test_rulebook_prompt_context_is_verbatim_and_capped(tmp_path: Path) -> None:
 
 def test_rules_state_round_trips_and_rejects_unknown_keys_and_bad_types() -> None:
     assert RulesState.from_payload(None) == RulesState()
-    assert RulesState(touched_paths=("a.txt",), cursor_sequence=3).to_payload() == {
-        "schema_version": 1,
-        "cursor_sequence": 3,
+    assert RulesState(touched_paths=("a.txt",)).to_payload() == {
+        "schema_version": 2,
         "touched_paths": ["a.txt"],
     }
-    assert RulesState.from_payload({"schema_version": 1, "cursor_sequence": 2, "touched_paths": ["a.txt"]}) == RulesState(
+    assert RulesState.from_payload({"schema_version": 2, "touched_paths": ["a.txt"]}) == RulesState(
         touched_paths=("a.txt",),
-        cursor_sequence=2,
     )
     for payload in (
-        {"schema_version": 1, "cursor_sequence": 0, "touched_paths": [], "extra": True},
+        {"schema_version": 2, "touched_paths": [], "extra": True},
+        {"schema_version": 1, "touched_paths": []},
         {"schema_version": 2, "cursor_sequence": 0, "touched_paths": []},
-        {"schema_version": 1, "cursor_sequence": -1, "touched_paths": []},
-        {"schema_version": 1, "cursor_sequence": 0, "touched_paths": "a.txt"},
-        {"schema_version": 1, "cursor_sequence": 0, "touched_paths": [1]},
-        {"schema_version": 1, "cursor_sequence": 0, "touched_paths": ["a.txt", "a.txt"]},
-        {"schema_version": 1, "cursor_sequence": 0, "touched_paths": [f"{index}.txt" for index in range(TOUCHED_PATHS_LIMIT + 1)]},
+        {"schema_version": 2, "touched_paths": "a.txt"},
+        {"schema_version": 2, "touched_paths": [1]},
+        {"schema_version": 2, "touched_paths": ["a.txt", "a.txt"]},
+        {"schema_version": 2, "touched_paths": [f"{index}.txt" for index in range(TOUCHED_PATHS_LIMIT + 1)]},
     ):
         with pytest.raises(ValueError):
             RulesState.from_payload(payload)
 
 
-def _resource_fact(sequence: int, arguments: Mapping[str, object]) -> InvocationFinishedFact:
+def _resource_fact(sequence: int, *paths: str) -> InvocationFinishedFact:
     return InvocationFinishedFact(
         session_id="session-1",
         run_id="run-1",
@@ -396,38 +393,34 @@ def _resource_fact(sequence: int, arguments: Mapping[str, object]) -> Invocation
         tool_name="custom_tool",
         tool_call_id=None,
         status="ok",
-        resource_paths=(str(arguments["path"]),) if "path" in arguments else (),
+        resource_paths=paths,
     )
 
 
-def test_observer_records_workspace_relative_paths_once_per_event(tmp_path: Path) -> None:
-    services = FakeServices(
-        facts=[
-            _resource_fact(1, {}),
-            _resource_fact(2, {"path": "sub/file.txt"}),
-            _resource_fact(3, {"path": str(tmp_path / "absolute.txt")}),
-            _resource_fact(4, {"path": "../outside.txt"}),
-            _resource_fact(5, {}),
-        ]
-    )
-    skills_observer(_invocation_fact(event_sequence=5), _context(tmp_path), services)
+def test_observer_records_workspace_relative_paths_from_pushed_facts(tmp_path: Path) -> None:
+    services = FakeServices()
+    skills_observer(_resource_fact(1), _context(tmp_path), services)
+    assert services.row_counts.get("state", 0) == 0
 
-    assert services.state == {"schema_version": 1, "cursor_sequence": 5, "touched_paths": ["sub/file.txt", "absolute.txt"]}
+    skills_observer(
+        _resource_fact(2, "sub/file.txt", str(tmp_path / "absolute.txt"), "../outside.txt"),
+        _context(tmp_path),
+        services,
+    )
+    assert services.state == {"schema_version": 2, "touched_paths": ["sub/file.txt", "absolute.txt"]}
     assert services.read_state("session")[1] == 1
 
-    # A later notification consumes only what is new, and keeps recency order without duplicates.
-    services.facts.append(_resource_fact(6, {"path": "sub/file.txt"}))
-    skills_observer(_invocation_fact(event_sequence=6), _context(tmp_path), services)
-    assert services.state == {"schema_version": 1, "cursor_sequence": 6, "touched_paths": ["absolute.txt", "sub/file.txt"]}
+    # Re-touching moves the path to the most recent slot; repeating the same tip writes nothing.
+    skills_observer(_resource_fact(3, "sub/file.txt"), _context(tmp_path), services)
+    assert services.state == {"schema_version": 2, "touched_paths": ["absolute.txt", "sub/file.txt"]}
     assert services.row_counts["state"] == 2
 
-    # Nothing new: no write at all.
-    skills_observer(_invocation_fact(event_sequence=6), _context(tmp_path), services)
+    skills_observer(_resource_fact(4, "sub/file.txt"), _context(tmp_path), services)
     assert services.row_counts["state"] == 2
 
 
 def test_observer_ignores_other_facts_and_keeps_the_most_recent_paths(tmp_path: Path) -> None:
-    services = FakeServices(facts=[_resource_fact(index + 1, {"path": f"touched/{index}.txt"}) for index in range(TOUCHED_PATHS_LIMIT + 5)])
+    services = FakeServices()
     skills_observer(
         UsageFact(
             session_id="session-1",
@@ -446,8 +439,12 @@ def test_observer_ignores_other_facts_and_keeps_the_most_recent_paths(tmp_path: 
     assert services.row_counts.get("state", 0) == 0
 
     # Existing paths share the same bounded recency list.
-    services.seed_state({"schema_version": 1, "cursor_sequence": 0, "touched_paths": ["stale.txt"]}, version=4)
-    skills_observer(_invocation_fact(event_sequence=TOUCHED_PATHS_LIMIT + 5), _context(tmp_path), services)
+    services.seed_state({"schema_version": 2, "touched_paths": ["stale.txt"]}, version=4)
+    skills_observer(
+        _resource_fact(2, *(f"touched/{index}.txt" for index in range(TOUCHED_PATHS_LIMIT + 5))),
+        _context(tmp_path),
+        services,
+    )
 
     payload = services.state
     assert payload is not None

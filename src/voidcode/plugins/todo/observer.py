@@ -7,7 +7,7 @@ from dataclasses import replace
 
 from voidcode.sdk.hooks import InvocationFinishedFact, PluginFact, RunFinishedFact, RunRequestedFact
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.services import HistoryServices, PluginServices
+from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect, is_read_tier
 
 from .models import (
@@ -29,41 +29,21 @@ from .state import TodoState, _store
 OWN_TOOL_NAMES: frozenset[str] = frozenset({"todo"})
 OWNER = "todo"
 
-#: How many event pages one observation may consume while looking for a new user prompt.
-_MAX_EVENT_PAGES = 3
-_EVENT_PAGE_SIZE = 200
 
-
-def _sync_cycle(state: TodoState, services: HistoryServices, run_id: str) -> tuple[TodoState, str | None]:
+def _reset_cycle(state: TodoState, run_id: str) -> TodoState:
     """Only a fresh user prompt starts a reminder cycle.
 
     Resumes, queued user follow-ups, and automatic owner continuations retain the
     current budget; todos are session bookkeeping and must not turn self-generated
     work into a new nudge allowance.
     """
-    cursor = state.cursor_sequence
-    user_run_id: str | None = None
-    for _ in range(_MAX_EVENT_PAGES):
-        page = services.read_facts(after_sequence=cursor, limit=_EVENT_PAGE_SIZE)
-        for fact in page.facts:
-            if isinstance(fact, RunRequestedFact) and fact.trigger == "user":
-                user_run_id = fact.run_id
-        cursor = page.next_sequence
-        if not page.has_more:
-            break
-    if user_run_id is not None:
-        fresh = replace(
-            state,
-            cursor_sequence=cursor,
-            cycle_run_id=user_run_id,
-            todo_reminder=ReminderPolicy(kind=TODO_REMINDER_KIND, cycle_run_id=user_run_id),
-            mid_run=ReminderPolicy(kind=TODO_MID_RUN_KIND, cycle_run_id=user_run_id),
-            invocations=0,
-        )
-        return fresh, user_run_id
-    if cursor != state.cursor_sequence:
-        return replace(state, cursor_sequence=cursor), state.cycle_run_id or run_id
-    return state, state.cycle_run_id or run_id
+    return replace(
+        state,
+        cycle_run_id=run_id,
+        todo_reminder=ReminderPolicy(kind=TODO_REMINDER_KIND, cycle_run_id=run_id),
+        mid_run=ReminderPolicy(kind=TODO_MID_RUN_KIND, cycle_run_id=run_id),
+        invocations=0,
+    )
 
 
 def _incomplete_count(phases: Sequence[TodoPhase]) -> int:
@@ -118,10 +98,27 @@ def todo_observer(
     _ = context
     if not config.enabled:
         return
+    if isinstance(fact, RunRequestedFact):
+        if fact.trigger != "user":
+            return
+        state, version = _store(services).load()
+        if not state.phases and state == TodoState():
+            return
+        fresh = _reset_cycle(state, fact.run_id)
+        if fresh != state:
+            _store(services).save(fresh, version)
+        return
+    if isinstance(fact, RunFinishedFact) and fact.stop_cause == "user_stop":
+        # A user stop cancels this owner's queued nudges only; goal/cron queues
+        # are separate owners and keep their own decisions.
+        services.cancel_continuations()
+    if not isinstance(fact, (InvocationFinishedFact, RunFinishedFact)):
+        return
     state, version = _store(services).load()
+    if not state.phases:
+        return
     original = state
-    state, cycle = _sync_cycle(state, services, fact.run_id)
-    cycle_id = cycle if cycle is not None else fact.run_id
+    cycle_id = state.cycle_run_id or fact.run_id
     reminder_type: str | None = None
     attempt = 0
     max_attempts = 0
@@ -137,11 +134,7 @@ def todo_observer(
             max_attempts = TODO_MID_RUN_MAX_PER_CYCLE
             incomplete_count = _incomplete_count(state.phases)
             mutation_count = mid_state.mutation_baseline
-    elif isinstance(fact, RunFinishedFact):
-        if fact.stop_cause == "user_stop":
-            # A user stop cancels this owner's queued nudges only; goal/cron queues
-            # are separate owners and keep their own decisions.
-            services.cancel_continuations()
+    else:
         state, reminder = _account_run_finish(state, fact, cycle_id, config.max_per_cycle)
         if reminder is not None:
             todo_state = state.todo_reminder
@@ -149,8 +142,6 @@ def todo_observer(
             attempt = todo_state.attempts
             max_attempts = config.max_per_cycle
             incomplete_count = _incomplete_count(state.phases)
-    else:
-        return
 
     if reminder is not None and reminder_type is not None:
         payload: dict[str, object] = {

@@ -475,11 +475,11 @@ def test_create_plugin_registers_declared_reader_and_command() -> None:
 @pytest.mark.parametrize(
     "payload",
     [
-        {"schema_version": 9, "cursor_sequence": 42, "touched_paths": []},
-        {"schema_version": True, "cursor_sequence": 42, "touched_paths": []},
+        {"schema_version": 9, "touched_paths": []},
+        {"schema_version": True, "touched_paths": []},
         {"schema_version": 1, "touched_paths": []},
-        {"schema_version": 1, "cursor_sequence": 42},
-        {"schema_version": 1, "cursor_sequence": -1, "touched_paths": []},
+        {"schema_version": 2, "cursor_sequence": 42, "touched_paths": []},
+        {"schema_version": 2},
     ],
 )
 def test_invalid_rule_state_is_not_silently_reset(tmp_path: Path, payload: Mapping[str, object]) -> None:

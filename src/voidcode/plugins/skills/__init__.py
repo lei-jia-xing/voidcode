@@ -13,6 +13,7 @@ from .config import parse_skills_config
 from .context import SkillsContextProvider
 from .reader import SkillReader
 from .state import (
+    RULES_STATE_SCHEMA_VERSION,
     TOUCHED_PATHS_LIMIT,
     prepare_skills_deactivation,
     skills_observer,
@@ -41,14 +42,13 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         observer=skills_observer,
         observed_facts=("invocation_finished",),
         state=StateSchema(
-            version=1,
+            version=RULES_STATE_SCHEMA_VERSION,
             schema={
                 "type": "object",
-                "required": ["schema_version", "cursor_sequence", "touched_paths"],
+                "required": ["schema_version", "touched_paths"],
                 "additionalProperties": False,
                 "properties": {
-                    "schema_version": {"type": "integer", "enum": [1]},
-                    "cursor_sequence": {"type": "integer", "minimum": 0},
+                    "schema_version": {"type": "integer", "enum": [RULES_STATE_SCHEMA_VERSION]},
                     "touched_paths": {
                         "type": "array",
                         "items": {"type": "string"},

@@ -38,7 +38,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         commands=(TodoStatusCommand(), TodoClearCommand(), TodoAddCommand(), TodoEditCommand(), TodoUpdateCommand()),
         context=todo_context,
         observer=partial(todo_observer, config=reminders),
-        observed_facts=("invocation_finished", "run_finished"),
+        observed_facts=("run_requested", "invocation_finished", "run_finished"),
         state=StateSchema(
             version=SCHEMA_VERSION,
             schema={
@@ -77,7 +77,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
                     },
                     "reminders": {
                         "type": "object",
-                        "required": ["todo", "todo_mid_run", "invocations", "cursor_sequence", "cycle_run_id"],
+                        "required": ["todo", "todo_mid_run", "invocations", "cycle_run_id"],
                         "additionalProperties": False,
                         "properties": {
                             "todo": {
@@ -107,7 +107,6 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
                                 },
                             },
                             "invocations": {"type": "integer", "minimum": 0},
-                            "cursor_sequence": {"type": "integer", "minimum": 0},
                             "cycle_run_id": {"type": ["string", "null"]},
                         },
                     },
