@@ -290,6 +290,12 @@ class StubClient:
     def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, Any] | None:
         raise NotImplementedError("StubClient.complete_paths is not driven by this test")
 
+    def complete_resources(self, session_id: str, query: str, *, limit: int = 50) -> Mapping[str, Any]:
+        raise NotImplementedError("StubClient.complete_resources is not driven by this test")
+
+    def preview_resource(self, session_id: str, uri: str) -> Mapping[str, Any] | None:
+        raise NotImplementedError("StubClient.preview_resource is not driven by this test")
+
     def confirm(self, session_id: str, request_id: str, decision: Literal["allow", "deny"], expected_revision: str = "") -> CommandResult:
         raise NotImplementedError("StubClient.confirm is not driven by this test")
 

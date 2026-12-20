@@ -61,6 +61,7 @@ from voidcode.sdk.commands import (
     CommandResult,
 )
 from voidcode.sdk.maintenance import PrunePlan, StateGcPlan
+from voidcode.sdk.resources import ResourceContractError, ResourceUnavailable
 from voidcode.sdk.services import (
     ArtifactPage,
     ContinuationResult,
@@ -467,6 +468,37 @@ class CoreRpcClient(SessionClient):
         if not isinstance(answer, Mapping):
             raise QueryContractError("workspace path answer must be an object or null")
         return answer
+
+    def complete_resources(self, session_id: str, query: str, *, limit: int = 50) -> Mapping[str, object]:
+        """List server-scoped ``@local://``, ``@artifact://``, or ``@skill://`` candidates."""
+        try:
+            payload = self._call("resource.complete", {"session_id": session_id, "query": query, "limit": limit})
+        except CoreClientError as exc:
+            if exc.code == "resource_unavailable":
+                raise ResourceUnavailable(str(exc)) from None
+            if exc.code == "resource_contract":
+                raise ResourceContractError(str(exc)) from None
+            raise
+        if set(payload) != {"answer"} or not isinstance(payload["answer"], Mapping):
+            raise ResourceContractError("resource completion response must contain an object 'answer'")
+        return payload["answer"]
+
+    def preview_resource(self, session_id: str, uri: str) -> Mapping[str, object] | None:
+        """Read one compact server-side preview for a highlighted ``@`` resource candidate."""
+        try:
+            payload = self._call("resource.preview", {"session_id": session_id, "uri": uri})
+        except CoreClientError as exc:
+            if exc.code == "resource_unavailable":
+                raise ResourceUnavailable(str(exc)) from None
+            if exc.code == "resource_contract":
+                raise ResourceContractError(str(exc)) from None
+            raise
+        if set(payload) != {"preview"}:
+            raise ResourceContractError("resource preview response must contain exactly 'preview'")
+        preview = payload["preview"]
+        if preview is not None and not isinstance(preview, Mapping):
+            raise ResourceContractError("resource preview must be an object or null")
+        return preview
 
     def drain(self, session_id: str, *, limit: int = 10) -> list[ContinuationResult]:
         payload = self._call("session.drain", {"session_id": session_id, "limit": limit})

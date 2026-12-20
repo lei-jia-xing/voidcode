@@ -213,9 +213,12 @@ class ComposerRendering:
         """Aligned borderless popup rows above the composer (chrome only, never committed)."""
         if not self._completion:
             return []
+        preview_text = escape_terminal_controls(self.completion_preview).strip()
+        show_preview = bool(preview_text) and max_rows >= 2
+        candidate_limit = max(1, max_rows - (1 if show_preview else 0))
         rows: list[str] = []
-        start = max(0, self._completion_index - max(1, max_rows) + 1)
-        end = min(len(self._completion), start + max(1, max_rows))
+        start = max(0, self._completion_index - candidate_limit + 1)
+        end = min(len(self._completion), start + candidate_limit)
         visible = self._completion[start:end]
         labels = [escape_terminal_controls(candidate + (" ›" if candidate in self.completion_groups else "")) for candidate in visible]
         col_width = min(max(12, self._width // 2), max((visible_width(label) for label in labels), default=12))
@@ -238,4 +241,6 @@ class ComposerRendering:
                 prefix = "    "
                 body = self._styles.fg("text", label) + (self._styles.fg("dim", gap + description) if description else "")
                 rows.append(prefix + body)
+        if show_preview:
+            rows.append(self._styles.fg("dim", "  " + preview_text))
         return [clamp_row(row, self._width) for row in rows]

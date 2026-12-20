@@ -79,6 +79,7 @@ class Composer(ComposerCompletion, ComposerEditing, ComposerHistory, ComposerKey
         self._completion_range: tuple[int, int] | None = None
         self.completion_descriptions: dict[str, str] = {}
         self.completion_groups: set[str] = set()
+        self.completion_preview: str = ""
         self.input_label = ""
         self.input_label_slot = "accent"
 

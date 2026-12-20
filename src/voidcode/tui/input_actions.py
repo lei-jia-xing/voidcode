@@ -241,7 +241,9 @@ class InputRouter:
         elif name in ("enter", "tab", "up", "down", "escape") and (app.composer.completion or name in ("tab", "up", "down", "escape")):
             was_open = bool(app.composer.completion)
             outcome = app.composer.handle_key(key)
-            if name not in ("up", "down") or not app.composer.completion:
+            if name in ("up", "down") and app.composer.completion:
+                app._completion.sync_preview(session_id=app.state.session_id, generation=app._generation)
+            elif name not in ("up", "down") or not app.composer.completion:
                 app._sync_input_completion(dismissed=(was_open and name in ("enter", "tab")) or name == "escape")
             self.outcome(outcome)
             return

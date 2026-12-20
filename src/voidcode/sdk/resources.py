@@ -794,3 +794,134 @@ def render_text_resource_page(
         extra_body=extra_body,
         partial_reason=partial_reason,
     )
+
+
+RESOURCE_COMPLETION_SCHEMES: Final[tuple[str, ...]] = ("local", "artifact", "skill")
+MAX_RESOURCE_PREVIEW_CHARS: Final[int] = 240
+_MAX_RESOURCE_LABEL_CHARS: Final[int] = 160
+_MAX_RESOURCE_URI_BYTES: Final[int] = 4096
+
+
+def _validate_completion_uri(uri: str) -> str:
+    if not isinstance(uri, str) or not uri or "\x00" in uri:
+        raise ValueError("resource completion uri must be a non-empty string without NUL")
+    if len(uri.encode("utf-8")) > _MAX_RESOURCE_URI_BYTES:
+        raise ValueError("resource completion uri is too long")
+    scheme, sep, _ = uri.partition("://")
+    if not sep or scheme not in RESOURCE_COMPLETION_SCHEMES:
+        raise ValueError(f"unsupported resource completion scheme in {uri!r}")
+    return scheme
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceCompletionEntry:
+    """One bounded resource candidate for ``@local://``, ``@artifact://``, or ``@skill://``."""
+
+    uri: str
+    label: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_completion_uri(self.uri)
+        if self.label is not None and (not isinstance(self.label, str) or "\x00" in self.label or len(self.label) > _MAX_RESOURCE_LABEL_CHARS):
+            raise ValueError("resource completion label must be a bounded string without NUL or None")
+
+    def as_payload(self) -> dict[str, object]:
+        return {"uri": self.uri, "label": self.label}
+
+    @classmethod
+    def from_payload(cls, raw: Mapping[str, object]) -> ResourceCompletionEntry:
+        if not isinstance(raw, Mapping) or set(raw) - {"uri", "label"} or "uri" not in raw:
+            raise ResourceContractError("resource completion entry must contain only 'uri' and optional 'label'")
+        uri = raw["uri"]
+        label = raw.get("label")
+        if not isinstance(uri, str) or (label is not None and not isinstance(label, str)):
+            raise ResourceContractError("resource completion entry fields have invalid types")
+        try:
+            return cls(uri=uri, label=label)
+        except ValueError as exc:
+            raise ResourceContractError(str(exc)) from exc
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceCompletionResult:
+    """One bounded resource-completion answer echoed against its request query."""
+
+    query: str
+    entries: tuple[ResourceCompletionEntry, ...]
+    truncated: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.query, str) or "\x00" in self.query:
+            raise ValueError("resource completion query must be a string without NUL")
+        if not isinstance(self.entries, tuple):
+            object.__setattr__(self, "entries", tuple(self.entries))
+        if len(self.entries) > MAX_RESOURCE_PAGE_ITEMS:
+            raise ValueError(f"resource completion result exceeds {MAX_RESOURCE_PAGE_ITEMS} entries")
+        if any(not isinstance(entry, ResourceCompletionEntry) for entry in self.entries):
+            raise ValueError("resource completion entries must be ResourceCompletionEntry values")
+        if type(self.truncated) is not bool:
+            raise ValueError("resource completion truncated must be a boolean")
+
+    def as_payload(self) -> dict[str, object]:
+        return {
+            "query": self.query,
+            "entries": [entry.as_payload() for entry in self.entries],
+            "truncated": self.truncated,
+        }
+
+    @classmethod
+    def from_payload(
+        cls,
+        raw: Mapping[str, object],
+        *,
+        expected_query: str,
+        limit: int,
+    ) -> ResourceCompletionResult:
+        if not isinstance(raw, Mapping) or set(raw) != {"query", "entries", "truncated"}:
+            raise ResourceContractError("resource completion response must contain 'query', 'entries', and 'truncated'")
+        if raw["query"] != expected_query:
+            raise ResourceContractError("resource completion response query does not match request")
+        raw_entries = raw["entries"]
+        truncated = raw["truncated"]
+        if not isinstance(raw_entries, Sequence) or isinstance(raw_entries, (str, bytes, bytearray)) or type(truncated) is not bool:
+            raise ResourceContractError("resource completion response fields have invalid types")
+        if len(raw_entries) > limit:
+            raise ResourceContractError("resource completion response exceeded requested limit")
+        entries = tuple(ResourceCompletionEntry.from_payload(item) for item in raw_entries)
+        return cls(query=expected_query, entries=entries, truncated=truncated)
+
+
+@dataclass(frozen=True, slots=True)
+class ResourcePreview:
+    """Compact bounded detail preview for one highlighted resource candidate."""
+
+    uri: str
+    summary: str
+    excerpt: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_completion_uri(self.uri)
+        if not isinstance(self.summary, str) or not self.summary or "\x00" in self.summary or len(self.summary) > MAX_RESOURCE_PREVIEW_CHARS:
+            raise ValueError("resource preview summary must be a non-empty bounded string without NUL")
+        if self.excerpt is not None and (
+            not isinstance(self.excerpt, str) or "\x00" in self.excerpt or len(self.excerpt) > MAX_RESOURCE_PREVIEW_CHARS
+        ):
+            raise ValueError("resource preview excerpt must be a bounded string without NUL or None")
+
+    def as_payload(self) -> dict[str, object]:
+        return {"uri": self.uri, "summary": self.summary, "excerpt": self.excerpt}
+
+    @classmethod
+    def from_payload(cls, raw: Mapping[str, object], *, expected_uri: str) -> ResourcePreview:
+        if not isinstance(raw, Mapping) or set(raw) - {"uri", "summary", "excerpt"} or "uri" not in raw or "summary" not in raw:
+            raise ResourceContractError("resource preview response has invalid keys")
+        if raw["uri"] != expected_uri:
+            raise ResourceContractError("resource preview response uri does not match request")
+        summary = raw["summary"]
+        excerpt = raw.get("excerpt")
+        if not isinstance(summary, str) or (excerpt is not None and not isinstance(excerpt, str)):
+            raise ResourceContractError("resource preview response fields have invalid types")
+        try:
+            return cls(uri=expected_uri, summary=summary, excerpt=excerpt)
+        except ValueError as exc:
+            raise ResourceContractError(str(exc)) from exc

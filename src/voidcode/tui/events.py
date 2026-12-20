@@ -34,6 +34,7 @@ from voidcode.sdk.commands import (
     ConfirmationRequest,
 )
 from voidcode.sdk.provider import ImageAttachment
+from voidcode.sdk.resources import ResourceCompletionResult, ResourcePreview
 from voidcode.sdk.services import ArtifactPage
 from voidcode.sdk.trace import SessionTraceReport
 from voidcode.sdk.views import PluginViewDescriptor
@@ -253,6 +254,31 @@ class PathCompletionEvent(TuiEvent):
     cursor: int
     result: PathCompletionResult | None
     failure: Literal["unavailable", "contract", "error"] | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ResourceCompletionEvent(TuiEvent):
+    """One async ``@local://`` / ``@artifact://`` / ``@skill://`` completion reply."""
+
+    token: AbortToken
+    request_id: int
+    target_range: tuple[int, int]
+    draft: str
+    cursor: int
+    result: ResourceCompletionResult | None
+    failure: Literal["unavailable", "contract", "error"] | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ResourcePreviewEvent(TuiEvent):
+    """One async detail-preview reply for a highlighted ``@`` resource candidate."""
+
+    token: AbortToken
+    request_id: int
+    uri: str
+    preview: ResourcePreview | None
     error: str | None = None
 
 
@@ -538,6 +564,8 @@ type TuiFrame = (
     | DecisionDoneEvent
     | InvokeAcceptedEvent
     | PathCompletionEvent
+    | ResourceCompletionEvent
+    | ResourcePreviewEvent
     | RunStatusEvent
     | CancelDoneEvent
     | FollowupQueuedEvent

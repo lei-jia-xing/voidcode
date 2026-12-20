@@ -315,6 +315,19 @@ class CoreTuiApp:
             generation=self._generation,
         )
 
+    def _apply_resource_completion(self, frame: events.ResourceCompletionEvent, rows: list[str]) -> None:
+        """Apply only the newest resource-completion reply and start lazy preview."""
+        self._completion.apply_resource(
+            frame,
+            rows,
+            catalog_revision=self.catalog_revision,
+            session_id=self.state.session_id,
+            generation=self._generation,
+        )
+
+    def _apply_resource_preview(self, frame: events.ResourcePreviewEvent) -> None:
+        self._completion.apply_preview(frame, session_id=self.state.session_id, generation=self._generation)
+
     def _sync_input_completion(self, *, dismissed: bool = False) -> None:
         """Refresh the slash-name popup or queue the workspace path query; preserve selection."""
         self._completion.sync(

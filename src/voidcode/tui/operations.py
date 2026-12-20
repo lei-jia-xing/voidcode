@@ -17,6 +17,13 @@ from voidcode.capabilities.files.path_queries import PATH_COMPLETION, PathComple
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
 from voidcode.config import CONFIG_FILE_NAME, ModelField, load_config, resolve_providers, update_model_section, update_tui_section
 from voidcode.sdk._client_protocol import SessionClient
+from voidcode.sdk.resources import (
+    ResourceCompletionResult,
+    ResourceContractError,
+    ResourcePreview,
+    ResourceUnavailable,
+    ResourceUnsupported,
+)
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
 from voidcode.sdk.transcript import TranscriptEntry
 from voidcode.sdk.views import PluginViewDescriptor
@@ -40,6 +47,8 @@ from .events import (
     PermissionRevokedEvent,
     PermissionsFailedEvent,
     PermissionsLoadedEvent,
+    ResourceCompletionEvent,
+    ResourcePreviewEvent,
     RewindFilePreviewEvent,
     RewindPointsFailedEvent,
     RewindPointsLoadedEvent,
@@ -116,6 +125,75 @@ def complete_paths(
         cursor=cursor,
         result=result,
         failure=failure,
+        error=error,
+        session_id=session_id,
+        generation=generation,
+    )
+
+
+def complete_resources(
+    client: SessionClient,
+    *,
+    session_id: str,
+    generation: int,
+    request_id: int,
+    query: str,
+    limit: int,
+    token: AbortToken,
+    target_range: tuple[int, int],
+    draft: str,
+    cursor: int,
+) -> ResourceCompletionEvent:
+    """Ask the server-side resource completion surface for ``local://``, ``artifact://``, or ``skill://``."""
+    result: ResourceCompletionResult | None = None
+    failure: Literal["unavailable", "contract", "error"] | None = None
+    error: str | None = None
+    try:
+        raw = client.complete_resources(session_id, query, limit=limit)
+        result = ResourceCompletionResult.from_payload(raw, expected_query=query, limit=limit)
+    except (ResourceUnavailable, ResourceUnsupported) as exc:
+        failure, error = "unavailable", str(exc)
+    except ResourceContractError as exc:
+        failure, error = "contract", str(exc)
+    except Exception as exc:
+        failure, error = "error", str(exc)
+    return ResourceCompletionEvent(
+        token=token,
+        request_id=request_id,
+        target_range=target_range,
+        draft=draft,
+        cursor=cursor,
+        result=result,
+        failure=failure,
+        error=error,
+        session_id=session_id,
+        generation=generation,
+    )
+
+
+def preview_resource(
+    client: SessionClient,
+    *,
+    session_id: str,
+    generation: int,
+    request_id: int,
+    uri: str,
+    token: AbortToken,
+) -> ResourcePreviewEvent:
+    """Fetch one compact detail preview for the highlighted resource candidate."""
+    preview: ResourcePreview | None = None
+    error: str | None = None
+    try:
+        raw = client.preview_resource(session_id, uri)
+        if raw is not None:
+            preview = ResourcePreview.from_payload(raw, expected_uri=uri)
+    except Exception as exc:
+        error = str(exc)
+    return ResourcePreviewEvent(
+        token=token,
+        request_id=request_id,
+        uri=uri,
+        preview=preview,
         error=error,
         session_id=session_id,
         generation=generation,

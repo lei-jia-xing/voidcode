@@ -28,6 +28,7 @@ from voidcode.core.transcript import transcript_entry
 from voidcode.projections.session import event_fields
 from voidcode.projections.usage import UsageProjector
 from voidcode.sdk._client_frames import HeadHydration
+from voidcode.sdk.resources import ResourceContractError, ResourceUnavailable, ResourceUnsupported
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
 from voidcode.sdk.suspend import ParkRevisionError
 from voidcode.sdk.transcript import encode_transcript_entry
@@ -188,6 +189,10 @@ def core_error_status(error: Exception) -> tuple[int, str | None]:
         return 404, "query_unavailable"
     if isinstance(error, QueryContractError):
         return 400, "query_contract"
+    if isinstance(error, (ResourceUnavailable, ResourceUnsupported)):
+        return 404, "resource_unavailable"
+    if isinstance(error, ResourceContractError):
+        return 400, "resource_contract"
     if isinstance(error, FileNotFoundError):
         return 404, "not_found"
     if isinstance(error, ArtifactError):

@@ -194,6 +194,16 @@ METHODS: dict[str, RpcMethod] = {
             else json_wire_object(answer)
         },
     ),
+    "resource.complete": RpcMethod(
+        m.CompleteResourcesParams,
+        m.CompleteResourcesBody,
+        lambda c, p: {"answer": c.complete_resources(p.session_id, p.query, limit=p.limit).as_payload()},
+    ),
+    "resource.preview": RpcMethod(
+        m.PreviewResourceParams,
+        m.PreviewResourceBody,
+        lambda c, p: {"preview": None if (preview := c.preview_resource(p.session_id, p.uri)) is None else preview.as_payload()},
+    ),
     "action.confirm": RpcMethod(
         m.ConfirmRequest,
         CommandResult,

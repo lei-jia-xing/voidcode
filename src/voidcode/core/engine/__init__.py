@@ -17,6 +17,7 @@ from ...sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from ...sdk.hooks import StopCause
 from ...sdk.invocation import ToolContext
 from ...sdk.provider import ImageAttachment, ProviderAbortSignal, ProviderMessage
+from ...sdk.resources import ResourceCompletionResult, ResourcePreview
 from ...sdk.services import (
     ArtifactPage,
     BudgetExhaustion,
@@ -409,6 +410,18 @@ class Core(
     def plugin_query(self, session_id: str, name: str, arguments: Mapping[str, object]) -> Mapping[str, object] | None:
         self.session(session_id)
         return self.plugin_runtime.execute_query(name, arguments, session_id=session_id, workspace=self.workspace)
+
+    def complete_resources(self, session_id: str, query: str, *, limit: int = 50) -> ResourceCompletionResult:
+        """List bounded ``@local://``, ``@artifact://``, or ``@skill://`` completion candidates."""
+        from ._resources import complete_resources as _complete_resources
+
+        return _complete_resources(self, session_id, query, limit=limit)
+
+    def preview_resource(self, session_id: str, uri: str) -> ResourcePreview | None:
+        """Read one compact preview for a highlighted ``@`` resource candidate."""
+        from ._resources import preview_resource as _preview_resource
+
+        return _preview_resource(self, session_id, uri)
 
     def events_after(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> tuple[StoredEvent, ...]:
         """Read one bounded page of committed events."""

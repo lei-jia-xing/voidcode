@@ -63,6 +63,7 @@ from voidcode.sdk.commands import (
     CommandResult,
 )
 from voidcode.sdk.maintenance import PrunePlan, StateGcPlan
+from voidcode.sdk.resources import ResourceContractError, ResourceUnavailable, ResourceUnsupported
 from voidcode.sdk.services import (
     ArtifactPage,
     ContinuationResult,
@@ -407,6 +408,27 @@ class CoreLocalClient(SessionClient):
         try:
             return self._core.plugin_query(session_id, PATH_COMPLETION_QUERY, dict(request))
         except QueryUnavailable, QueryContractError:
+            raise
+        except Exception as exc:
+            raise self._refusal(exc) from None
+
+    def complete_resources(self, session_id: str, query: str, *, limit: int = 50) -> Mapping[str, object]:
+        """List session-scoped ``@local://``, ``@artifact://``, or ``@skill://`` candidates."""
+        self._validated(session_id)
+        try:
+            return self._core.complete_resources(session_id, query, limit=limit).as_payload()
+        except ResourceUnavailable, ResourceUnsupported, ResourceContractError:
+            raise
+        except Exception as exc:
+            raise self._refusal(exc) from None
+
+    def preview_resource(self, session_id: str, uri: str) -> Mapping[str, object] | None:
+        """Read one compact preview for a highlighted ``@`` resource candidate."""
+        self._validated(session_id)
+        try:
+            preview = self._core.preview_resource(session_id, uri)
+            return None if preview is None else preview.as_payload()
+        except ResourceUnavailable, ResourceUnsupported, ResourceContractError:
             raise
         except Exception as exc:
             raise self._refusal(exc) from None

@@ -11,5 +11,5 @@
 
 - [x] **支持通用 `ViewAction(kind="switch_session")` 动作**（[`tui/overlay_actions.py`](overlay_actions.py)）：
   - 任意插件浮层（如 `subagents.monitor`）可通过 `ViewAction(kind="switch_session", arguments={"session_id": ...})` 安全切换当前客户端附着的会话，自动加载对应会话的 `pending_ask` / `pending_approval` 进行交互解决。
-- [ ] **观察项（按实际需求触发）**：
-  - 基于 `local://`/`artifact://`/`skill://` 的 `@` 补全与惰性异步详情预览。
+- [x] **支持 `@local://` / `@artifact://` / `@skill://` 补全与惰性异步详情预览**（[`tui/completion.py`](completion.py)、[`core/engine/_resources.py`](../core/engine/_resources.py)、[`transport/rpc.py`](../transport/rpc.py)）：
+  - 输入 `@local:` / `@artifact:` / `@skill:` 展开为 `scheme://`，支持前缀与子序列模糊筛选；`artifact://` 按最新引用倒序、严格限定当前会话且跳过二进制摘要预览；高亮候选项时异步懒加载并缓存单行详情预览，切换候选/关闭弹窗自动作废旧请求。

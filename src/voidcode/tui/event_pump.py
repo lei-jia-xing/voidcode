@@ -118,6 +118,8 @@ from .events import (
     PermissionsFailedEvent,
     PermissionsLoadedEvent,
     ReconciledEvent,
+    ResourceCompletionEvent,
+    ResourcePreviewEvent,
     RewindFilePreviewEvent,
     RewindPointsFailedEvent,
     RewindPointsLoadedEvent,
@@ -209,6 +211,10 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_invoke_accepted(app, frame, rows_to_commit)
             case PathCompletionEvent():
                 app._apply_path_completion(frame, rows_to_commit)
+            case ResourceCompletionEvent():
+                app._apply_resource_completion(frame, rows_to_commit)
+            case ResourcePreviewEvent():
+                app._apply_resource_preview(frame)
             case RunStatusEvent():
                 _handle_run_status(app, frame, rows_to_commit)
             case CancelDoneEvent():

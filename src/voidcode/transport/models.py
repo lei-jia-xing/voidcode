@@ -174,6 +174,23 @@ class CompletePathsBody(RpcModel):
     answer: dict[str, Any] | None = None
 
 
+class CompleteResourcesParams(SessionParams):
+    query: str = Field(min_length=1, max_length=1024)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class CompleteResourcesBody(RpcModel):
+    answer: dict[str, Any]
+
+
+class PreviewResourceParams(SessionParams):
+    uri: str = Field(min_length=1, max_length=4096)
+
+
+class PreviewResourceBody(RpcModel):
+    preview: dict[str, Any] | None = None
+
+
 class ConfirmRequest(SessionParams):
     request_id: str = Field(min_length=1, max_length=128)
     expected_revision: str = Field(min_length=1, max_length=128)

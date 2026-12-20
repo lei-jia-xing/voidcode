@@ -37,6 +37,8 @@ class ComposerCompletion:
         self._completion = tuple(candidates)
         self._completion_index = min(max(0, index), max(0, len(self._completion) - 1))
         self._completion_range = target_range if self._completion else None
+        if not self._completion:
+            self.completion_preview = ""
 
     def accept_completion_with(self: Composer, replacement: str) -> None:
         """Replace the target token (or draft) with ``replacement``."""
