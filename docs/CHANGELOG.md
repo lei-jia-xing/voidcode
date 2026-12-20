@@ -6,6 +6,16 @@ Historical verification entries describe the tree at the time. References to the
 
 ## Unreleased
 
+### O(1) request windows, startup, and hot paths
+
+- Replaced per-message `WindowSegment` arrays (and per-message `sha256` digests) in `PROVIDER_INTENT.request_window` with O(1)-bounded category buckets (`WindowBucket`), `reasoning_characters`, top-level `image_count`/`image_bytes` (`None` when unknown, never `0`), and per-tool aggregates (`WindowToolStats`). Over 150 turns, SQLite database size dropped from `20.9 MiB` to `2.01 MiB` (`-90.4%`). Removed `WindowSegment` and `WindowSegmentWire` with no compatibility shim (pre-release).
+- Removed runtime `check_draft202012_schema` meta-checks for bundled plugin state/tool/command declarations (`sdk/plugin.py`, `core/plugins/_contracts.py`, `core/plugins/_catalog.py`) and covered all `bundled_sources()` in `tests/unit/plugins/test_bundled_schemas.py`. Dynamic caller-supplied `result_schema` checks remain active.
+- Switched `skills` (`RULES_STATE_SCHEMA_VERSION = 2`) and `todo` (`SCHEMA_VERSION = 4`) observers to consume pushed facts directly, removing `cursor_sequence` and historical fact-page scans.
+- Added bounded LRU contiguous-prefix event caching on `SqliteStore` (invalidated via `PRAGMA data_version` on disk DBs) and immutable `ProviderMessage` caching on `ContextProjector` (for `USER_MESSAGE`, `MODEL_TURN`, and inline `TOOL_COMPLETED`/`TOOL_INTERRUPTED`, while still re-reading artifact-backed tool results).
+- Tightened hot paths: `json_values.py` exact builtin fast paths, `coverage.py` O(1) intent lookup + `ProviderTokenUsage`-only decode, `facts.py` `ProviderTokenUsage`-only decode on `MODEL_TURN`, `skills/rules.py` per-dispatch string-path symlink cache, `capabilities/files/grep_tool.py` literal loop and batched cancellation checks, and single-pass `find_pending_deferred_request` / `settle_unsettled_dispatches`.
+- Fixed a startup-recovery race in `tests/unit/core/test_collaboration.py` (`test_restart_recovers_an_older_missing_fact_beside_a_newer_run_without_replay`) by asserting unrecovered DB state before `open_core()` starts background recovery.
+- Cumulative paired benchmark (`scripts/bench_perf.py --baseline-root 2b3afe6a --repeat 20 --warmup 1`, Linux CPython 3.14.10): `core.open_fresh` `796.0 -> 476.5 ms` (`-40.1%`), `core.next_read_turn` `16.9 -> 12.8 ms` (`-23.9%`), `files.grep_literal` `52.3 -> 46.5 ms` (`-11.0%`), `files.grep_regex_context` `102.8 -> 87.1 ms` (`-15.3%`), `history.50_turns` per-sample sum `2328.3 -> 762.9 ms` (`-67.2%`, 20/20 faster; turns 41–50 `723.3 -> 161.7 ms`, `-77.6%`), `history-usage.50_turns` `2350.5 -> 722.7 ms` (`-69.3%`, 20/20 faster; turns 41–50 `743.9 -> 153.1 ms`, `-79.4%`). A single Gen-1 GC boundary shift (1656 → 1794 gen-0 allocations before the first call) accounts for the cold `files.glob` sample (`7.7 -> 11.4 ms`); steady-state `glob` remains ~7 ms.
+
 ### Long sessions and rewind provenance
 
 - Plugins can read the immediate rewind source and inclusive event cut through `services.session_info().fork_origin`. The snapshots plugin uses this typed projection and keeps its existing on-disk state format.

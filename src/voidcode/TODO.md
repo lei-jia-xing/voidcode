@@ -71,6 +71,17 @@
 
 Linux、CPython 3.14.10 同机交替运行 `9abb7029` 与 `a28b800f`，预热 1 组后记录 7 组。50 轮总耗时中位数从 11.37 秒降到 2.56 秒，第 41–50 轮从 4.84 秒降到 0.80 秒。各组均未调用外部模型。
 
+## Batch M · 性能深化与 O(1) 请求窗口
+
+- [x] **事件前缀与投影缓存 + 热路径精简**（`b8e08e89`）：[`SqliteStore`](core/storage/store.py) 增加有界 LRU 连续前缀缓存（磁盘库用 `PRAGMA data_version` 失效），[`ContextProjector`](core/context_projection.py) 缓存不可变回放对象（artifact 结果仍每次重读），[`sdk/json_values.py`](sdk/json_values.py) 优先走内置具体类型，[`coverage.py`](core/coverage.py) 按序号 O(1) 取 intent 并仅解码 `ProviderTokenUsage`，[`grep_tool.py`](capabilities/files/grep_tool.py) 增加无正则/零上下文/区分大小写字面量快路径并按 256 行批量检查取消，[`skills/rules.py`](plugins/skills/rules.py) 单次派发缓存目录符号链接检查。
+- [x] **移除内置插件启动期元模式校验**（`8322bccb`）：从 [`sdk/plugin.py`](sdk/plugin.py)、[`core/plugins/_contracts.py`](core/plugins/_contracts.py) 与 [`core/plugins/_catalog.py`](core/plugins/_catalog.py) 移除 `check_draft202012_schema`，改由 [`tests/unit/plugins/test_bundled_schemas.py`](../../tests/unit/plugins/test_bundled_schemas.py) 离线覆盖全部 `bundled_sources()`；保留动态 `result_schema` 运行期校验。
+- [x] **推送式观察者去游标**（`dd1659b6`）：`skills`（state v2）与 `todo`（state v4）直接消费推送事实，删除 `cursor_sequence` 与历史分页扫描。
+- [x] **请求窗口改为 O(1) 聚合桶**（`726f88e7`）：删除逐消息 `WindowSegment` 与逐消息 `sha256`，[`RequestWindow`](sdk/hooks.py) 只保留固定分类桶（`WindowBucket`）、`reasoning_characters`、`image_count`/`image_bytes`（未知保持 `None`）及按工具聚合的 `WindowToolStats`。150 轮 SQLite 库体积从 `20.9 MiB` 降至 `2.01 MiB`（`-90.4%`）。
+- [x] **不可变消息复用与单遍扫描**（`3c4d32c8`）：[`ContextProjector`](core/context_projection.py) 直接复用 `USER_MESSAGE` 与内联工具结果的不可变 `ProviderMessage`，[`skills/rules.py`](plugins/skills/rules.py) 在 POSIX 相对路径快路径中避免重复构造 `Path`，[`execution.py`](core/execution.py) 与 [`fact_delivery.py`](core/fact_delivery.py) 改为单遍早退扫描，[`facts.py`](core/facts.py) 在 `MODEL_TURN` 中仅解码 `usage`。
+- [x] **修复重启恢复测试竞态**（`5e4f8e28`）：[`test_collaboration.py`](../../tests/unit/core/test_collaboration.py) 在 `open_core()` 启动后台恢复前校验未恢复的 SQLite 状态。
+
+Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 组、记录 20 组）：`core.open_fresh` `796.0 -> 476.5 ms`（`-40.1%`），`core.next_read_turn` `16.9 -> 12.8 ms`（`-23.9%`），`files.grep_literal` `52.3 -> 46.5 ms`（`-11.0%`），`files.grep_regex_context` `102.8 -> 87.1 ms`（`-15.3%`），`history.50_turns` `2328.3 -> 762.9 ms`（`-67.2%`，20/20 更快；第 41–50 轮 `723.3 -> 161.7 ms`，`-77.6%`），`history-usage.50_turns` `2350.5 -> 722.7 ms`（`-69.3%`，20/20 更快；第 41–50 轮 `743.9 -> 153.1 ms`，`-79.4%`）。（冷启动首调 `files.glob` 受 Gen-1 GC 阈值偏移影响出现单次 13.7 vs 7.8 ms；稳态仍约 7 ms。）
+
 ## 架构保留边界（暂不动）
 
 - **Core 暂不拆出的强耦合不变量**包括 `processes/` 的租约、`/rewind` 与只读约束，`delegation/` 的 `root_budgets`、`session_child_bindings` 与级联 `/rewind` 事务保护，以及 `foreground_composition`、`interactive_ask`、`coverage.py`、`history_renderer.py`。

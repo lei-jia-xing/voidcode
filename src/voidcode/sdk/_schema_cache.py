@@ -1,4 +1,4 @@
-"""Cached Draft 2020-12 meta-schema verification for static tool, command, and state schemas."""
+"""Cached Draft 2020-12 meta-schema verification for caller-supplied dynamic JSON schemas."""
 
 from __future__ import annotations
 

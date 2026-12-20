@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from voidcode.core.plugins import PluginRuntime, PluginSource
-from voidcode.sdk.plugin import StateSchema
 
 _STRICT_PLUGIN = """
 from voidcode.sdk.plugin import Plugin, strict_plugin_config
@@ -59,12 +58,6 @@ def _workspace(tmp_path: Path) -> Path:
     workspace = tmp_path / "ws"
     workspace.mkdir(parents=True, exist_ok=True)
     return workspace
-
-
-@pytest.mark.parametrize("schema", [{"type": "nonesuch"}, {"$defs": {"x": {"type": "bogus"}}}])
-def test_invalid_state_schema_rejected_at_construction(schema: dict[str, object]) -> None:
-    with pytest.raises(ValueError, match="plugin state schema"):
-        StateSchema(schema=schema)
 
 
 @pytest.mark.parametrize("config", [{}, {"level": "high"}, {"level": -1}, {"level": True}, {"level": 1, "surprise": True}])
