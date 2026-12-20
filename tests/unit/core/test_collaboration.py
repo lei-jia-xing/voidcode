@@ -2844,10 +2844,13 @@ def test_restart_recovers_an_older_missing_fact_beside_a_newer_run_without_repla
                 # core instead of committing A.
                 release.set()
 
+        # Inspect the closed database before _open spawns background startup recovery.
+        from voidcode.core.storage.store import DATABASE_FILENAME, SqliteStore
+
+        with SqliteStore(tmp_path / "state" / DATABASE_FILENAME, create=False) as closed_store:
+            closed_facts = [str(event.payload["run_id"]) for event in closed_store.events(parent) if event.event_type == "core.child_finished"]
+        assert set(closed_facts) == {receipt.run_id}, "A's fact is genuinely absent before recovery runs"
         reopened = _open(tmp_path, server)
-        assert {str(fact["run_id"]) for fact in _child_facts(reopened, parent)} == {receipt.run_id}, (
-            "A's fact is genuinely absent before recovery runs"
-        )
         reopened.recover_child_publications()
         facts_after = {str(fact["run_id"]): fact for fact in _child_facts(reopened, parent)}
         assert set(facts_after) == {run_a, receipt.run_id}, "A recovered; B untouched"
