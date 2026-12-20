@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections import UserDict
+
 import pytest
 
 from voidcode.sdk.json_values import json_wire_object, own_json_object
@@ -23,7 +25,15 @@ def test_call_and_reasoning_snapshots_do_not_change_with_their_inputs() -> None:
     metadata["reasoning"]["signature"].clear()
     assert json_wire_object(call.arguments) == {"path": "file", "options": {"ranges": [1, 2]}}
     assert json_wire_object(message.metadata) == {"reasoning": {"signature": ["authentic"]}}
-    for invalid in (float("nan"), float("inf"), object()):
+
+
+def test_json_snapshot_preserves_scalars_and_freezes_nested_mappings() -> None:
+    fields: UserDict[str, object] = UserDict({"s": "test", "n": 9, "flag": True, "f": 0.25, "nil": None})
+    expected = dict(fields)
+    snapshot = own_json_object({"fields": fields, "rows": [fields]})
+    fields.clear()
+    assert json_wire_object(snapshot) == {"fields": expected, "rows": [expected]}
+    for invalid in (float("nan"), float("inf"), object(), {"nested": [float("-inf")]}):
         with pytest.raises(ValueError):
             own_json_object({"value": invalid})
 

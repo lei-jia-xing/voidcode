@@ -56,14 +56,17 @@ def own_json_object(value: Mapping[str, object]) -> Mapping[str, object]:
     for key, item in value.items():
         if not isinstance(key, str):
             raise ValueError("JSON object keys must be strings")
-        owned[key] = own_json_value(item)
+        # Most fields are immutable scalars. Floats still need the finite-number check.
+        owned[key] = item if item is None or type(item) in (str, int, bool) else own_json_value(item)
     return MappingProxyType(owned)
 
 
 def json_wire_value(value: object) -> object:
     """Project immutable JSON containers only at a serialization boundary."""
+    if value is None or type(value) in (str, int, bool, float):
+        return value
     if isinstance(value, Mapping):
-        return {key: json_wire_value(item) for key, item in value.items()}
+        return json_wire_object(value)
     if isinstance(value, tuple):
         return [json_wire_value(item) for item in value]
     return value
