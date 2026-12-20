@@ -14,8 +14,6 @@ from ...sdk._client_rewind_models import (
     RewindPlanReceipt,
     RewindStateAction,
 )
-from ...sdk.codec import decode_provider_result, encode_tool_call
-from ...sdk.json_values import json_wire_object
 from ...sdk.plugin import ForkChildContext, ForkPrunedChildContext, SessionForkContext
 from ...sdk.provider import ImageAttachment
 from ...sdk.tools import classify_external_tool_effects
@@ -30,7 +28,7 @@ from ..storage.store import (
     SqliteStore,
     StoredEvent,
 )
-from ._rewind import resolve_rewind_target, rewind_turn_count, validate_prefix_batch_boundary
+from ._rewind import resolve_rewind_target, rewind_turn_count, safe_prefix_cut, validate_prefix_batch_boundary
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,50 +127,6 @@ class CausalRewindPlan:
             restored_images=self.restored_images,
             effects=self.to_effect_summary(),
         )
-
-
-def safe_prefix_cut(events: Sequence[StoredEvent], target_through: int, *, minimum: int = 0) -> int:
-    """Return the largest ``seq <= target_through`` (clamped >= minimum) leaving no unfinished native tool batch."""
-    capped = min(max(target_through, minimum), len(events))
-    if capped <= minimum:
-        return min(minimum, len(events))
-    # Scan once and retain every index >= minimum where no native provider tool batch is open.
-    safe_points: list[int] = [0] if minimum == 0 else []
-    pending_calls = ()
-    pending_index = 0
-    batch_sequence: int | None = None
-    for idx, event in enumerate(events[:capped], start=1):
-        if event.event_type == EventType.MODEL_TURN:
-            if pending_calls:
-                break
-            turn = decode_provider_result(event.object_field("result"))
-            if turn.tool_calls:
-                pending_calls = turn.tool_calls
-                pending_index = 0
-                batch_sequence = event.sequence
-            else:
-                batch_sequence = None
-        elif event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED}:
-            if event.payload.get("deferred") is not True:
-                if not pending_calls or event.payload.get("batch_sequence") != batch_sequence:
-                    break
-                expected = pending_calls[pending_index]
-                if json_wire_object(event.object_field("call")) != encode_tool_call(expected):
-                    break
-                pending_index += 1
-                if pending_index == len(pending_calls):
-                    pending_calls = ()
-        if not pending_calls and idx >= minimum:
-            safe_points.append(idx)
-        elif pending_calls and idx == 1 and minimum == 1 and event.event_type == EventType.CHILD_RESERVED:
-            safe_points.append(1)
-    for point in reversed(safe_points):
-        try:
-            validate_prefix_batch_boundary(events[:point])
-            return point
-        except ValueError:
-            continue
-    return min(minimum, len(events))
 
 
 def _child_causal_cut(child_events: Sequence[StoredEvent], parent_cut_sequence: int) -> int:

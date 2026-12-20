@@ -13,7 +13,8 @@ from tests.fixtures.core_factory import discard_core, loopback_server, open_core
 from tests.fixtures.reload_plugin import write_reload_plugin
 from tests.provider_loopback import openai_response
 from voidcode.cli import main as cli_main
-from voidcode.core.engine._rewind_plan import _child_causal_cut, safe_prefix_cut
+from voidcode.core.engine._rewind import safe_prefix_cut, validate_prefix_batch_boundary
+from voidcode.core.engine._rewind_plan import _child_causal_cut
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import (
     CheckpointKind,
@@ -37,7 +38,7 @@ from voidcode.plugins.todo import SCHEMA_VERSION as TODO_SCHEMA_VERSION
 from voidcode.plugins.todo.context import prepare_todo_fork
 from voidcode.projections.trace import TraceProjector
 from voidcode.projections.usage import UsageProjector
-from voidcode.sdk.codec import encode_provider_result
+from voidcode.sdk.codec import encode_provider_result, encode_tool_call
 from voidcode.sdk.plugin import ForkChildContext, SessionForkContext
 from voidcode.sdk.provider import ProviderTurnResult
 from voidcode.sdk.tools import ToolCall
@@ -370,6 +371,38 @@ def test_child_causal_cut_and_safe_prefix_cut() -> None:
         _ev(3, EventType.TOOL_INTENT),
     ]
     assert safe_prefix_cut(incomplete_batch_events, 3, minimum=0) == 1
+
+
+def test_rewind_only_advances_at_complete_ordered_batches() -> None:
+    def event(seq: int, kind: EventType, **payload: object) -> StoredEvent:
+        return StoredEvent("s", seq, "run", kind, "core", "core", "rev", payload)
+
+    first = ToolCall("lookup", {"paths": ["a", "b"]}, "one")
+    second = ToolCall("lookup", {"paths": ["c"]}, "two")
+    turn = encode_provider_result(ProviderTurnResult(tool_calls=(first, second), done_reason="tool_calls"))
+    prefix = [
+        event(1, EventType.CHILD_RESERVED),
+        event(2, EventType.TOOL_COMPLETED, deferred=True),
+        event(3, EventType.MODEL_TURN, result=turn),
+        event(4, EventType.TOOL_COMPLETED, batch_sequence=3, call=encode_tool_call(first)),
+        event(5, EventType.TOOL_COMPLETED, deferred=True),
+    ]
+    finished = [*prefix, event(6, EventType.TOOL_INTERRUPTED, batch_sequence=3, call=encode_tool_call(second))]
+    assert [safe_prefix_cut(finished, cut, minimum=1) for cut in range(8)] == [1, 1, 2, 2, 2, 2, 6, 6]
+    validate_prefix_batch_boundary(finished)
+    with pytest.raises(ValueError, match="middle of an unfinished"):
+        validate_prefix_batch_boundary(prefix)
+    for bad, reason in (
+        (event(6, EventType.MODEL_TURN, result=turn), "unfinished native tool batch"),
+        (event(6, EventType.TOOL_COMPLETED, batch_sequence=1), "crossed batch boundary"),
+        (event(6, EventType.TOOL_COMPLETED, batch_sequence=3, call=encode_tool_call(first)), "mismatched its batch call"),
+    ):
+        assert safe_prefix_cut([*prefix, bad], 6) == 2
+        with pytest.raises(ValueError, match=reason):
+            validate_prefix_batch_boundary([*prefix, bad])
+
+    with pytest.raises(ValueError, match="must be an object"):
+        safe_prefix_cut([event(1, EventType.MODEL_TURN, result=[])], 1)
 
 
 def test_rewind_plan_cancel_active_guard_rpc_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

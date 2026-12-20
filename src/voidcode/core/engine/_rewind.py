@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from itertools import islice
 
 from ...sdk._client_rewind_models import RewindPoint
 from ...sdk.codec import decode_provider_result, encode_tool_call
@@ -53,33 +54,48 @@ def rewind_turn_count(events: Sequence[StoredEvent]) -> int:
     return sum(1 for event in events if event.event_type in _TURN_EVENT_TYPES)
 
 
-def validate_prefix_batch_boundary(events: Sequence[StoredEvent]) -> None:
-    """Ensure a copied event prefix leaves no unfinished native provider tool batch."""
+def _scan_batches(events: Iterable[StoredEvent]) -> tuple[int, str | None]:
+    """Return the last complete prefix length and the first batch violation, if any."""
+    complete = 0
     pending_calls: tuple[ToolCall, ...] = ()
     pending_index = 0
     batch_sequence: int | None = None
-    for event in events:
+    for index, event in enumerate(events, start=1):
         if event.event_type == EventType.MODEL_TURN:
             if pending_calls:
-                raise ValueError("source history contains an unfinished native tool batch")
-            turn = decode_provider_result(event.object_field("result"))
-            if turn.tool_calls:
-                pending_calls = turn.tool_calls
-                pending_index = 0
-                batch_sequence = event.sequence
-        elif event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED}:
-            if event.payload.get("deferred") is True:
-                continue
+                return complete, "source history contains an unfinished native tool batch"
+            pending_calls = decode_provider_result(event.object_field("result")).tool_calls
+            pending_index = 0
+            batch_sequence = event.sequence
+        elif event.event_type in {EventType.TOOL_COMPLETED, EventType.TOOL_INTERRUPTED} and event.payload.get("deferred") is not True:
             if not pending_calls or event.payload.get("batch_sequence") != batch_sequence:
-                raise ValueError("source history tool result crossed batch boundary")
-            expected = pending_calls[pending_index]
-            if json_wire_object(event.object_field("call")) != encode_tool_call(expected):
-                raise ValueError("source history tool result mismatched its batch call")
+                return complete, "source history tool result crossed batch boundary"
+            if json_wire_object(event.object_field("call")) != encode_tool_call(pending_calls[pending_index]):
+                return complete, "source history tool result mismatched its batch call"
             pending_index += 1
             if pending_index == len(pending_calls):
                 pending_calls = ()
+        if not pending_calls:
+            complete = index
     if pending_calls:
-        raise ValueError("cannot rewind into the middle of an unfinished tool batch")
+        return complete, "cannot rewind into the middle of an unfinished tool batch"
+    return complete, None
+
+
+def validate_prefix_batch_boundary(events: Sequence[StoredEvent]) -> None:
+    """An explicit root rewind must land exactly at the requested boundary."""
+    _, error = _scan_batches(events)
+    if error is not None:
+        raise ValueError(error)
+
+
+def safe_prefix_cut(events: Sequence[StoredEvent], target_through: int, *, minimum: int = 0) -> int:
+    """Retreat a child cut to the last complete batch, preserving its birth event."""
+    capped = min(target_through, len(events))
+    if capped <= minimum:
+        return min(minimum, len(events))
+    complete, _ = _scan_batches(islice(events, capped))
+    return max(minimum, complete)
 
 
 def resolve_rewind_target(
