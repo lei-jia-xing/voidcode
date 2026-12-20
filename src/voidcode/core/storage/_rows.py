@@ -379,6 +379,15 @@ def _check_event_type(event_type: str, sequence: int) -> None:
         _decode_closed_enum(EventType, event_type, field="event_type", record=f"event {sequence}")
 
 
+def _event_object_json(raw: str | None, sequence: int) -> str:
+    # SQLite enforces json_valid, so the first token determines the root type.
+    if raw is None:
+        raise StorageError(f"event {sequence} is missing its payload")
+    if not raw.lstrip().startswith("{"):
+        raise StorageError(f"event {sequence} payload must be an object")
+    return raw
+
+
 class _IntentPayload(Mapping[str, object]):
     """Keep a detached request window encoded until a reader needs its fields."""
 
@@ -410,14 +419,8 @@ class _IntentPayload(Mapping[str, object]):
 def _decode_event(row: Sequence[Any]) -> StoredEvent:
     cols = _EventColumns(*row)
     _check_event_type(cols.event_type, cols.sequence)
-    # SQLite enforces json_valid. Reject a non-object even for an unread intent.
-    if not cols.payload_json.lstrip().startswith("{"):
-        raise StorageError(f"event {cols.sequence} payload must be an object")
-    payload = (
-        MappingProxyType(_IntentPayload(cols.payload_json))
-        if cols.event_type == EventType.PROVIDER_INTENT
-        else own_json_object(json.loads(cols.payload_json))
-    )
+    raw = _event_object_json(cols.payload_json, cols.sequence)
+    payload = MappingProxyType(_IntentPayload(raw)) if cols.event_type == EventType.PROVIDER_INTENT else own_json_object(json.loads(raw))
     return StoredEvent(
         session_id=cols.session_id,
         sequence=cols.sequence,
@@ -444,9 +447,7 @@ def _decode_event_views(rows: Iterable[Sequence[Any]], *, payload_budget: int | 
                 payload = {"truncated": True, "original_bytes": cols.payload_bytes}
                 truncated = True
             else:
-                if cols.payload_json is None:
-                    raise StorageError(f"event {cols.sequence} is missing its payload")
-                payload = json.loads(cols.payload_json)
+                payload = json.loads(_event_object_json(cols.payload_json, cols.sequence))
                 payload_budget -= cols.payload_bytes
         views.append(
             EventView(

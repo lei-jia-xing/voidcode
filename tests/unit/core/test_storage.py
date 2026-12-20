@@ -573,18 +573,22 @@ def test_provider_intent_decodes_once_on_demand_even_after_store_closes(tmp_path
         decoder.loads.assert_called_once_with(canonical_json(body))
 
 
-@pytest.mark.parametrize("kind", [EventType.PROVIDER_INTENT, EventType.MODEL_TURN])
-def test_event_reader_rejects_non_object_before_field_access(tmp_path: Path, kind: EventType) -> None:
+@pytest.mark.parametrize(("kind", "raw"), [(EventType.PROVIDER_INTENT, "[]"), (EventType.MODEL_TURN, "null")])
+def test_event_reader_rejects_non_object_before_field_access(tmp_path: Path, kind: EventType, raw: str) -> None:
     with SqliteStore(tmp_path / "malformed.db") as store:
         rev = store.put_revision({})
         store.record_workspace_revision("/ws", rev)
         store.create_session("s", "/ws", rev)
         store._connection.execute(
-            "INSERT INTO session_events VALUES ('s', 1, 'run', ?, 'core', 'core', ?, '[]', 2)",
-            (kind, rev),
+            "INSERT INTO session_events VALUES ('s', 1, 'run', ?, 'core', 'core', ?, ?, ?)",
+            (kind, rev, raw, len(raw)),
         )
         with pytest.raises(StorageError, match="event 1 payload must be an object"):
             store.events("s")
+        with pytest.raises(StorageError, match="event 1 payload must be an object"):
+            store.event_views("s", after_sequence=0, limit=1, payload_budget=64)
+        (header,) = store.event_views("s", after_sequence=0, limit=1, payload_budget=None)
+        assert header.payload is None and not header.payload_truncated
 
 
 def test_event_views_read_headers_without_payloads_and_charge_only_returned_bytes(tmp_path: Path) -> None:
