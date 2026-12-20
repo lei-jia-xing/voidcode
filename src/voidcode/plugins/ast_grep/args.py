@@ -21,13 +21,13 @@ class AstGrepArgs(Arguments):
     include: list[str] | None = Field(default=None, description="Optional ast-grep --globs include patterns.")
     exclude: list[str] | None = Field(default=None, description="Optional ast-grep --globs exclude patterns.")
     include_hidden: bool = Field(
-        default=True,
-        description="Include hidden files and directories (name starts with '.'); defaults to true, matching grep and glob.",
+        default=False,
+        description="Include hidden files and directories (name starts with '.'); defaults to false, matching grep and glob.",
     )
     respect_gitignore: bool = Field(
-        default=False,
+        default=True,
         description=(
-            "Respect the search root's VCS ignore stack; defaults to false, matching grep and glob. Only VCS/root ignore sources are retained."
+            "Respect the search root's VCS ignore stack; defaults to true, matching grep and glob. Only VCS/root ignore sources are retained."
         ),
     )
     limit: int = Field(

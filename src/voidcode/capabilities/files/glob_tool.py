@@ -47,15 +47,15 @@ class GlobArgs(Arguments):
         description="Directory or enumerable URI such as tool://. Defaults to the workspace root ('.').",
     )
     include_hidden: bool = Field(
-        default=True,
-        description="Include hidden files and directories (name starts with '.'); defaults to true, matching grep.",
+        default=False,
+        description="Include hidden files and directories (name starts with '.'); defaults to false.",
     )
     respect_gitignore: bool = Field(
-        default=False,
+        default=True,
         description=(
-            "Also skip paths matched by the search root's ignore stack: .git/info/exclude, the root "
+            "Skip paths matched by the search root's ignore stack: .git/info/exclude, the root "
             ".gitignore, and nested .gitignore files, with deeper files and later rules overriding earlier ones; "
-            "defaults to false. Global excludes are not read."
+            "defaults to true. Set false to include ignored files. Global excludes are not read."
         ),
     )
     offset: int = Field(default=1, ge=1, description="For URIs, pass the returned next_offset to continue the listing.")
@@ -116,8 +116,8 @@ class GlobTool(PydanticTool[GlobArgs]):
         manual=(
             "- Pattern is relative to path (default '.').\n"
             "- Default-ignored directories (.git, node_modules, __pycache__, dist, build, target, vendor, .venv, tmp, logs, ...)\n"
-            "  are skipped unless entered via explicit path or explicit leading literal segment (e.g. 'logs/*.jsonl').\n"
-            "- Hidden files are included by default; set respect_gitignore=true to honor .gitignore.\n"
+            "  and .gitignore entries are skipped by default; set respect_gitignore=false to include ignored files.\n"
+            "- Hidden files are excluded by default; set include_hidden=true to include dotfiles.\n"
             "- For URI scopes, follow next_offset even when matches is empty, and pass returned URIs to read."
         ),
         effects=frozenset({ToolEffect.READ}),
@@ -131,7 +131,7 @@ class GlobTool(PydanticTool[GlobArgs]):
         *,
         project_root: Path,
         context: ToolContext,
-        include_hidden: bool = True,
+        include_hidden: bool = False,
         gitignore: GitIgnoreMatcher | None = None,
         limit: int = LIMIT,
     ) -> tuple[list[str], bool, str | None]:
@@ -162,7 +162,7 @@ class GlobTool(PydanticTool[GlobArgs]):
 
     @staticmethod
     def _list_resources(args: GlobArgs, target_path: str, context: ToolContext, services: PluginServices) -> ToolResult:
-        if not args.include_hidden or args.respect_gitignore:
+        if args.model_fields_set & {"include_hidden", "respect_gitignore"}:
             raise_tool_diagnostic(
                 message="glob resource listings do not support filesystem filters",
                 error_kind="tool_input_mismatch",

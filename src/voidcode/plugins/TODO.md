@@ -42,7 +42,8 @@
 
 ### 工具契约与 Agent 人体工学
 
-- [ ] **统一搜索默认行为与分页参数语义**：所有搜索/补全入口统一默认 `respect_gitignore=True, include_hidden=False`（当前 `glob`/`grep`/`ast_grep` 与 `find`/`repo_map`/`@path` 相反）；消除 `offset` 在 `read`/`grep`/`glob`/`transcript://` 中的四义过载；简化 `read` 的 5 个互斥分页旋钮并在截断页补齐总行数/原因。
+- [x] **统一搜索默认行为**：`glob`/`grep`/`ast_grep` 已统一为 `respect_gitignore=True, include_hidden=False`，与 `find`/`repo_map`/`@path` 一致；URI 分支改用 `model_fields_set` 拒绝显式文件系统过滤参数。
+- [ ] **统一分页参数语义**：消除 `offset` 在 `read`/`grep`/`glob`/`transcript://` 中的四义过载；简化 `read` 的 5 个互斥分页旋钮并在截断页补齐总行数/原因。
 - [ ] **统一参数命名与超时单位**：收口 `edit`/`range_edit`/`lsp` 的 camelCase 与其余工具（含同插件 `lsp_apply`）的 snake_case 混用；统一 `task.timeout`/`ask.timeout_ms`（毫秒）与 `shell_exec`/`background_process`/`ssh_exec`/`wait`（秒）的超时单位；统一 `goal` 输出字段与 `session` 用语（勿混称 `"thread"`）。
 - [ ] **改善文件编辑体验**：
   - 统一 `range_edit`、`ast_grep_replace`、`lsp_apply` 的 diff payload（与 `edit` 正文内联精简 diff）。

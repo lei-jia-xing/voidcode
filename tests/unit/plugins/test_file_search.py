@@ -347,17 +347,15 @@ def test_glob_and_grep_share_matcher_and_hidden_defaults(tmp_path: Path) -> None
     (tmp_path / "sub" / "nested.py").write_text("needle\n", encoding="utf-8")
     (tmp_path / ".hidden.py").write_text("needle\n", encoding="utf-8")
 
-    glob_all = set(invoke(GlobTool(), tmp_path, {"pattern": "**/*.py"}).body.matches)
-    grep_all = {match.file for match in invoke(GrepTool(), tmp_path, {"pattern": "needle", "include": ["*.py"]}).body.matches}
+    glob_default = set(invoke(GlobTool(), tmp_path, {"pattern": "**/*.py"}).body.matches)
+    grep_default = {match.file for match in invoke(GrepTool(), tmp_path, {"pattern": "needle", "include": ["*.py"]}).body.matches}
+    assert glob_default == {"visible.py", "sub/nested.py"}
+    assert grep_default == glob_default
+
+    glob_all = set(invoke(GlobTool(), tmp_path, {"pattern": "**/*.py", "include_hidden": True}).body.matches)
+    grep_all = {match.file for match in invoke(GrepTool(), tmp_path, {"pattern": "needle", "include": ["*.py"], "include_hidden": True}).body.matches}
     assert glob_all == {"visible.py", "sub/nested.py", ".hidden.py"}
     assert grep_all == glob_all
-
-    glob_visible = set(invoke(GlobTool(), tmp_path, {"pattern": "**/*.py", "include_hidden": False}).body.matches)
-    grep_visible = {
-        match.file for match in invoke(GrepTool(), tmp_path, {"pattern": "needle", "include": ["*.py"], "include_hidden": False}).body.matches
-    }
-    assert glob_visible == {"visible.py", "sub/nested.py"}
-    assert grep_visible == glob_visible
 
     # One dialect: an anchored pattern matches only the directory's direct children.
     anchored = invoke(GrepTool(), tmp_path, {"pattern": "needle", "include": ["sub/*.py"]})

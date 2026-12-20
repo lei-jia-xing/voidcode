@@ -320,15 +320,15 @@ def test_search_flags_match_grep_defaults_and_include_exclude(tmp_path: Path) ->
     services = _services(tmp_path, ProcessResult(1, "", "", 1))
     _success(_invoke_search(tmp_path, services, path=".", include=["*.py"], exclude=["vendor/*"]))
     command = list(services.query_commands[-1])
-    assert "--no-ignore" in command and "hidden" in command and "vcs" in command
+    assert "hidden" not in command and "vcs" not in command
+    assert "exclude" in command and "global" in command and "parent" in command
     assert "--globs" in command
     assert "*.py" not in command and "!vendor/*" not in command
     assert "!**/node_modules/**" in command
 
-    _success(_invoke_search(tmp_path, services, path=".", include_hidden=False, respect_gitignore=True))
+    _success(_invoke_search(tmp_path, services, path=".", include_hidden=True, respect_gitignore=False))
     command = list(services.query_commands[-1])
-    assert "hidden" not in command and "vcs" not in command
-    assert "exclude" in command and "global" in command and "parent" in command
+    assert "--no-ignore" in command and "hidden" in command and "vcs" in command
 
 
 def test_search_filters_match_grep_semantics(tmp_path: Path) -> None:
@@ -706,14 +706,19 @@ def test_real_binary_search_infers_language_and_honors_visibility_flags(tmp_path
     assert "Found 1 AST match" in _text(inferred)
 
     services = RealAstGrepServices()
-    all_files = _success(_invoke_search(tmp_path, services, path=".", lang="python"))
+    default_files = _success(_invoke_search(tmp_path, services, path=".", lang="python"))
+    files = set(_matched_files(_payload(default_files)))
+    assert files == {"a.py"}
+
+    services = RealAstGrepServices()
+    all_files = _success(_invoke_search(tmp_path, services, path=".", lang="python", include_hidden=True, respect_gitignore=False))
     files = set(_matched_files(_payload(all_files)))
     assert files == {"a.py", ".hidden/h.py", "ignored.py"}
 
     services = RealAstGrepServices()
-    hidden_off = _success(_invoke_search(tmp_path, services, path=".", lang="python", include_hidden=False))
+    hidden_off = _success(_invoke_search(tmp_path, services, path=".", lang="python", include_hidden=False, respect_gitignore=False))
     files = set(_matched_files(_payload(hidden_off)))
-    assert ".hidden/h.py" not in files
+    assert ".hidden/h.py" not in files and "ignored.py" in files
 
     services = RealAstGrepServices()
     ignored = _success(_invoke_search(tmp_path, services, path=".", lang="python", respect_gitignore=True))

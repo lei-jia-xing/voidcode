@@ -60,15 +60,15 @@ class GrepArgs(Arguments):
     )
     exclude: list[str] | None = Field(default=None, description="Exclude matching workspace-relative paths, even if included.")
     include_hidden: bool = Field(
-        default=True,
-        description="Include hidden files and directories (name starts with '.'); defaults to true, matching glob.",
+        default=False,
+        description="Include hidden files and directories (name starts with '.'); defaults to false, matching glob.",
     )
     respect_gitignore: bool = Field(
-        default=False,
+        default=True,
         description=(
-            "Also skip paths matched by the search root's ignore stack: .git/info/exclude, the root "
+            "Skip paths matched by the search root's ignore stack: .git/info/exclude, the root "
             ".gitignore, and nested .gitignore files, with deeper files and later rules overriding earlier ones; "
-            "defaults to false. Global excludes are not read."
+            "defaults to true. Set false to include ignored files. Global excludes are not read."
         ),
     )
     offset: int = Field(default=1, ge=1, description="1-based matching-line cursor for result paging; defaults to 1.")
@@ -358,7 +358,7 @@ class GrepTool(PydanticTool[GrepArgs]):
         pattern: re.Pattern[str],
     ) -> ToolResult:
         target = args.target_path
-        if args.context or not args.include_hidden or args.respect_gitignore:
+        if args.context or (args.model_fields_set & {"include_hidden", "respect_gitignore"}):
             raise_tool_diagnostic(
                 message="grep resource searches do not support context, include_hidden, or respect_gitignore",
                 error_kind="tool_input_mismatch",
