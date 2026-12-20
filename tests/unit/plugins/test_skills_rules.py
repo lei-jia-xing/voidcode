@@ -9,7 +9,7 @@ from typing import IO, Any
 import pytest
 
 from tests.fixtures.fake_services import FakeServices
-from voidcode.plugins.skills import create_plugin
+from voidcode.plugins.skills import create_plugin, rules
 from voidcode.plugins.skills.config import SkillsConfig
 from voidcode.plugins.skills.context import SkillsContextProvider
 from voidcode.plugins.skills.rules import (
@@ -104,6 +104,28 @@ def test_touched_paths_add_dynamic_rules_after_the_baseline(tmp_path: Path) -> N
     assert [context.path for context in contexts] == ["AGENTS.md", "sub/AGENTS.md"]
 
     assert [context.path for context in runtime_file_rule_result(workspace=tmp_path).contexts] == ["AGENTS.md"]
+
+
+def test_rule_lookup_visits_each_directory_once_per_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".git").mkdir()
+    _write(tmp_path / RULE_FILE_NAME, "root")
+    _write(tmp_path / "src" / "nested" / RULE_FILE_NAME, "nested")
+    touched = ("src/a", "src/b", "src/nested", "src/nested/c", "src/d")
+    visited: list[Path] = []
+    lookup = rules._rule_file_in_directory
+
+    def record(directory: Path) -> Path | None:
+        visited.append(directory.relative_to(tmp_path.resolve()))
+        return lookup(directory)
+
+    monkeypatch.setattr(rules, "_rule_file_in_directory", record)
+    first = runtime_file_rule_result(workspace=tmp_path, touched_paths=touched)
+    assert [context.content for context in first.contexts] == ["root", "nested"]
+    assert visited == [Path("."), Path("src"), Path("src/nested")]
+
+    _write(tmp_path / "src" / LOCAL_RULE_FILE_NAME, "new")
+    second = runtime_file_rule_result(workspace=tmp_path, touched_paths=touched)
+    assert [context.content for context in second.contexts] == ["root", "new", "nested"]
 
 
 def test_dynamic_rules_keep_the_most_recent_and_respect_the_file_cap(tmp_path: Path) -> None:

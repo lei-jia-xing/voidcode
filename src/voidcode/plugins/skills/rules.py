@@ -1,10 +1,4 @@
-"""Workspace rule context: the AGENTS.md hierarchy and the ``.voidcode/rules`` rulebook.
-
-Ported from the legacy runtime context rules (``runtime/context/rules.py``) onto the plugin
-boundary with the same caps, hierarchy order, truncation math, and prompt text. The plugin
-feeds this module the workspace-relative paths its tools touched instead of legacy tool
-result bodies.
-"""
+"""Workspace rules from the AGENTS.md hierarchy and the ``.voidcode/rules`` rulebook."""
 
 from __future__ import annotations
 
@@ -145,26 +139,18 @@ def _find_project_root(workspace_root: Path) -> Path:
     return workspace_root
 
 
-def _project_hierarchy_rule_paths(*, workspace_root: Path) -> tuple[Path, ...]:
-    project_root = _find_project_root(workspace_root)
-    directories: list[Path] = []
-    current = workspace_root
-    while True:
-        directories.append(current)
-        if current == project_root:
+def _new_rule_paths(directory: Path, *, root: Path, visited: set[Path]) -> list[_RuleCandidate]:
+    """Collect outermost first. A visited directory already covered its ancestors."""
+    rules: list[_RuleCandidate] = []
+    while directory not in visited:
+        visited.add(directory)
+        if path := _rule_file_in_directory(directory):
+            rules.append(_RuleCandidate(path, root))
+        if directory == root:
             break
-        parent = current.parent
-        if parent == current:
-            break
-        current = parent
-    directories.reverse()
-
-    rule_paths: list[Path] = []
-    for directory in directories:
-        rule_path = _rule_file_in_directory(directory)
-        if rule_path is not None:
-            rule_paths.append(rule_path)
-    return tuple(rule_paths)
+        directory = directory.parent
+    rules.reverse()
+    return rules
 
 
 def runtime_file_rule_result(
@@ -177,10 +163,8 @@ def runtime_file_rule_result(
     if workspace is None or limits.max_rule_files < 1 or limits.max_total_rule_bytes < 0:
         return FileRuleResult()
     workspace_root = workspace.resolve(strict=False)
-    project_root = _find_project_root(workspace_root)
     rule_paths = _applicable_rule_paths(
         workspace_root=workspace_root,
-        project_root=project_root,
         touched_paths=touched_paths,
         max_rule_files=limits.max_rule_files,
         include_workspace_root=include_workspace_root,
@@ -244,30 +228,19 @@ def _display_path(path: Path, workspace_root: Path) -> str:
 def _applicable_rule_paths(
     *,
     workspace_root: Path,
-    project_root: Path,
     touched_paths: tuple[str, ...],
     max_rule_files: int,
     include_workspace_root: bool,
 ) -> tuple[_RuleCandidate, ...]:
-    baseline_rules: list[_RuleCandidate] = []
-    seen: set[Path] = set()
-
+    visited: set[Path] = set()
+    baseline_rules = []
     if include_workspace_root:
-        for rule_path in _project_hierarchy_rule_paths(workspace_root=workspace_root):
-            if rule_path not in seen:
-                seen.add(rule_path)
-                baseline_rules.append(_RuleCandidate(path=rule_path, trusted_root=project_root))
-
+        baseline_rules = _new_rule_paths(workspace_root, root=_find_project_root(workspace_root), visited=visited)
     dynamic_rules: list[_RuleCandidate] = []
     for raw_path in touched_paths:
-        touched_path = _workspace_path(workspace_root=workspace_root, raw_path=raw_path)
-        if touched_path is None:
-            continue
-        for rule_path in _candidate_rule_paths(workspace_root=workspace_root, path=touched_path):
-            if rule_path in seen:
-                continue
-            seen.add(rule_path)
-            dynamic_rules.append(_RuleCandidate(path=rule_path, trusted_root=workspace_root))
+        directory = _workspace_directory(workspace_root=workspace_root, raw_path=raw_path)
+        if directory is not None:
+            dynamic_rules.extend(_new_rule_paths(directory, root=workspace_root, visited=visited))
 
     # The hierarchy is ordered outermost -> workspace-local. When it exceeds the cap,
     # keep the nearest rules: dropping the outer project policy is safer than dropping
@@ -281,41 +254,17 @@ def _applicable_rule_paths(
     return tuple(retained_baseline + retained_dynamic)
 
 
-def _workspace_path(*, workspace_root: Path, raw_path: str) -> Path | None:
+def _workspace_directory(*, workspace_root: Path, raw_path: str) -> Path | None:
     candidate = Path(raw_path).expanduser()
     if not candidate.is_absolute():
         candidate = workspace_root / candidate
     resolved = candidate.resolve(strict=False)
-    try:
-        resolved.relative_to(workspace_root)
-    except ValueError:
+    if not resolved.is_relative_to(workspace_root):
         return None
-    return resolved
-
-
-def _candidate_rule_paths(*, workspace_root: Path, path: Path) -> tuple[Path, ...]:
-    start = path if path.is_dir() else path.parent
-    directories: list[Path] = []
-    current = start
-    while True:
-        try:
-            current.relative_to(workspace_root)
-        except ValueError:
-            break
-        directories.append(current)
-        if current == workspace_root:
-            break
-        current = current.parent
-    candidates: list[Path] = []
-    for directory in reversed(directories):
-        rule_path = _rule_file_in_directory(directory)
-        if rule_path is not None:
-            candidates.append(rule_path)
-    return tuple(candidates)
+    return resolved if resolved == workspace_root or resolved.is_dir() else resolved.parent
 
 
 def render_file_rule_context(context: RuntimeFileRuleContext) -> str:
-    """The legacy provider framing of one file-rule injection."""
     return f"Runtime file rules are active for touched workspace paths.\nRule file: {context.path}\n{context.content}".strip()
 
 
