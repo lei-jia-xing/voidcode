@@ -76,6 +76,10 @@ def test_malformed_conversation_is_an_error_instead_of_a_missing_message():
         transcript_entry(_event(1, payload={"content": None}))
     with pytest.raises(KeyError):
         transcript_entry(_event(2, "core.model_turn", {}))
+    with pytest.raises(ValueError, match="core.model_turn event 3 field 'result' must be an object"):
+        transcript_entry(_event(3, "core.model_turn", {"result": []}))
+    with pytest.raises(ValueError, match="unknown"):
+        transcript_entry(_event(4, "core.model_turn", {"result": {"unknown": True}}))
 
 
 @pytest.mark.parametrize("after,limit", [(-1, 1), (True, 1), (0, 0), (0, 201), (0, True)])

@@ -25,7 +25,7 @@ from ..sdk.tools import TOOL_OUTPUT_BYTES, ToolCall, ToolFailure, ToolResult
 from .coverage import allocate_tool_text_budget, measured_tokens_per_character, project_tool_result
 from .engine.governance import bounded_hook_text
 from .events import EventType
-from .execution import _Execution, committed_event, wire_object
+from .execution import _Execution, committed_event
 from .plugins import PluginRuntime
 from .storage.store import EventDraft, SqliteStore
 
@@ -177,8 +177,7 @@ class ContextProjector:
             elif event.event_type == EventType.CONTINUATION_STARTED:
                 if pending_calls:
                     raise ValueError("continuation crossed an unfinished native batch")
-                p_payload = event.payload.get("payload")
-                p_map = wire_object(p_payload, "continuation payload")
+                p_map = event.object_field("payload")
                 payload_str = json.dumps(json_wire_object(p_map), ensure_ascii=False)
                 if event.payload.get("role") == "user":
                     # The owner declared a user-role message: its text (or payload) is verbatim.
@@ -206,7 +205,7 @@ class ContextProjector:
             elif event.event_type == EventType.MODEL_TURN:
                 if pending_calls:
                     raise ValueError("provider turn crossed an unfinished native batch")
-                turn = decode_provider_result(wire_object(event.payload["result"], "model turn"))
+                turn = decode_provider_result(event.object_field("result"))
                 clean_output, clean_reasoning, drop_empty = scrub_replayed_assistant_turn(turn)
                 if drop_empty:
                     # Skip appending bare empty refusal turn so downstream turns never echo it.
@@ -235,7 +234,7 @@ class ContextProjector:
                         raise ValueError("deferred tool result does not match its committed request")
                     if request.payload.get("result_delivery") == "requester":
                         continue
-                    result = decode_tool_result(wire_object(event.payload["result"], "tool result"))
+                    result = decode_tool_result(event.object_field("result"))
                     text, images, _clipped = project_tool_result(result, max_bytes=TOOL_OUTPUT_BYTES, artifact_reader=self._host.artifact_page)
                     label = (
                         f"[Untrusted deferred tool result: {result.tool_name}; "
@@ -248,9 +247,9 @@ class ContextProjector:
                 if not pending_calls or event.payload["batch_sequence"] != batch_sequence:
                     raise ValueError("reported tool result crossed an unfinished native batch")
                 call = pending_calls[pending_index]
-                if wire_object(event.payload["call"], "tool call") != json_wire_object(encode_tool_call(call)):
+                if json_wire_object(event.object_field("call")) != encode_tool_call(call):
                     raise ValueError("reported tool result does not match the active batch call")
-                result = decode_tool_result(wire_object(event.payload["result"], "tool result"))
+                result = decode_tool_result(event.object_field("result"))
                 text, images, _clipped = project_tool_result(result, max_bytes=TOOL_OUTPUT_BYTES, artifact_reader=self._host.artifact_page)
                 messages.append(
                     ProviderMessage(

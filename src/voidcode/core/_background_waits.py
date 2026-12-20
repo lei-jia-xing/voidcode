@@ -123,7 +123,7 @@ def await_deferred_tool(
     )
     if request is None:
         raise ValueError(f"tool request {receipt.request_id!r} was not committed by this driver")
-    call = decode_tool_call(wire_object(request.payload["call"], "deferred tool call"))
+    call = decode_tool_call(request.object_field("call"))
     if (
         request.payload.get(action_key) != action_id
         or request.payload.get("requester") != context.owner
@@ -200,7 +200,7 @@ def resolve_tool_outcome(
 ) -> ToolAwaitResult | None:
     """Decode one completed, interrupted, or cancelled deferred request event sequence."""
     request_id = str(request.payload["request_id"])
-    request_call = decode_tool_call(wire_object(request.payload["call"], "deferred tool call"))
+    request_call = decode_tool_call(request.object_field("call"))
     events = host.store.events(context.session_id, after_sequence=request.sequence)
     tool_event = next(
         (
@@ -266,8 +266,7 @@ def resolve_tool_outcome(
             stop_cause = None
             budget_value = None
             terminal_sequence = tool_event.sequence
-        raw_result = wire_object(tool_event.payload["result"], "deferred tool result")
-        result = decode_tool_result(raw_result)
+        result = decode_tool_result(tool_event.object_field("result"))
         if result.tool_name != request_call.tool_name:
             raise ValueError("deferred terminal result changed its tool identity")
         reference = result.result_reference

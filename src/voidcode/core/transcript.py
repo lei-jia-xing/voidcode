@@ -23,12 +23,6 @@ from .events import EventType
 from .storage.store import StoredEvent
 
 
-def _mapping(value: object) -> Mapping[str, object]:
-    if not isinstance(value, Mapping):
-        raise ValueError("transcript record requires an object")
-    return value
-
-
 def transcript_entry(event: StoredEvent) -> TranscriptEntry | None:
     payload = event.payload
     content: TranscriptContent
@@ -41,7 +35,7 @@ def transcript_entry(event: StoredEvent) -> TranscriptEntry | None:
             imgs = tuple(ImageAttachment.from_payload(img) for img in raw_images) if isinstance(raw_images, (list, tuple)) else ()
             content = ProviderMessage("user", text, images=imgs)
         case EventType.CONTINUATION_STARTED:
-            inner = _mapping(payload["payload"])
+            inner = event.object_field("payload")
             rendered = json.dumps(json_wire_object(inner), ensure_ascii=False)
             if payload["role"] == "user":
                 text = inner.get("text")
@@ -53,11 +47,11 @@ def transcript_entry(event: StoredEvent) -> TranscriptEntry | None:
             else:
                 content = ProviderMessage("system", f"[Durable continuation from {event.source}]\n{rendered}")
         case EventType.MODEL_TURN:
-            content = decode_provider_result(_mapping(payload["result"]))
+            content = decode_provider_result(event.object_field("result"))
         case EventType.TOOL_COMPLETED | EventType.TOOL_INTERRUPTED:
             content = TranscriptTool(
-                decode_tool_call(_mapping(payload["call"])),
-                decode_tool_result(_mapping(payload["result"])),
+                decode_tool_call(event.object_field("call")),
+                decode_tool_result(event.object_field("result")),
                 interrupted=event.event_type == EventType.TOOL_INTERRUPTED,
                 batch_sequence=_sequence(payload["batch_sequence"]),
                 deferred=payload.get("deferred", False) is True,
@@ -74,7 +68,7 @@ def transcript_entry(event: StoredEvent) -> TranscriptEntry | None:
             provider, model = payload["provider"], payload["model"]
             if not isinstance(provider, str) or not provider or not isinstance(model, str) or not model:
                 raise ValueError("dispatch requires provider and model identities")
-            content = TranscriptDispatch(provider, model, RequestWindow.from_payload(_mapping(payload["request_window"])))
+            content = TranscriptDispatch(provider, model, RequestWindow.from_payload(event.object_field("request_window")))
         case EventType.RUN_COMPLETED | EventType.RUN_FAILED | EventType.RUN_INTERRUPTED:
             if event.event_type == EventType.RUN_COMPLETED:
                 content = TranscriptRun("completed")
@@ -114,8 +108,9 @@ def _icon(value: object) -> Icon | None:
     """Birth icon from the committed payload; old events carry none."""
     if value is None:
         return None
-    icon = _mapping(value)
-    glyph = icon.get("glyph")
+    if not isinstance(value, Mapping):
+        raise ValueError("tool icon must be an object")
+    glyph = value.get("glyph")
     if not isinstance(glyph, str):
         raise ValueError("tool icon requires a glyph string")
     return Icon(glyph=glyph)

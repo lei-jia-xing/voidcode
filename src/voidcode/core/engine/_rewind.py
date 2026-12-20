@@ -10,7 +10,6 @@ from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ImageAttachment
 from ...sdk.tools import ToolCall
 from ..events import EventType
-from ..execution import wire_object
 from ..storage.store import StoredEvent
 
 _TURN_EVENT_TYPES = frozenset({EventType.USER_MESSAGE, EventType.CONTINUATION_STARTED})
@@ -63,7 +62,7 @@ def validate_prefix_batch_boundary(events: Sequence[StoredEvent]) -> None:
         if event.event_type == EventType.MODEL_TURN:
             if pending_calls:
                 raise ValueError("source history contains an unfinished native tool batch")
-            turn = decode_provider_result(wire_object(event.payload["result"], "model turn"))
+            turn = decode_provider_result(event.object_field("result"))
             if turn.tool_calls:
                 pending_calls = turn.tool_calls
                 pending_index = 0
@@ -74,7 +73,7 @@ def validate_prefix_batch_boundary(events: Sequence[StoredEvent]) -> None:
             if not pending_calls or event.payload.get("batch_sequence") != batch_sequence:
                 raise ValueError("source history tool result crossed batch boundary")
             expected = pending_calls[pending_index]
-            if wire_object(event.payload["call"], "tool call") != json_wire_object(encode_tool_call(expected)):
+            if json_wire_object(event.object_field("call")) != encode_tool_call(expected):
                 raise ValueError("source history tool result mismatched its batch call")
             pending_index += 1
             if pending_index == len(pending_calls):

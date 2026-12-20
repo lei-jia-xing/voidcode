@@ -212,11 +212,11 @@ def pending_tool_call(execution: _Execution) -> tuple[StoredEvent, ToolCall]:
     cursor = execution.cursor
     if cursor.deferred_sequence is not None:
         event = committed_event(execution, cursor.deferred_sequence, EventType.TOOL_DEFERRED)
-        return event, decode_tool_call(wire_object(event.payload["call"], "deferred tool call"))
+        return event, decode_tool_call(event.object_field("call"))
     if cursor.batch_sequence is None:
         raise ValueError("checkpoint has no pending batch")
     event = committed_event(execution, cursor.batch_sequence, EventType.MODEL_TURN)
-    turn = decode_provider_result(wire_object(event.payload["result"], "model turn"))
+    turn = decode_provider_result(event.object_field("result"))
     if cursor.next_call >= len(turn.tool_calls):
         raise ValueError("checkpoint is outside its native batch")
     return event, turn.tool_calls[cursor.next_call]
@@ -372,7 +372,7 @@ class DeferredToolRequest:
         )
 
     def tool_call(self) -> ToolCall:
-        return decode_tool_call(wire_object(self.event.payload["call"], "deferred tool call"))
+        return decode_tool_call(self.event.object_field("call"))
 
     @staticmethod
     def from_event(event: StoredEvent) -> DeferredToolRequest:

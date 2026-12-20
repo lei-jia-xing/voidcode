@@ -223,7 +223,7 @@ class TurnDriver:
             raw_depth = request.payload.get("depth", 0)
             cursor.deferred_depth = raw_depth if isinstance(raw_depth, int) and not isinstance(raw_depth, bool) else 0
             if cursor.deferred_authority_missing:
-                call = decode_tool_call(wire_object(request.payload["call"], "deferred tool call"))
+                call = decode_tool_call(request.object_field("call"))
                 self._host.tool_execution.report(
                     execution,
                     call,
@@ -374,7 +374,7 @@ class TurnDriver:
                 self._host.tool_execution.interrupt_batch(execution)
                 return "continue"
         if cursor.deferred_sequence is None and cursor.intent_sequence is None and cursor.batch_sequence is not None:
-            batch_turn = decode_provider_result(wire_object(batch.payload["result"], "model turn"))
+            batch_turn = decode_provider_result(batch.object_field("result"))
             remaining_calls = batch_turn.tool_calls[cursor.next_call :]
             readonly_prefix = self.concurrent_readonly_prefix(execution, snapshot, remaining_calls) if len(remaining_calls) > 1 else ()
             if len(readonly_prefix) > 1:

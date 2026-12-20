@@ -565,8 +565,8 @@ def test_provider_intent_decodes_once_on_demand_even_after_store_closes(tmp_path
         assert payload.get("provider") == "test"
         assert len(payload) == 2
         assert canonical_json(payload) == canonical_json(body)
-        window = payload["request_window"]
-        assert isinstance(window, Mapping) and window["segments"] == ({"characters": 123},)
+        window = event.object_field("request_window")
+        assert window["segments"] == ({"characters": 123},)
         assert window is payload["request_window"]
         assert isinstance(window, MappingProxyType) and isinstance(payload, MappingProxyType)
         assert payload.copy() == payload

@@ -10,7 +10,7 @@ from ...sdk.services import BudgetExhaustion
 from ...sdk.tools import ToolCall, ToolEffect, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
 from ..coverage import _target_paths, canonical_path
 from ..events import EventType
-from ..execution import RewriteStep, _Execution, committed_event, pending_tool_call, wire_object
+from ..execution import RewriteStep, _Execution, committed_event, pending_tool_call
 from ..plugins import EMPTY_STAGED, FrozenStaged
 from ..storage.store import (
     CheckpointKind,
@@ -126,9 +126,8 @@ def report_tool_result(
         cursor.abandon_batch = False
     else:
         cursor.next_call += 1
-        turn = decode_provider_result(
-            wire_object(committed_event(execution, batch_sequence or 0, EventType.MODEL_TURN).payload["result"], "model turn")
-        )
+        batch = committed_event(execution, batch_sequence or 0, EventType.MODEL_TURN)
+        turn = decode_provider_result(batch.object_field("result"))
         if cursor.next_call == len(turn.tool_calls):
             cursor.batch_sequence = None
             cursor.next_call = 0

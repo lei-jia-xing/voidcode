@@ -20,7 +20,7 @@ from ...sdk.plugin import ForkChildContext, ForkPrunedChildContext, SessionForkC
 from ...sdk.provider import ImageAttachment
 from ...sdk.tools import classify_external_tool_effects
 from ..events import EventType
-from ..execution import bound_session_events, wire_object
+from ..execution import bound_session_events
 from ..plugins import PluginRuntime
 from ..storage.store import (
     ForkChildSpec,
@@ -145,7 +145,7 @@ def safe_prefix_cut(events: Sequence[StoredEvent], target_through: int, *, minim
         if event.event_type == EventType.MODEL_TURN:
             if pending_calls:
                 break
-            turn = decode_provider_result(wire_object(event.payload["result"], "model turn"))
+            turn = decode_provider_result(event.object_field("result"))
             if turn.tool_calls:
                 pending_calls = turn.tool_calls
                 pending_index = 0
@@ -157,7 +157,7 @@ def safe_prefix_cut(events: Sequence[StoredEvent], target_through: int, *, minim
                 if not pending_calls or event.payload.get("batch_sequence") != batch_sequence:
                     break
                 expected = pending_calls[pending_index]
-                if wire_object(event.payload["call"], "tool call") != json_wire_object(encode_tool_call(expected)):
+                if json_wire_object(event.object_field("call")) != encode_tool_call(expected):
                     break
                 pending_index += 1
                 if pending_index == len(pending_calls):

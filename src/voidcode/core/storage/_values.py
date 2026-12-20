@@ -271,6 +271,13 @@ class StoredEvent:
     revision_id: str
     payload: Mapping[str, object]
 
+    def object_field(self, key: str) -> Mapping[str, object]:
+        """Require a nested object without converting the entire subtree to wire values."""
+        value = self.payload[key]
+        if not isinstance(value, Mapping):
+            raise ValueError(f"{self.event_type} event {self.sequence} field {key!r} must be an object")
+        return value
+
 
 @dataclass(frozen=True, slots=True)
 class ApprovalPolicyRecord:
