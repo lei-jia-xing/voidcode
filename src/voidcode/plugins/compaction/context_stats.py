@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping
 
 from voidcode.capabilities.context_queries import (
     CompactionGateStats,
@@ -16,7 +15,7 @@ from voidcode.capabilities.context_queries import (
     PrePruneStats,
     ToolContextSlice,
 )
-from voidcode.sdk.hooks import UsageFact, WindowSegment
+from voidcode.sdk.hooks import RequestWindow, UsageFact
 from voidcode.sdk.provider import ProviderMessage, ProviderTurnResult
 from voidcode.sdk.services import HistoryServices, PluginServices
 from voidcode.sdk.transcript import ContextRecord, TranscriptDispatch, TranscriptInterrupted, TranscriptTool
@@ -85,26 +84,6 @@ def _nonneg_int_or_none(row: Mapping[str, object] | None, key: str) -> int | Non
     return val if type(val) is int and val >= 0 else None
 
 
-@dataclass(slots=True)
-class _SegmentAcc:
-    category: ContextSegmentCategory
-    label: str
-    count: int = 0
-    characters: int = 0
-    reasoning_characters: int = 0
-    image_bytes: int = 0
-
-
-@dataclass(slots=True)
-class _ToolAcc:
-    tool_name: str
-    calls: int = 0
-    characters: int = 0
-    image_count: int = 0
-    image_bytes: int = 0
-    unknown_images: bool = False
-
-
 def _share_percent(part: int, total: int) -> float | None:
     if total <= 0:
         return None
@@ -120,118 +99,64 @@ def _est_tokens(chars: int, rate: float | None, *, include_estimate: bool) -> in
 
 
 def _segment_breakdown(
-    segments: Sequence[WindowSegment],
+    window: RequestWindow,
     *,
-    tool_schema_characters: int,
-    tool_count: int,
-    total_characters: int,
     rate: float | None,
     unknown_images: bool,
-    total_images: int | None,
-) -> tuple[tuple[ContextSegmentBreakdown, ...], tuple[ToolContextSlice, ...], int]:
+) -> tuple[tuple[ContextSegmentBreakdown, ...], tuple[ToolContextSlice, ...]]:
+    total_characters = window.total_characters
+    total_images = window.image_count
     include_estimate = rate is not None and rate > 0.0 and not unknown_images and total_images == 0
 
-    buckets: dict[ContextSegmentCategory, _SegmentAcc] = {
-        "tools_schema": _SegmentAcc("tools_schema", "Tools Schema", count=tool_count, characters=tool_schema_characters),
-        "system_static": _SegmentAcc("system_static", "System (Static & Summary)"),
-        "system_dynamic": _SegmentAcc("system_dynamic", "System (Dynamic Tail)"),
-        "user": _SegmentAcc("user", "User Messages"),
-        "assistant": _SegmentAcc("assistant", "Assistant Turns"),
-        "tool_results": _SegmentAcc("tool_results", "Tool Results"),
-        "images": _SegmentAcc("images", "Images"),
-    }
-    tools_by_name: dict[str, _ToolAcc] = {}
-    total_image_bytes = 0
-
-    for seg in segments:
-        if seg.role == "system":
-            key: ContextSegmentCategory = "system_dynamic" if seg.cache_scope == "dynamic" else "system_static"
-            acc = buckets[key]
-            acc.count += 1
-            acc.characters += seg.characters
-        elif seg.role == "user":
-            acc = buckets["user"]
-            acc.count += 1
-            acc.characters += seg.characters
-        elif seg.role == "assistant":
-            acc = buckets["assistant"]
-            acc.count += 1
-            acc.characters += seg.characters
-            acc.reasoning_characters += seg.reasoning_characters
-        elif seg.role == "tool":
-            acc = buckets["tool_results"]
-            acc.count += 1
-            acc.characters += seg.characters
-            tname = seg.tool_name or "unknown"
-            tacc = tools_by_name.get(tname)
-            if tacc is None:
-                tacc = _ToolAcc(tname)
-                tools_by_name[tname] = tacc
-            tacc.calls += 1
-            tacc.characters += seg.characters
-            if seg.image_count is None or seg.image_bytes is None:
-                tacc.unknown_images = True
-            else:
-                tacc.image_count += seg.image_count
-                tacc.image_bytes += seg.image_bytes
-        if seg.image_count is not None and seg.image_count > 0:
-            img_acc = buckets["images"]
-            img_acc.count += seg.image_count
-            seg_bytes = seg.image_bytes or 0
-            img_acc.image_bytes += seg_bytes
-            total_image_bytes += seg_bytes
-
-    ordered_keys: list[ContextSegmentCategory] = [
-        "tools_schema",
-        "system_static",
-        "system_dynamic",
-        "user",
-        "assistant",
-        "tool_results",
+    rows: list[tuple[ContextSegmentCategory, str, int, int, int]] = [
+        ("tools_schema", "Tools Schema", window.tool_count, window.tool_schema_characters, 0),
+        ("system_static", "System (Static & Summary)", window.system_static.count, window.system_static.characters, 0),
+        ("system_dynamic", "System (Dynamic Tail)", window.system_dynamic.count, window.system_dynamic.characters, 0),
+        ("user", "User Messages", window.user.count, window.user.characters, 0),
+        ("assistant", "Assistant Turns", window.assistant.count, window.assistant.characters, window.reasoning_characters),
+        ("tool_results", "Tool Results", window.tool_results.count, window.tool_results.characters, 0),
     ]
-    if buckets["images"].count > 0 or unknown_images:
-        ordered_keys.append("images")
-
-    breakdown: list[ContextSegmentBreakdown] = []
-    for key in ordered_keys:
-        acc = buckets[key]
-        if key == "images":
-            breakdown.append(
-                ContextSegmentBreakdown(
-                    category="images",
-                    label=acc.label,
-                    count=acc.count,
-                    characters=0,
-                    image_bytes=acc.image_bytes,
-                    share_percent=None,
-                    estimated_tokens=None,
-                )
-            )
-            continue
-        tok_chars = acc.characters + acc.reasoning_characters if key == "assistant" else acc.characters
+    breakdown = [
+        ContextSegmentBreakdown(
+            category=category,
+            label=label,
+            count=count,
+            characters=characters,
+            reasoning_characters=reasoning_characters,
+            image_bytes=0,
+            share_percent=_share_percent(characters, total_characters),
+            estimated_tokens=_est_tokens(
+                characters + reasoning_characters if category == "assistant" else characters,
+                rate,
+                include_estimate=include_estimate,
+            ),
+        )
+        for category, label, count, characters, reasoning_characters in rows
+    ]
+    if (total_images is not None and total_images > 0) or unknown_images:
         breakdown.append(
             ContextSegmentBreakdown(
-                category=key,
-                label=acc.label,
-                count=acc.count,
-                characters=acc.characters,
-                reasoning_characters=acc.reasoning_characters,
-                image_bytes=0,
-                share_percent=_share_percent(acc.characters, total_characters),
-                estimated_tokens=_est_tokens(tok_chars, rate, include_estimate=include_estimate),
+                category="images",
+                label="Images",
+                count=0 if total_images is None else total_images,
+                characters=0,
+                image_bytes=0 if window.image_bytes is None else window.image_bytes,
+                share_percent=None,
+                estimated_tokens=None,
             )
         )
 
-    sorted_tools = sorted(tools_by_name.values(), key=lambda item: (-item.characters, -item.calls, item.tool_name))
+    sorted_tools = sorted(window.tools, key=lambda item: (-item.characters, -item.calls, item.tool_name))
     top_tools: list[ToolContextSlice] = []
     for item in sorted_tools[:_MAX_TOP_TOOLS]:
+        item_unknown = item.image_count is None or item.image_bytes is None
         top_tools.append(
             ToolContextSlice(
                 tool_name=item.tool_name,
                 calls=item.calls,
                 characters=item.characters,
-                image_count=None if item.unknown_images else item.image_count,
-                image_bytes=None if item.unknown_images else item.image_bytes,
+                image_count=None if item_unknown else item.image_count,
+                image_bytes=None if item_unknown else item.image_bytes,
                 share_percent=_share_percent(item.characters, total_characters),
             )
         )
@@ -239,18 +164,18 @@ def _segment_breakdown(
         rem = sorted_tools[_MAX_TOP_TOOLS:]
         rem_calls = sum(item.calls for item in rem)
         rem_chars = sum(item.characters for item in rem)
-        rem_unknown = any(item.unknown_images for item in rem)
+        rem_unknown = any(item.image_count is None or item.image_bytes is None for item in rem)
         top_tools.append(
             ToolContextSlice(
                 tool_name="other tools",
                 calls=rem_calls,
                 characters=rem_chars,
-                image_count=None if rem_unknown else sum(item.image_count for item in rem),
-                image_bytes=None if rem_unknown else sum(item.image_bytes for item in rem),
+                image_count=None if rem_unknown else sum(item.image_count or 0 for item in rem),
+                image_bytes=None if rem_unknown else sum(item.image_bytes or 0 for item in rem),
                 share_percent=_share_percent(rem_chars, total_characters),
             )
         )
-    return tuple(breakdown), tuple(top_tools), total_image_bytes
+    return tuple(breakdown), tuple(top_tools)
 
 
 def collect_context_stats(services: PluginServices, config: CompactionConfig) -> ContextStatsReport:
@@ -300,8 +225,8 @@ def collect_context_stats(services: PluginServices, config: CompactionConfig) ->
         window_message_characters = window.message_characters
         tool_schema_characters = window.tool_schema_characters
         tool_count = window.tool_count
-        total_images = window.total_image_count
-        unknown_image_inventory = total_images is None
+        total_images = window.image_count
+        unknown_image_inventory = total_images is None or window.image_bytes is None
 
         paired_turn: ProviderTurnResult | None = None
         for rec in events:
@@ -349,14 +274,10 @@ def collect_context_stats(services: PluginServices, config: CompactionConfig) ->
             if cache_read_tokens is not None and measured_input_tokens is not None and measured_input_tokens > 0:
                 cache_hit_percent = round(min(100.0, (cache_read_tokens / measured_input_tokens) * 100.0), 1)
 
-        segments, top_tools, _ = _segment_breakdown(
-            window.segments,
-            tool_schema_characters=window.tool_schema_characters,
-            tool_count=window.tool_count,
-            total_characters=window.total_characters,
+        segments, top_tools = _segment_breakdown(
+            window,
             rate=tokens_per_character,
             unknown_images=unknown_image_inventory,
-            total_images=total_images,
         )
 
     history_stored = estimate_stored_context_tokens(events, previous_covered_to_sequence=active_to)

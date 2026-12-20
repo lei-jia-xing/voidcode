@@ -110,7 +110,7 @@ def test_usage_fact_carries_the_persisted_projection_allocation_input_limit(runt
             model="model",
             logical_turn="turn",
             dispatch_sequence=1,
-            request_window={"message_characters": 10, "tool_schema_characters": 2, "segments": [], "tool_count": 0},
+            request_window={"message_characters": 10, "tool_schema_characters": 2, "tool_count": 0},
             projection_allocation={
                 "policy": "fixed",
                 "reason": "within_ceiling",

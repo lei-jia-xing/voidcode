@@ -14,7 +14,6 @@ from .codec import ToolResultWire, decode_payload
 from .hooks import RequestWindow, StopCause
 from .icons import Icon
 from .provider import ProviderMessage, ProviderTurnResult
-from .services.common import ContributionCacheScope
 from .tools import ToolCall, ToolResult
 
 
@@ -128,23 +127,32 @@ class TranscriptToolWire(TranscriptWireModel):
     icon: Icon | None = None
 
 
-class WindowSegmentWire(TranscriptWireModel):
-    role: str
-    characters: int
-    sha256: str
-    tool_calls: int
-    tool_name: str | None
-    reasoning_characters: int
+class WindowBucketWire(TranscriptWireModel):
+    count: int = 0
+    characters: int = 0
+
+
+class WindowToolStatsWire(TranscriptWireModel):
+    tool_name: str
+    calls: int = 0
+    characters: int = 0
     image_count: int | None = None
     image_bytes: int | None = None
-    cache_scope: ContributionCacheScope | None = None
 
 
 class RequestWindowWire(TranscriptWireModel):
     message_characters: int
     tool_schema_characters: int
-    tool_count: int
-    segments: list[WindowSegmentWire]
+    tool_count: int = 0
+    system_static: WindowBucketWire = Field(default_factory=WindowBucketWire)
+    system_dynamic: WindowBucketWire = Field(default_factory=WindowBucketWire)
+    user: WindowBucketWire = Field(default_factory=WindowBucketWire)
+    assistant: WindowBucketWire = Field(default_factory=WindowBucketWire)
+    tool_results: WindowBucketWire = Field(default_factory=WindowBucketWire)
+    reasoning_characters: int = 0
+    image_count: int | None = None
+    image_bytes: int | None = None
+    tools: list[WindowToolStatsWire] = Field(default_factory=list)
 
 
 class TranscriptDispatchWire(TranscriptWireModel):

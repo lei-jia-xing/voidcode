@@ -460,8 +460,7 @@ def measured_tokens_per_character(events: Sequence[CommittedEvent], *, provider_
         dispatch = payload.get("dispatch_sequence")
         if type(dispatch) is not int:
             continue
-        # A request window contains one segment per message in the entire dispatch.
-        # Only decode it for a turn that can actually supply a measurement.
+        # Only decode the request window for a turn that can actually supply a measurement.
         result = payload.get("result")
         if not isinstance(result, Mapping):
             continue
@@ -485,7 +484,7 @@ def measured_tokens_per_character(events: Sequence[CommittedEvent], *, provider_
             window = RequestWindow.from_payload(raw_window)
         except ValueError, KeyError, TypeError:
             continue
-        if window.total_image_count != 0:
+        if window.image_count != 0:
             continue
         characters = window.total_characters
         if characters <= 0:

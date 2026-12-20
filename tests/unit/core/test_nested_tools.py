@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Literal
@@ -10,7 +9,7 @@ from typing import Literal
 import pytest
 
 from tests.fixtures.core_factory import loopback_server
-from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
+from tests.fixtures.narrowing import as_mapping, at_path
 from tests.fixtures.seam_plugin import HOOK_DIAGNOSTIC, PLUGIN_ID, PROBE_TOOL, WRITE_TOOL, write_seam_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
@@ -116,18 +115,13 @@ def test_receipt_returns_before_same_session_target_and_projects_no_synthetic_ca
             assert native["tool_calls"][0]["id"] == paired["tool_call_id"] == "request"
             assert "tool_calls" not in note and "tool_call_id" not in note
             last_intent = [event for event in events if event.event_type == "core.provider_intent"][-1]
-            segments = as_sequence(at_path(last_intent.payload, "request_window", "segments"), what="segments")
-            matching_segment = False
-            for raw_segment in segments:
-                segment = as_mapping(raw_segment, what="segment")
-                if (
-                    segment["role"] == "user"
-                    and segment["characters"] == len(note["content"])
-                    and segment["sha256"] == hashlib.sha256(note["content"].encode()).hexdigest()
-                ):
-                    matching_segment = True
-                    break
-            assert matching_segment
+            user_bucket = as_mapping(at_path(last_intent.payload, "request_window", "user"), what="user bucket")
+            user_messages = [str(message.get("content") or "") for message in messages if message.get("role") == "user"]
+            assert user_bucket["count"] == len(user_messages)
+            assert user_bucket["characters"] == sum(len(text) for text in user_messages)
+            assert at_path(last_intent.payload, "request_window", "message_characters") == sum(
+                len(str(message.get("content") or "")) for message in messages
+            )
 
 
 @pytest.mark.parametrize("decision", ["allow", "deny"])

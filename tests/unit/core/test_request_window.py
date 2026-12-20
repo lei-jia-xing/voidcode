@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Mapping
 from pathlib import Path
@@ -13,7 +12,7 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
-from voidcode.sdk.hooks import RequestWindow
+from voidcode.sdk.hooks import RequestWindow, WindowBucket
 
 PLUGIN_ID = "reload-fixture"
 PROMPT = "measure this exact prompt"
@@ -73,17 +72,12 @@ def test_window_measures_the_literal_messages_of_each_dispatch(tmp_path: Path) -
         sent = server.requests[0].get("messages")
         assert isinstance(sent, list)
 
-        # The measurement is the exact length and digest of every string the core sent.
-        segments = first["segments"]
-        assert isinstance(segments, (list, tuple)) and len(segments) == len(sent)
-        measured = 0
-        for segment, message in zip(segments, sent, strict=True):
-            assert isinstance(segment, Mapping) and isinstance(message, Mapping)
-            content = str(message.get("content") or "")
-            assert segment["role"] == message.get("role")
-            assert segment["characters"] == len(content)
-            assert segment["sha256"] == hashlib.sha256(content.encode("utf-8")).hexdigest()
-            measured += len(content)
+        # The measurement aggregates exact lengths of every string the core sent in O(1) buckets.
+        expected_sys_static = [str(m.get("content") or "") for m in sent if isinstance(m, Mapping) and m.get("role") == "system"]
+        expected_user = [str(m.get("content") or "") for m in sent if isinstance(m, Mapping) and m.get("role") == "user"]
+        expected_assistant = [str(m.get("content") or "") for m in sent if isinstance(m, Mapping) and m.get("role") == "assistant"]
+        expected_tool = [str(m.get("content") or "") for m in sent if isinstance(m, Mapping) and m.get("role") == "tool"]
+        measured = sum(len(str(m.get("content") or "")) for m in sent if isinstance(m, Mapping))
         assert first["message_characters"] == measured
         assert PROMPT in json.dumps(sent)
         tool_schema_characters = int(str(first["tool_schema_characters"]))
@@ -91,16 +85,23 @@ def test_window_measures_the_literal_messages_of_each_dispatch(tmp_path: Path) -
         assert int(str(first["tool_count"])) > 0
 
         # Decodable by clients with the shared typed shape, and free of token estimates.
-        # The decoder reads the payload exactly as a plugin receives it (arrays as tuples),
-        # with no re-encoding through the wire codec.
         window = RequestWindow.from_payload(dict(first))
-        assert len(window.segments) == len(sent)
+        assert window.system_static.count + window.system_dynamic.count == len(expected_sys_static)
+        assert window.system_static.characters + window.system_dynamic.characters == sum(len(x) for x in expected_sys_static)
+        assert window.user == WindowBucket(count=len(expected_user), characters=sum(len(x) for x in expected_user))
+        assert window.assistant == WindowBucket(count=len(expected_assistant), characters=sum(len(x) for x in expected_assistant))
+        assert window.tool_results == WindowBucket(count=len(expected_tool), characters=sum(len(x) for x in expected_tool))
+        assert window.image_count == 0 and window.image_bytes == 0
         assert window.message_characters == measured
         assert window.total_characters == window.message_characters + window.tool_schema_characters
         assert window.tool_count == int(str(first["tool_count"]))
+        assert "segments" not in first
         serialized = json.dumps(dict(first), default=str)
         assert "estimate" not in serialized
         assert "tokens" not in serialized
 
         # The second dispatch re-measures the grown conversation, not a cached estimate.
         assert int(str(windows[1]["message_characters"])) > int(str(windows[0]["message_characters"]))
+        second = RequestWindow.from_payload(dict(windows[1]))
+        assert second.tool_results.count == 1
+        assert any(tool.tool_name == PROBE_TOOL and tool.calls == 1 for tool in second.tools)

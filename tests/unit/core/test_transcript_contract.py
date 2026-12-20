@@ -108,7 +108,7 @@ def test_pending_dispatch_is_visible_without_fabricating_a_completed_turn():
     from voidcode.sdk.hooks import RequestWindow
     from voidcode.sdk.transcript import TranscriptDispatch
 
-    measured = RequestWindow(message_characters=42, tool_schema_characters=7, tool_count=1, segments=())
+    measured = RequestWindow(message_characters=42, tool_schema_characters=7, tool_count=1)
     event = _event(10, "core.provider_intent", {"provider": "provider", "model": "model", "request_window": measured.as_payload()})
     runtime = _runtime((event,))
     page = PluginRuntime.transcript_page(runtime, "session", 0, 200)

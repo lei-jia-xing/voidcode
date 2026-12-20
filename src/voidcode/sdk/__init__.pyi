@@ -155,7 +155,8 @@ from .hooks import (
     TurnAbort as TurnAbort,
     TurnGuardDecision as TurnGuardDecision,
     UsageFact as UsageFact,
-    WindowSegment as WindowSegment,
+    WindowBucket as WindowBucket,
+    WindowToolStats as WindowToolStats,
     is_stop_cause as is_stop_cause,
 )
 from .icons import Icon as Icon

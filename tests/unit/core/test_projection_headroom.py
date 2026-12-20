@@ -34,7 +34,7 @@ from voidcode.core.coverage import (
 from voidcode.core.engine import Core, _Cursor, _Execution
 from voidcode.core.storage.store import StoredEvent
 from voidcode.sdk.codec import decode_tool_result, encode_provider_result
-from voidcode.sdk.hooks import RequestWindow, UsageFact, WindowSegment
+from voidcode.sdk.hooks import RequestWindow, UsageFact, WindowBucket, WindowToolStats
 from voidcode.sdk.provider import ModelContextLimits, ProviderTokenUsage, ProviderTurnResult
 from voidcode.sdk.tools import TOOL_OUTPUT_BYTES
 from voidcode.sdk.transcript import TranscriptDispatch, decode_transcript_content, encode_transcript_content
@@ -379,12 +379,14 @@ def _turn(sequence: int, provider: str, model: str, dispatch: int, input_tokens:
 
 
 def _window(characters: int, *, images: int | None = 0) -> RequestWindow:
-    segment = {"role": "user", "characters": characters, "sha256": "0" * 64, "tool_calls": 0, "tool_name": None, "reasoning_characters": 0}
-    if images is not None:
-        segment["image_count"] = images
-        segment["image_bytes"] = images * 100
-    payload = {"message_characters": characters, "tool_schema_characters": 0, "tool_count": 0, "segments": [segment]}
-    return RequestWindow.from_payload(payload)
+    return RequestWindow(
+        message_characters=characters,
+        tool_schema_characters=0,
+        tool_count=0,
+        user=WindowBucket(count=1, characters=characters),
+        image_count=images,
+        image_bytes=None if images is None else images * 100,
+    )
 
 
 def test_rate_pairs_newest_same_model_dispatch_and_skips_other_models() -> None:
@@ -457,23 +459,21 @@ def test_rate_skips_unusable_measurements_without_guessing() -> None:
 
 
 def test_window_image_inventory_round_trip_and_unknown_poisoning() -> None:
-    segment = WindowSegment(
-        role="tool",
-        characters=10,
-        sha256="0" * 64,
-        tool_calls=0,
-        tool_name="bigtext",
-        reasoning_characters=0,
+    tool_stats = WindowToolStats(tool_name="bigtext", calls=1, characters=10, image_count=2, image_bytes=300)
+    window = RequestWindow(
+        message_characters=10,
+        tool_schema_characters=5,
+        tool_count=1,
+        tool_results=WindowBucket(count=1, characters=10),
         image_count=2,
         image_bytes=300,
+        tools=(tool_stats,),
     )
-    assert WindowSegment.from_payload(segment.as_payload()) == segment
-    window = RequestWindow(message_characters=10, tool_schema_characters=5, segments=(segment,), tool_count=1)
     assert RequestWindow.from_payload(window.as_payload()) == window
-    assert window.total_image_count == 2
-    legacy = WindowSegment(role="user", characters=3, sha256="1" * 64)
+    assert window.image_count == 2 and window.image_bytes == 300
+    legacy = RequestWindow(message_characters=3, tool_schema_characters=0, user=WindowBucket(count=1, characters=3))
     assert legacy.image_count is None and legacy.image_bytes is None
-    assert RequestWindow(message_characters=3, tool_schema_characters=0, segments=(legacy,)).total_image_count is None
+    assert WindowToolStats(tool_name="old", calls=1, characters=3).image_count is None
     content = TranscriptDispatch("headroom", "tight", window)
     assert decode_transcript_content(encode_transcript_content(content)) == content
     legacy_content = TranscriptDispatch("headroom", "tight", RequestWindow(message_characters=1, tool_schema_characters=0))
@@ -643,7 +643,7 @@ def test_image_window_keeps_fixed_policy_and_forwards_image_intact(tmp_path: Pat
         tool_messages = [message for message in turns[1]["messages"] if message["role"] == "tool"]
         assert len(tool_messages) == 1 and tool_messages[0]["images"] == [raw]
         window = RequestWindow.from_payload(intents[1].payload["request_window"])
-        assert window.total_image_count == 1
+        assert window.image_count == 1
 
 
 def test_budget_below_identity_minimum_keeps_ceiling_without_refusing_dispatch(tmp_path: Path) -> None:

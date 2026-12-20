@@ -283,7 +283,7 @@ def measured_tokens_per_character(events: Sequence[ContextRecord]) -> float | No
         tokens = None if event.content.usage is None else event.content.usage.input_tokens
         dispatch = None if event.entry is None else event.entry.dispatch_sequence
         window = next((item.content.window for item in events if item.sequence == dispatch and isinstance(item.content, TranscriptDispatch)), None)
-        if window is None or window.total_image_count != 0:
+        if window is None or window.image_count != 0:
             return None
         characters = window.total_characters
         if tokens is None or tokens <= 0 or characters <= 0:

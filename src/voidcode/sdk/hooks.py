@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import ClassVar, Literal, TypeGuard
 
 from .json_values import decode_payload, own_json_object
 from .provider import ProviderTokenUsage
 from .services import BudgetExhaustion
-from .services.common import SHA256_PATTERN, ContributionCacheScope
+from .services.common import ContributionCacheScope
 from .tools import (
     AttachmentOutput,
     Change,
@@ -322,113 +322,132 @@ type PostToolDecision = str | None | ToolOutputReplacement
 
 
 @dataclass(frozen=True, slots=True)
-class WindowSegment:
-    """One measured segment of a dispatched provider request.
+class WindowBucket:
+    """Aggregated message count and exact character count for one request-window category."""
 
-    `characters` is the exact length of the string that was sent — never an estimate —
-    and the digest pins the content the dispatch actually carried. Image inventory is
-    measured the same way: `image_bytes` is the UTF-8 bytes of the base64 text carried,
-    never decoded pixels and never tokens. ``None`` means the dispatch predates image
-    inventory and its image occupancy is unknown — never zero.
-    """
-
-    role: str
-    characters: int
-    sha256: str
-    tool_calls: int = 0
-    tool_name: str | None = None
-    reasoning_characters: int = 0
-    image_count: int | None = None
-    image_bytes: int | None = None
-    cache_scope: ContributionCacheScope | None = None
+    count: int = 0
+    characters: int = 0
 
     def __post_init__(self) -> None:
-        if not isinstance(self.role, str) or not self.role:
-            raise ValueError("window segment role must be a non-empty string")
-        if not isinstance(self.sha256, str) or SHA256_PATTERN.fullmatch(self.sha256) is None:
-            raise ValueError("window segment sha256 must be a lowercase sha256 digest")
+        if type(self.count) is not int or self.count < 0:
+            raise ValueError("window bucket count must be a non-negative integer")
         if type(self.characters) is not int or self.characters < 0:
-            raise ValueError("window segment characters must be a non-negative integer")
-        if type(self.tool_calls) is not int or self.tool_calls < 0:
-            raise ValueError("window segment tool_calls must be a non-negative integer")
-        if type(self.reasoning_characters) is not int or self.reasoning_characters < 0:
-            raise ValueError("window segment reasoning_characters must be a non-negative integer")
-        if self.image_count is not None and (type(self.image_count) is not int or self.image_count < 0):
-            raise ValueError("window segment image_count must be a non-negative integer or None")
-        if self.image_bytes is not None and (type(self.image_bytes) is not int or self.image_bytes < 0):
-            raise ValueError("window segment image_bytes must be a non-negative integer or None")
-        if self.cache_scope is not None and self.cache_scope not in ("static", "dynamic"):
-            raise ValueError("window segment cache_scope must be 'static', 'dynamic', or None")
+            raise ValueError("window bucket characters must be a non-negative integer")
 
     def as_payload(self) -> dict[str, object]:
         return {
-            "role": self.role,
+            "count": self.count,
             "characters": self.characters,
-            "sha256": self.sha256,
-            "tool_calls": self.tool_calls,
-            "tool_name": self.tool_name,
-            "reasoning_characters": self.reasoning_characters,
-            "image_count": self.image_count,
-            "image_bytes": self.image_bytes,
-            "cache_scope": self.cache_scope,
         }
 
-    @staticmethod
-    def from_payload(payload: Mapping[str, object]) -> WindowSegment:
-        return decode_payload(WindowSegment, payload, "window segment")
+
+@dataclass(frozen=True, slots=True)
+class WindowToolStats:
+    """Aggregated tool-result occupancy for one tool name in a dispatched request.
+
+    ``image_count`` and ``image_bytes`` are ``None`` when image inventory is unknown — never zero.
+    """
+
+    tool_name: str
+    calls: int = 0
+    characters: int = 0
+    image_count: int | None = None
+    image_bytes: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tool_name, str) or not self.tool_name:
+            raise ValueError("window tool stats tool_name must be a non-empty string")
+        if type(self.calls) is not int or self.calls < 0:
+            raise ValueError("window tool stats calls must be a non-negative integer")
+        if type(self.characters) is not int or self.characters < 0:
+            raise ValueError("window tool stats characters must be a non-negative integer")
+        if self.image_count is not None and (type(self.image_count) is not int or self.image_count < 0):
+            raise ValueError("window tool stats image_count must be a non-negative integer or None")
+        if self.image_bytes is not None and (type(self.image_bytes) is not int or self.image_bytes < 0):
+            raise ValueError("window tool stats image_bytes must be a non-negative integer or None")
+
+    def as_payload(self) -> dict[str, object]:
+        return {
+            "tool_name": self.tool_name,
+            "calls": self.calls,
+            "characters": self.characters,
+            "image_count": self.image_count,
+            "image_bytes": self.image_bytes,
+        }
 
 
 @dataclass(frozen=True, slots=True)
 class RequestWindow:
-    """Measured inventory of one dispatched provider request (core truth, no estimates).
+    """Measured O(1)-bounded inventory of one dispatched provider request (core truth, no estimates).
 
     Token counts are deliberately absent: only the provider's own reported usage is a token
-    fact, and it lives on the dispatch's usage record. Message segments are exact character
-    counts and digests of the literal strings the core handed to the provider, so a client
-    panel derives its view from measurements instead of a characters-per-token heuristic.
-    `tool_schema_characters` measures the core-side neutral encoding of the tools this
+    fact, and it lives on the dispatch's usage record. Bucket and per-tool totals are exact
+    character counts of the literal strings the core handed to the provider, so a client
+    panel derives its view from measurements without repeating every historical message on
+    each dispatch. ``image_bytes`` is the UTF-8 bytes of the base64 text carried, never
+    decoded pixels and never tokens; ``None`` means image inventory is unknown — never zero.
+    ``tool_schema_characters`` measures the core-side neutral encoding of the tools this
     dispatch advertised (the provider adapter owns the wire encoding, which the core does
     not claim to measure).
     """
 
     message_characters: int
     tool_schema_characters: int
-    segments: tuple[WindowSegment, ...] = ()
     tool_count: int = 0
+    system_static: WindowBucket = field(default_factory=WindowBucket)
+    system_dynamic: WindowBucket = field(default_factory=WindowBucket)
+    user: WindowBucket = field(default_factory=WindowBucket)
+    assistant: WindowBucket = field(default_factory=WindowBucket)
+    tool_results: WindowBucket = field(default_factory=WindowBucket)
+    reasoning_characters: int = 0
+    image_count: int | None = None
+    image_bytes: int | None = None
+    tools: tuple[WindowToolStats, ...] = ()
 
     def __post_init__(self) -> None:
-        for name, value in (
-            ("message_characters", self.message_characters),
-            ("tool_schema_characters", self.tool_schema_characters),
-            ("tool_count", self.tool_count),
+        if type(self.message_characters) is not int or self.message_characters < 0:
+            raise ValueError("request window message_characters must be a non-negative integer")
+        if type(self.tool_schema_characters) is not int or self.tool_schema_characters < 0:
+            raise ValueError("request window tool_schema_characters must be a non-negative integer")
+        if type(self.tool_count) is not int or self.tool_count < 0:
+            raise ValueError("request window tool_count must be a non-negative integer")
+        if type(self.reasoning_characters) is not int or self.reasoning_characters < 0:
+            raise ValueError("request window reasoning_characters must be a non-negative integer")
+        if self.image_count is not None and (type(self.image_count) is not int or self.image_count < 0):
+            raise ValueError("request window image_count must be a non-negative integer or None")
+        if self.image_bytes is not None and (type(self.image_bytes) is not int or self.image_bytes < 0):
+            raise ValueError("request window image_bytes must be a non-negative integer or None")
+        if (
+            not isinstance(self.system_static, WindowBucket)
+            or not isinstance(self.system_dynamic, WindowBucket)
+            or not isinstance(self.user, WindowBucket)
+            or not isinstance(self.assistant, WindowBucket)
+            or not isinstance(self.tool_results, WindowBucket)
         ):
-            if type(value) is not int or value < 0:
-                raise ValueError(f"request window {name} must be a non-negative integer")
-        if not isinstance(self.segments, tuple):
-            object.__setattr__(self, "segments", tuple(self.segments))
-        if any(not isinstance(segment, WindowSegment) for segment in self.segments):
-            raise ValueError("request window segments must be WindowSegment values")
+            raise ValueError("request window category buckets must be WindowBucket values")
+        if not isinstance(self.tools, tuple):
+            object.__setattr__(self, "tools", tuple(self.tools))
+        if any(not isinstance(item, WindowToolStats) for item in self.tools):
+            raise ValueError("request window tools must be WindowToolStats values")
 
     @property
     def total_characters(self) -> int:
         return self.message_characters + self.tool_schema_characters
-
-    @property
-    def total_image_count(self) -> int | None:
-        """Measured images carried, or ``None`` when any segment predates inventory."""
-        total = 0
-        for segment in self.segments:
-            if segment.image_count is None:
-                return None
-            total += segment.image_count
-        return total
 
     def as_payload(self) -> dict[str, object]:
         return {
             "message_characters": self.message_characters,
             "tool_schema_characters": self.tool_schema_characters,
             "tool_count": self.tool_count,
-            "segments": [segment.as_payload() for segment in self.segments],
+            "system_static": self.system_static.as_payload(),
+            "system_dynamic": self.system_dynamic.as_payload(),
+            "user": self.user.as_payload(),
+            "assistant": self.assistant.as_payload(),
+            "tool_results": self.tool_results.as_payload(),
+            "reasoning_characters": self.reasoning_characters,
+            "image_count": self.image_count,
+            "image_bytes": self.image_bytes,
+            "tools": [item.as_payload() for item in self.tools],
         }
 
     @staticmethod

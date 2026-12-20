@@ -89,21 +89,6 @@ def _intent(
     tool_schema_characters: int = 100,
     image_count: int = 0,
 ) -> EventView:
-    segments = (
-        [
-            {
-                "role": "user",
-                "characters": 10,
-                "sha256": "0" * 64,
-                "tool_calls": 0,
-                "reasoning_characters": 0,
-                "image_count": image_count,
-                "image_bytes": 100 if image_count else 0,
-            }
-        ]
-        if image_count
-        else []
-    )
     return _event(
         sequence,
         "core.provider_intent",
@@ -113,8 +98,9 @@ def _intent(
             "request_window": {
                 "message_characters": message_characters,
                 "tool_schema_characters": tool_schema_characters,
-                "segments": segments,
                 "tool_count": 2,
+                "image_count": image_count,
+                "image_bytes": 100 if image_count else 0,
             },
         },
     )

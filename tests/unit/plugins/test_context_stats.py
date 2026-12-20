@@ -1,4 +1,4 @@
-"""Unit and end-to-end tests for /context telemetry, WindowSegment cache_scope, PrePruneSummary persistence, and TUI rendering."""
+"""Unit and end-to-end tests for /context telemetry, RequestWindow buckets, PrePruneSummary persistence, and TUI rendering."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ from voidcode.sdk.commands import (
     CommandInvocation,
     SlashEntry,
 )
-from voidcode.sdk.hooks import PluginFact, RequestWindow, UsageFact, WindowSegment
+from voidcode.sdk.hooks import PluginFact, RequestWindow, UsageFact, WindowBucket, WindowToolStats
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import own_json_object
 from voidcode.sdk.plugin import PluginQueryCaller
@@ -83,13 +83,38 @@ def _event(sequence: int, event_type: str, payload: Mapping[str, object]) -> Eve
     )
 
 
-def _intent(sequence: int, *, segments: tuple[WindowSegment, ...], tool_schema_characters: int = 800, tool_count: int = 4) -> EventView:
-    msg_chars = sum(seg.characters for seg in segments)
+_EMPTY_BUCKET = WindowBucket()
+
+
+def _intent(
+    sequence: int,
+    *,
+    system_static: WindowBucket = _EMPTY_BUCKET,
+    system_dynamic: WindowBucket = _EMPTY_BUCKET,
+    user: WindowBucket = _EMPTY_BUCKET,
+    assistant: WindowBucket = _EMPTY_BUCKET,
+    tool_results: WindowBucket = _EMPTY_BUCKET,
+    reasoning_characters: int = 0,
+    image_count: int | None = 0,
+    image_bytes: int | None = 0,
+    tools: tuple[WindowToolStats, ...] = (),
+    tool_schema_characters: int = 800,
+    tool_count: int = 4,
+) -> EventView:
+    msg_chars = system_static.characters + system_dynamic.characters + user.characters + assistant.characters + tool_results.characters
     window = RequestWindow(
         message_characters=msg_chars,
         tool_schema_characters=tool_schema_characters,
-        segments=segments,
         tool_count=tool_count,
+        system_static=system_static,
+        system_dynamic=system_dynamic,
+        user=user,
+        assistant=assistant,
+        tool_results=tool_results,
+        reasoning_characters=reasoning_characters,
+        image_count=image_count,
+        image_bytes=image_bytes,
+        tools=tools,
     )
     return _event(
         sequence,
@@ -134,32 +159,6 @@ def _turn(
     )
 
 
-def _seg(
-    *,
-    role: str,
-    characters: int,
-    sha: str,
-    cache_scope: str | None = None,
-    tool_name: str | None = None,
-    reasoning_characters: int = 0,
-    tool_calls: int = 0,
-    image_count: int | None = 0,
-    image_bytes: int | None = 0,
-) -> WindowSegment:
-    scope = None if cache_scope is None else ("static" if cache_scope == "static" else "dynamic")
-    return WindowSegment(
-        role=role,
-        characters=characters,
-        sha256=sha * 64,
-        tool_calls=tool_calls,
-        tool_name=tool_name,
-        reasoning_characters=reasoning_characters,
-        image_count=image_count,
-        image_bytes=image_bytes,
-        cache_scope=scope,
-    )
-
-
 def _tool_done(sequence: int, *, batch_sequence: int, call: ToolCall, text: str) -> EventView:
     result = ToolSuccess(call.tool_name, TextOutput(text))
     return _event(
@@ -169,15 +168,22 @@ def _tool_done(sequence: int, *, batch_sequence: int, call: ToolCall, text: str)
     )
 
 
-def test_window_segment_cache_scope_validation_and_roundtrip() -> None:
-    static_seg = WindowSegment(role="system", characters=120, sha256="a" * 64, cache_scope="static")
-    dynamic_seg = WindowSegment(role="system", characters=80, sha256="b" * 64, cache_scope="dynamic")
-    assert WindowSegment.from_payload(static_seg.as_payload()) == static_seg
-    assert WindowSegment.from_payload(dynamic_seg.as_payload()) == dynamic_seg
-    with pytest.raises(ValueError, match="cache_scope"):
-        WindowSegment(role="system", characters=10, sha256="c" * 64, cache_scope="volatile")  # ty: ignore[invalid-argument-type]  # deliberate invalid cache_scope for runtime refusal
-    with pytest.raises(ValueError, match="cache_scope"):
-        WindowSegment.from_payload({"role": "system", "characters": 10, "sha256": "c" * 64, "cache_scope": "bad"})
+def test_request_window_buckets_and_tool_stats_roundtrip_and_validation() -> None:
+    window = RequestWindow(
+        message_characters=200,
+        tool_schema_characters=50,
+        tool_count=2,
+        system_static=WindowBucket(count=1, characters=120),
+        system_dynamic=WindowBucket(count=1, characters=80),
+        image_count=0,
+        image_bytes=0,
+        tools=(WindowToolStats(tool_name="read", calls=2, characters=40, image_count=0, image_bytes=0),),
+    )
+    assert RequestWindow.from_payload(window.as_payload()) == window
+    with pytest.raises(ValueError, match="non-negative integer"):
+        WindowBucket(count=-1, characters=0)
+    with pytest.raises(ValueError, match="tool_name"):
+        WindowToolStats(tool_name="", calls=1, characters=1)
 
 
 def test_context_stats_query_contract_and_strict_validation() -> None:
@@ -196,10 +202,8 @@ def test_context_stats_query_contract_and_strict_validation() -> None:
         _event(1, "core.user_message", {"content": "Check context"}),
         _intent(
             2,
-            segments=(
-                WindowSegment(role="system", characters=1000, sha256="1" * 64, cache_scope="static"),
-                WindowSegment(role="user", characters=200, sha256="2" * 64),
-            ),
+            system_static=WindowBucket(count=1, characters=1000),
+            user=WindowBucket(count=1, characters=200),
         ),
         _turn(3, dispatch_sequence=2, output="Checked.", input_tokens=3_000, cache_read_tokens=2_000),
     )
@@ -257,14 +261,7 @@ def test_collect_context_stats_empty_session_is_honest() -> None:
 
 
 def test_collect_context_stats_full_breakdown_tools_rollup_trailing_and_live_reclaimable() -> None:
-    seg_list: list[WindowSegment] = [
-        _seg(role="system", characters=4_000, sha="a", cache_scope="static"),
-        _seg(role="assistant", characters=1_000, sha="b", reasoning_characters=500, tool_calls=2),
-        _seg(role="user", characters=600, sha="c"),
-        _seg(role="system", characters=500, sha="d", cache_scope="dynamic"),
-    ]
-    for i in range(9):
-        seg_list.append(_seg(role="tool", characters=(9 - i) * 500, sha=str(i), tool_name=f"tool_{i}"))
+    tool_stats = tuple(WindowToolStats(tool_name=f"tool_{i}", calls=1, characters=(9 - i) * 500, image_count=0, image_bytes=0) for i in range(9))
 
     read_call_old = ToolCall("read", {"path": "dup.py"}, "r1")
     read_call_new = ToolCall("read", {"path": "dup.py"}, "r2")
@@ -274,7 +271,18 @@ def test_collect_context_stats_full_breakdown_tools_rollup_trailing_and_live_rec
         _tool_done(3, batch_sequence=2, call=read_call_old, text="line\n" * 300),
         _turn(4, dispatch_sequence=2, calls=(read_call_new,), input_tokens=8_000),
         _tool_done(5, batch_sequence=4, call=read_call_new, text="fresh content"),
-        _intent(6, segments=tuple(seg_list), tool_schema_characters=2_000, tool_count=10),
+        _intent(
+            6,
+            system_static=WindowBucket(count=1, characters=4_000),
+            system_dynamic=WindowBucket(count=1, characters=500),
+            user=WindowBucket(count=1, characters=600),
+            assistant=WindowBucket(count=1, characters=1_000),
+            reasoning_characters=500,
+            tool_results=WindowBucket(count=9, characters=sum((9 - i) * 500 for i in range(9))),
+            tools=tool_stats,
+            tool_schema_characters=2_000,
+            tool_count=10,
+        ),
         _turn(
             7,
             dispatch_sequence=6,
@@ -355,9 +363,9 @@ def test_collect_context_stats_full_breakdown_tools_rollup_trailing_and_live_rec
 
 def test_interrupted_dispatch_keeps_usage_unknown_and_images_suppress_segment_tokens() -> None:
     events = (
-        _intent(1, segments=(WindowSegment(role="user", characters=100, sha256="a" * 64),)),
+        _intent(1, user=WindowBucket(count=1, characters=100)),
         _turn(2, dispatch_sequence=1, output="ok", input_tokens=1_000),
-        _intent(3, segments=(WindowSegment(role="user", characters=200, sha256="b" * 64, image_count=1, image_bytes=4096),)),
+        _intent(3, user=WindowBucket(count=1, characters=200), image_count=1, image_bytes=4096),
         _event(4, "core.provider_interrupted", {"dispatch_sequence": 3}),
     )
     services = FakeServices(events, owner="compaction", session_id=SESSION_ID)
@@ -377,7 +385,7 @@ def test_compaction_persists_pre_prune_stats_and_survives_deactivation_reset() -
     huge_output = "\n".join(f"log line {i} " + ("x" * 100) for i in range(50))
     events = (
         _event(1, "core.user_message", {"content": "Analyze foo.py twice"}),
-        _intent(2, segments=(_seg(role="user", characters=50, sha="1"),)),
+        _intent(2, user=WindowBucket(count=1, characters=50)),
         _turn(3, dispatch_sequence=2, calls=(old_read,), input_tokens=5_000),
         _tool_done(4, batch_sequence=3, call=old_read, text=huge_output),
         _turn(5, dispatch_sequence=2, calls=(new_read,), input_tokens=6_000),
@@ -512,11 +520,11 @@ def test_end_to_end_core_context_command_view_and_compaction_survival(tmp_path: 
         run_res = core.run("Read sample.py and summarize.", session_id=session_id)
         assert run_res.status == "completed"
 
-        # 1. Core persists RequestWindow.cache_scope on segments (e.g. dynamic plugin tail vs user/tool messages).
+        # 1. Core persists aggregated RequestWindow buckets and per-tool occupancy.
         intents = [ev for ev in core.events_after(session_id) if ev.event_type == "core.provider_intent"]
         assert intents
         win = RequestWindow.from_payload(as_mapping(intents[-1].payload["request_window"], what="request_window"))
-        assert any(seg.role == "tool" and seg.tool_name == "read" for seg in win.segments)
+        assert any(tool.tool_name == "read" and tool.calls == 1 for tool in win.tools)
 
         # 2. command_input (`/context`) reads live breakdown with zero new committed events.
         events_before = len(core.events_after(session_id))

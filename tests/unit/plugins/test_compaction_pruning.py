@@ -119,7 +119,7 @@ def test_prune_superseded_reads_respects_cache_suffix_completeness_and_artifact_
             {
                 "provider": "p",
                 "model": "m",
-                "request_window": {"message_characters": 10, "tool_schema_characters": 0, "tool_count": 1, "segments": []},
+                "request_window": {"message_characters": 10, "tool_schema_characters": 0, "tool_count": 1},
             },
         ),
         _turn(3, calls=(read_full_1, read_range_2, read_trunc_3, read_art_4, read_art_5, read_skill_6, read_skill_7)),
@@ -137,7 +137,7 @@ def test_prune_superseded_reads_respects_cache_suffix_completeness_and_artifact_
             {
                 "provider": "p",
                 "model": "m",
-                "request_window": {"message_characters": 10, "tool_schema_characters": 0, "tool_count": 1, "segments": []},
+                "request_window": {"message_characters": 10, "tool_schema_characters": 0, "tool_count": 1},
             },
         ),
         _turn(20, calls=(read_full_8,)),
@@ -181,7 +181,7 @@ def test_shake_records_collapses_large_fences_and_tool_outputs_but_keeps_artifac
             {
                 "provider": "p",
                 "model": "m",
-                "request_window": {"message_characters": 10, "tool_schema_characters": 0, "tool_count": 2, "segments": []},
+                "request_window": {"message_characters": 10, "tool_schema_characters": 0, "tool_count": 2},
             },
         ),
         _turn(3, calls=(grep_call, art_call)),
@@ -215,7 +215,7 @@ def test_plan_projection_applies_pre_prune_and_shake_before_model_query() -> Non
             {
                 "provider": "p",
                 "model": "m",
-                "request_window": {"message_characters": 100, "tool_schema_characters": 0, "tool_count": 4, "segments": []},
+                "request_window": {"message_characters": 100, "tool_schema_characters": 0, "tool_count": 4},
             },
         ),
         _turn(3, calls=(read_1, big_bash, art_read, read_2), input_tokens=9_000),
@@ -312,7 +312,7 @@ def test_max_wire_and_stored_estimate_prevents_adaptive_shrink_delay() -> None:
             {
                 "provider": "openai",
                 "model": "gpt-5",
-                "request_window": {"message_characters": 100, "tool_schema_characters": 0, "tool_count": 0, "segments": []},
+                "request_window": {"message_characters": 100, "tool_schema_characters": 0, "tool_count": 0},
             },
         ),
         _turn(3, output="done", input_tokens=120_000),

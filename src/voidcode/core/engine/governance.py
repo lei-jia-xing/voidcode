@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
@@ -24,7 +23,8 @@ from ...sdk.hooks import (
     ToolPolicyIntent,
     ToolPolicyPhase,
     ToolRewrite,
-    WindowSegment,
+    WindowBucket,
+    WindowToolStats,
 )
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object, own_json_object
@@ -164,34 +164,76 @@ def _hook_event(
 def request_window(request: ProviderTurnRequest, *, tool_schema_characters: int) -> RequestWindow:
     """Measure the request exactly as it is about to be sent (core truth, no estimates).
 
-    Per-segment facts are character counts and digests of the literal strings, so a client
-    panel derives its view from measurements; token counts stay provider-reported usage.
-    Image inventory counts carried attachments and their base64-text bytes, never tokens.
+    Aggregates exact literal character counts per category and per tool name so each
+    dispatch records O(1)-bounded measurements instead of repeating every historical
+    message; token counts stay provider-reported usage. Image inventory counts carried
+    attachments and their base64-text bytes, never tokens.
     """
-    segments: list[WindowSegment] = []
     message_characters = 0
+    sys_static_count = sys_static_chars = 0
+    sys_dynamic_count = sys_dynamic_chars = 0
+    user_count = user_chars = 0
+    assistant_count = assistant_chars = reasoning_characters = 0
+    tool_count = tool_chars = 0
+    image_count = image_bytes = 0
+    # tool_name -> [calls, characters, image_count, image_bytes]
+    tool_stats: dict[str, list[int]] = {}
     for message in request.messages:
         content = message.content or ""
         characters = len(content)
         message_characters += characters
-        segments.append(
-            WindowSegment(
-                role=message.role,
-                characters=characters,
-                sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
-                tool_calls=len(message.tool_calls),
-                tool_name=message.tool_name,
-                reasoning_characters=len(message.reasoning or ""),
-                image_count=len(message.images),
-                image_bytes=sum(len(image.data.encode("utf-8")) for image in message.images),
-                cache_scope=message.cache_scope,
-            )
-        )
+        msg_images = len(message.images)
+        if msg_images:
+            msg_image_bytes = sum(len(image.data.encode("utf-8")) for image in message.images)
+            image_count += msg_images
+            image_bytes += msg_image_bytes
+        else:
+            msg_image_bytes = 0
+        role = message.role
+        if role == "system":
+            if message.cache_scope == "dynamic":
+                sys_dynamic_count += 1
+                sys_dynamic_chars += characters
+            else:
+                sys_static_count += 1
+                sys_static_chars += characters
+        elif role == "user":
+            user_count += 1
+            user_chars += characters
+        elif role == "assistant":
+            assistant_count += 1
+            assistant_chars += characters
+            if message.reasoning:
+                reasoning_characters += len(message.reasoning)
+        elif role == "tool":
+            tool_count += 1
+            tool_chars += characters
+            name = message.tool_name or "unknown"
+            acc = tool_stats.get(name)
+            if acc is None:
+                tool_stats[name] = [1, characters, msg_images, msg_image_bytes]
+            else:
+                acc[0] += 1
+                acc[1] += characters
+                acc[2] += msg_images
+                acc[3] += msg_image_bytes
+    ordered_tools = tuple(
+        WindowToolStats(tool_name=name, calls=acc[0], characters=acc[1], image_count=acc[2], image_bytes=acc[3])
+        for name, acc in sorted(tool_stats.items(), key=lambda item: (-item[1][1], -item[1][0], item[0]))
+    )
     return RequestWindow(
         message_characters=message_characters,
         tool_schema_characters=tool_schema_characters,
-        segments=tuple(segments),
         tool_count=len(request.available_tools),
+        system_static=WindowBucket(count=sys_static_count, characters=sys_static_chars),
+        system_dynamic=WindowBucket(count=sys_dynamic_count, characters=sys_dynamic_chars),
+        user=WindowBucket(count=user_count, characters=user_chars),
+        assistant=WindowBucket(count=assistant_count, characters=assistant_chars),
+        tool_results=WindowBucket(count=tool_count, characters=tool_chars),
+        reasoning_characters=reasoning_characters,
+        image_count=image_count,
+        image_bytes=image_bytes,
+        tools=ordered_tools,
     )
 
 
