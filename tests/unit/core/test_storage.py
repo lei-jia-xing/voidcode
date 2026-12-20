@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, cast
+from unittest.mock import patch
 
 import pytest
 
@@ -537,6 +540,51 @@ def _payload_of_size(size: int) -> dict[str, object]:
     pad = size - len('{"pad":""}')
     assert pad >= 0
     return {"pad": "x" * pad}
+
+
+def test_provider_intent_decodes_once_on_demand_even_after_store_closes(tmp_path: Path) -> None:
+    body = {"provider": "test", "request_window": {"segments": [{"characters": 123}]}}
+    with SqliteStore(tmp_path / "intent.db") as store:
+        rev = store.put_revision({})
+        store.record_workspace_revision("/ws", rev)
+        store.create_session("s", "/ws", rev)
+        store.commit_staged(
+            "s",
+            run_id="run",
+            revision_id=rev,
+            events=(EventDraft(EventType.PROVIDER_INTENT, "core", "core", body),),
+            status=SessionStatus.COMPLETED,
+        )
+        with patch("voidcode.core.storage._rows.json", wraps=json) as decoder:
+            (event,) = store.events("s")
+            assert event.sequence == 1 and event.event_type == EventType.PROVIDER_INTENT
+            decoder.loads.assert_not_called()
+
+    with patch("voidcode.core.storage._rows.json", wraps=json) as decoder:
+        payload = event.payload
+        assert payload.get("provider") == "test"
+        assert len(payload) == 2
+        assert canonical_json(payload) == canonical_json(body)
+        window = payload["request_window"]
+        assert isinstance(window, Mapping) and window["segments"] == ({"characters": 123},)
+        assert window is payload["request_window"]
+        assert isinstance(window, MappingProxyType) and isinstance(payload, MappingProxyType)
+        assert payload.copy() == payload
+        decoder.loads.assert_called_once_with(canonical_json(body))
+
+
+@pytest.mark.parametrize("kind", [EventType.PROVIDER_INTENT, EventType.MODEL_TURN])
+def test_event_reader_rejects_non_object_before_field_access(tmp_path: Path, kind: EventType) -> None:
+    with SqliteStore(tmp_path / "malformed.db") as store:
+        rev = store.put_revision({})
+        store.record_workspace_revision("/ws", rev)
+        store.create_session("s", "/ws", rev)
+        store._connection.execute(
+            "INSERT INTO session_events VALUES ('s', 1, 'run', ?, 'core', 'core', ?, '[]', 2)",
+            (kind, rev),
+        )
+        with pytest.raises(StorageError, match="event 1 payload must be an object"):
+            store.events("s")
 
 
 def test_event_views_read_headers_without_payloads_and_charge_only_returned_bytes(tmp_path: Path) -> None:

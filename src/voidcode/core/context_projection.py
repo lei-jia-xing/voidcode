@@ -389,13 +389,15 @@ class ContextProjector:
         request_id: str | None = None
         outcome: tuple[str, str] | None = None
         for event in execution.events:
+            if event.run_id != execution.run_id or event.event_type not in (
+                EventType.ACTIVATION_REQUESTED,
+                EventType.ACTIVATION_COMMITTED,
+                EventType.ACTIVATION_FAILED,
+            ):
+                continue
             payload = event.payload
             candidate = payload.get("request_id")
             if not isinstance(candidate, str) or not candidate:
-                continue
-            if event.run_id != execution.run_id:
-                # Only the run that asked for the switch is told about it; later turns are not
-                # re-fed an old decision as if it were news.
                 continue
             if event.event_type == EventType.ACTIVATION_REQUESTED:
                 request_id = candidate

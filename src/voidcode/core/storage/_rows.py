@@ -6,21 +6,17 @@ crosses the SQLite boundary, and every later access is a field read. Fields the 
 constrains (STRICT tables, NOT NULL, CHECK) are trusted as stored; no per-field
 `isinstance` fallback re-checks what the database already enforced.
 
-Payload read-back contract (one deliberate freeze, not a redundant copy): every decoded
-record payload is normalized once through `own_json_object`, so JSON arrays become tuples
-and objects become read-only mappings at the storage boundary. This is observable: plugin
-observers stage `asdict(fact)` from SDK fact dataclasses whose sequence fields are tuples,
-and `test_sdk_facts` requires the stored observation to compare equal to the live fact
-after read-back. Without the normalization a JSON array decodes as a list and
-`tuple != list`. `SessionInfo.pending_approval` is not frozen here because the SDK
-`SessionInfo.__post_init__` owns that snapshot.
+Normalize payloads through `own_json_object` so stored arrays and objects have the
+same immutable shape as live facts. Provider intents retain their JSON until first
+use. `SessionInfo.__post_init__` owns the pending approval snapshot.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from enum import StrEnum
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ...sdk.json_values import own_json_object
@@ -383,9 +379,45 @@ def _check_event_type(event_type: str, sequence: int) -> None:
         _decode_closed_enum(EventType, event_type, field="event_type", record=f"event {sequence}")
 
 
+class _IntentPayload(Mapping[str, object]):
+    """Keep a detached request window encoded until a reader needs its fields."""
+
+    __slots__ = ("_value",)
+
+    def __init__(self, raw: str) -> None:
+        self._value: str | Mapping[str, object] = raw
+
+    def _load(self) -> Mapping[str, object]:
+        value = self._value
+        if isinstance(value, str):
+            value = own_json_object(json.loads(value))
+            self._value = value
+        return value
+
+    def __getitem__(self, key: str) -> object:
+        return self._load()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._load())
+
+    def __len__(self) -> int:
+        return len(self._load())
+
+    def copy(self) -> dict[str, object]:
+        return dict(self._load())
+
+
 def _decode_event(row: Sequence[Any]) -> StoredEvent:
     cols = _EventColumns(*row)
     _check_event_type(cols.event_type, cols.sequence)
+    # SQLite enforces json_valid. Reject a non-object even for an unread intent.
+    if not cols.payload_json.lstrip().startswith("{"):
+        raise StorageError(f"event {cols.sequence} payload must be an object")
+    payload = (
+        MappingProxyType(_IntentPayload(cols.payload_json))
+        if cols.event_type == EventType.PROVIDER_INTENT
+        else own_json_object(json.loads(cols.payload_json))
+    )
     return StoredEvent(
         session_id=cols.session_id,
         sequence=cols.sequence,
@@ -394,7 +426,7 @@ def _decode_event(row: Sequence[Any]) -> StoredEvent:
         source=cols.source,
         actor=cols.actor,
         revision_id=cols.revision_id,
-        payload=own_json_object(json.loads(cols.payload_json)),
+        payload=payload,
     )
 
 
