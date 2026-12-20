@@ -15,7 +15,6 @@ from jsonschema.protocols import Validator
 from referencing import Registry
 
 from voidcode.sdk._ask_validation import SuspendAsk
-from voidcode.sdk._schema_cache import check_draft202012_schema
 from voidcode.sdk.codec import encode_tool_definition
 from voidcode.sdk.commands import CommandDescriptor, CommandResult
 from voidcode.sdk.foreground import SuspendComposition
@@ -169,13 +168,6 @@ class EffectiveTool:
         schema = json_wire_object(definition.input_schema)
         if isinstance(self.tool, PydanticTool) and schema != json_wire_object(self.tool.argument_schema()):
             raise ValueError(f"Plugin {self.owner} tool {definition.name} argument schema must match its Pydantic declaration")
-        output = json_wire_object(definition.output_schema) if definition.output_schema else None
-        for kind, value in (("input", schema), ("output", output)):
-            if value:
-                try:
-                    check_draft202012_schema(value)
-                except jsonschema.SchemaError as exc:
-                    raise ValueError(f"Plugin {self.owner} tool {definition.name} has an invalid {kind} schema: {exc.message}") from exc
         validator = jsonschema.Draft202012Validator(schema, registry=Registry()) if schema else None
         encoded = encode_tool_definition(definition)
         payload = {"owner": self.owner, "target_id": self.target_id, "definition": encoded}

@@ -19,7 +19,6 @@ import jsonschema
 from jsonschema.protocols import Validator
 from pydantic import BaseModel
 
-from ._schema_cache import check_draft202012_schema
 from .commands import Command
 from .foreground import ForegroundContext
 from .hooks import (
@@ -129,10 +128,6 @@ class StateSchema:
             raise ValueError("plugin state schema must be an object")
         owned = own_json_object(self.schema)
         schema = json_wire_object(owned)
-        try:
-            check_draft202012_schema(schema)
-        except jsonschema.exceptions.SchemaError as exc:
-            raise ValueError(f"plugin state schema is not a valid JSON schema: {exc.message}") from exc
         object.__setattr__(self, "schema", owned)
         object.__setattr__(self, "_validator", jsonschema.Draft202012Validator(schema))
 
