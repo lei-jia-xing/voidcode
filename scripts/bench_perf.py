@@ -147,8 +147,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--group",
         action="append",
-        choices=(*DEFAULT_GROUPS, "history"),
-        help="Repeat to select several groups. The 50-turn history workload is opt-in.",
+        choices=(*DEFAULT_GROUPS, "history", "history-usage"),
+        help="Repeat to select several groups. Both 50-turn history workloads are opt-in.",
     )
     parser.add_argument("--repeat", type=int, default=7, help="Recorded samples per group (default 7, use at least 20 for p95).")
     parser.add_argument("--warmup", type=int, default=1, help="Discarded samples per group (default 1).")

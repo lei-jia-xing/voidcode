@@ -10,6 +10,7 @@ import tempfile
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,15 +25,15 @@ def _measure(times: dict[str, float], name: str) -> Generator[None]:
     times[name] = (time.perf_counter_ns() - start) / 1_000_000
 
 
-def _read_workspace(root: Path, *, turns: int) -> tuple[Path, Path]:
+def _read_workspace(root: Path, *, turns: int, report_usage: bool = False) -> tuple[Path, Path]:
     ws, state = root / "workspace", root / "state"
     provider = ws / ".voidcode" / "plugins" / "perf"
     provider.mkdir(parents=True)
     shutil.copyfile(Path(__file__).with_name("perf_provider.py"), provider / "__init__.py")
-    (ws / "voidcode.toml").write_text(
-        'schema_version = 1\n[model]\nmodel = "perf/offline"\n[providers.perf]\napi_key = "fixture"\nbase_url = "http://127.0.0.1:1"\n',
-        encoding="utf-8",
-    )
+    config = 'schema_version = 1\n[model]\nmodel = "perf/offline"\n[providers.perf]\napi_key = "fixture"\nbase_url = "http://127.0.0.1:1"\n'
+    if report_usage:
+        config += f'[plugins.perf]\npath = "{provider.relative_to(ws).as_posix()}"\n[plugins.perf.config]\nreport_usage = true\n'
+    (ws / "voidcode.toml").write_text(config, encoding="utf-8")
     for i in range(1, turns + 1):
         (ws / f"input-{i}.txt").write_text(f"verified-{i}\n", encoding="utf-8")
     return ws, state
@@ -74,11 +75,11 @@ def core(root: Path) -> dict[str, float]:
     return times
 
 
-def history(root: Path) -> dict[str, float]:
+def history(root: Path, *, report_usage: bool = False) -> dict[str, float]:
     """Measure equal blocks of work as committed history accumulates in one session."""
     from voidcode.bootstrap import open_core
 
-    ws, state = _read_workspace(root, turns=50)
+    ws, state = _read_workspace(root, turns=50, report_usage=report_usage)
     times: dict[str, float] = {}
     with open_core(ws, state_dir=state) as app:
         session = app.create_session()
@@ -87,6 +88,11 @@ def history(root: Path) -> dict[str, float]:
                 for turn in range(start, start + 10):
                     result = app.run(f"Read input-{turn}.txt", session_id=session.session_id, max_steps=2)
                     _check_read(result, turn)
+        # Two provider calls per read. Verify the workload outside the timed blocks.
+        usage = app.reports.usage(session.session_id)
+        expected = (227_500, 6_000) if report_usage else (None, None)
+        if usage.turn_count != 100 or (usage.input_tokens, usage.output_tokens) != expected:
+            raise RuntimeError(f"Unexpected history usage: {usage}")
     return times
 
 
@@ -181,6 +187,13 @@ def runtime(root: Path) -> dict[str, float]:
 
 
 if __name__ == "__main__":
-    workload = {"core": core, "history": history, "files": files, "runtime": runtime}[sys.argv[1]]
+    workloads = {
+        "core": core,
+        "history": history,
+        "history-usage": partial(history, report_usage=True),
+        "files": files,
+        "runtime": runtime,
+    }
+    workload = workloads[sys.argv[1]]
     with tempfile.TemporaryDirectory() as directory:
         print(json.dumps(workload(Path(directory)), allow_nan=False))

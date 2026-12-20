@@ -20,9 +20,10 @@ def test_core_sample_uses_private_home_and_runs_two_real_read_turns(tmp_path: Pa
     assert not (tmp_path / "voidcode").exists()
 
 
-def test_opt_in_history_workload_checks_fifty_turns_in_one_session() -> None:
-    assert "history" not in bench_perf.DEFAULT_GROUPS
-    times = bench_perf._sample("history")
+@pytest.mark.parametrize("group", ["history", "history-usage"])
+def test_opt_in_history_workload_checks_fifty_turns_in_one_session(group: str) -> None:
+    assert group not in bench_perf.DEFAULT_GROUPS
+    times = bench_perf._sample(group)
     assert list(times) == ["turns_01_10", "turns_11_20", "turns_21_30", "turns_31_40", "turns_41_50"]
     assert all(ms > 0 for ms in times.values())
 
