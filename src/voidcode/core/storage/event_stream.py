@@ -69,8 +69,48 @@ def _read_events(
     return tuple(_decode_event(row) for row in cursor)
 
 
+_EVENT_CACHE_MAX_SESSIONS = 16
+_EVENT_CACHE_MAX_EVENTS = 8192
+
+
 class _EventStreamMixin(_ConnectionStore):
     """Event-stream and checkpoint reads over the store's immutable append log."""
+
+    def _sync_event_cache_version(self) -> None:
+        if self._is_memory:
+            return
+        version = int(self._connection.execute("PRAGMA data_version").fetchone()[0])
+        if version != self._event_cache_data_version:
+            self._event_cache.clear()
+            self._event_cache_events = 0
+            self._event_cache_data_version = version
+
+    def _extend_event_cache(self, session_id: str, cached: list[StoredEvent] | None, rows: tuple[StoredEvent, ...]) -> None:
+        expected = 1 if cached is None else len(cached) + 1
+        count = 0
+        for event in rows:
+            if event.sequence != expected + count:
+                break
+            count += 1
+        if count == 0:
+            return
+        if cached is None:
+            take = min(count, _EVENT_CACHE_MAX_EVENTS)
+            self._event_cache[session_id] = list(rows[:take])
+            self._event_cache_events += take
+        else:
+            take = min(count, _EVENT_CACHE_MAX_EVENTS - len(cached))
+            if take <= 0:
+                return
+            cached.extend(rows[:take])
+            self._event_cache.move_to_end(session_id)
+            self._event_cache_events += take
+        while len(self._event_cache) > _EVENT_CACHE_MAX_SESSIONS or self._event_cache_events > _EVENT_CACHE_MAX_EVENTS:
+            oldest_id, oldest_events = next(iter(self._event_cache.items()))
+            if oldest_id == session_id:
+                break
+            self._event_cache.popitem(last=False)
+            self._event_cache_events -= len(oldest_events)
 
     def events(
         self,
@@ -84,7 +124,40 @@ class _EventStreamMixin(_ConnectionStore):
         with self._lock:
             self._check_open()
             self.session(session_id)
-            return _read_events(self._connection, session_id, after_sequence, limit, until_sequence)
+            if until_sequence is not None and until_sequence <= after_sequence:
+                return ()
+            if after_sequence < 0:
+                return _read_events(self._connection, session_id, after_sequence, limit, until_sequence)
+            self._sync_event_cache_version()
+            effective_limit = None if limit is None else max(1, limit)
+            cached = self._event_cache.get(session_id)
+            if cached is None:
+                rows = _read_events(self._connection, session_id, after_sequence, limit, until_sequence)
+                if after_sequence == 0 and rows:
+                    self._extend_event_cache(session_id, None, rows)
+                return rows
+            self._event_cache.move_to_end(session_id)
+            cached_len = len(cached)
+            if after_sequence > cached_len:
+                return _read_events(self._connection, session_id, after_sequence, limit, until_sequence)
+            if after_sequence == cached_len:
+                extra = _read_events(self._connection, session_id, cached_len, limit, until_sequence)
+                if extra:
+                    self._extend_event_cache(session_id, cached, extra)
+                return extra
+            hi = cached_len if until_sequence is None else min(cached_len, until_sequence)
+            if effective_limit is not None:
+                hi = min(hi, after_sequence + effective_limit)
+            if (until_sequence is not None and until_sequence <= cached_len) or (
+                effective_limit is not None and after_sequence + effective_limit <= cached_len
+            ):
+                return tuple(cached[after_sequence:hi])
+            prefix = cached[after_sequence:hi]
+            remaining = None if effective_limit is None else effective_limit - len(prefix)
+            extra = _read_events(self._connection, session_id, cached_len, remaining, until_sequence)
+            if extra:
+                self._extend_event_cache(session_id, cached, extra)
+            return (*prefix, *extra)
 
     def event_views(self, session_id: str, *, after_sequence: int, limit: int, payload_budget: int | None) -> tuple[EventView, ...]:
         """Read a bounded page. Omit bodies that cannot fit even on an empty page."""

@@ -12,6 +12,7 @@ import json
 import sqlite3
 import stat
 import threading
+from collections import OrderedDict
 from collections.abc import Callable, Generator, Mapping
 from contextlib import AbstractContextManager, contextmanager
 from importlib.resources import files
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
         StagedConfirmation,
         StagedContinuationDraft,
         StagedStateUpdate,
+        StoredEvent,
     )
 
 
@@ -183,6 +185,10 @@ class _ConnectionStore:
     _connection: sqlite3.Connection
     _clock: Clock
     _closed: bool
+    _is_memory: bool
+    _event_cache: OrderedDict[str, list[StoredEvent]]
+    _event_cache_events: int
+    _event_cache_data_version: int | None
     #: Optional in-process cancellation fence (set by DelegationManager).
     _cancel_fence_guard: Callable[[frozenset[str], str | None], str | None] | None
 

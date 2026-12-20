@@ -187,7 +187,35 @@ class GrepTool(PydanticTool[GrepArgs]):
         context = args.context
         before: deque[tuple[int, str]] = deque(maxlen=context)
         signal = invocation.abort_signal
-        literal = args.pattern if not (args.regex or args.ignore_case or context) else None
+        literal = (
+            args.pattern
+            if args.pattern and not (args.regex or args.ignore_case or context) and "\r" not in args.pattern and "\n" not in args.pattern
+            else None
+        )
+        if literal is not None:
+            if signal is not None and signal.cancelled:
+                return
+            step = len(literal)
+            with path.open("r", encoding="utf-8", newline="") as stream:
+                line_number = 0
+                while raw_line := stream.readline(_MAX_LINE_CHARS + 1):
+                    line_number += 1
+                    if signal is not None and (line_number & 255) == 0 and signal.cancelled:
+                        return
+                    if len(raw_line) > _MAX_LINE_CHARS:
+                        raise _LineTooLongError(relative_path, line_number)
+                    if literal not in raw_line:
+                        continue
+                    if signal is not None and signal.cancelled:
+                        return
+                    line = raw_line.rstrip("\r\n")
+                    cols: list[int] = []
+                    pos = line.find(literal)
+                    while pos != -1:
+                        cols.append(pos + 1)
+                        pos = line.find(literal, pos + step)
+                    yield GrepResultMatch(relative_path, line_number, line, tuple(cols), (), ())
+            return
 
         def lines() -> Iterator[tuple[int, str]]:
             if signal is not None and signal.cancelled:
@@ -196,21 +224,19 @@ class GrepTool(PydanticTool[GrepArgs]):
                 line_number = 0
                 while raw_line := stream.readline(_MAX_LINE_CHARS + 1):
                     line_number += 1
-                    if signal is not None and signal.cancelled:
+                    if signal is not None and (line_number & 255) == 0 and signal.cancelled:
                         return
                     if len(raw_line) > _MAX_LINE_CHARS:
                         raise _LineTooLongError(relative_path, line_number)
-                    if literal is not None and literal not in raw_line:
-                        continue
                     yield line_number, raw_line.rstrip("\r\n")
 
         remaining = lines()
         following = deque(islice(remaining, context + 1))
         while following:
-            if signal is not None and signal.cancelled:
-                return
             current = following.popleft()
             if pattern.search(current[1]) is not None:
+                if signal is not None and signal.cancelled:
+                    return
                 yield GrepResultMatch(
                     relative_path,
                     current[0],

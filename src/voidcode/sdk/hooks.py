@@ -347,14 +347,16 @@ class WindowSegment:
             raise ValueError("window segment role must be a non-empty string")
         if not isinstance(self.sha256, str) or SHA256_PATTERN.fullmatch(self.sha256) is None:
             raise ValueError("window segment sha256 must be a lowercase sha256 digest")
-        for name in ("characters", "tool_calls", "reasoning_characters"):
-            value = getattr(self, name)
-            if type(value) is not int or value < 0:
-                raise ValueError(f"window segment {name} must be a non-negative integer")
-        for name in ("image_count", "image_bytes"):
-            value = getattr(self, name)
-            if value is not None and (type(value) is not int or value < 0):
-                raise ValueError(f"window segment {name} must be a non-negative integer or None")
+        if type(self.characters) is not int or self.characters < 0:
+            raise ValueError("window segment characters must be a non-negative integer")
+        if type(self.tool_calls) is not int or self.tool_calls < 0:
+            raise ValueError("window segment tool_calls must be a non-negative integer")
+        if type(self.reasoning_characters) is not int or self.reasoning_characters < 0:
+            raise ValueError("window segment reasoning_characters must be a non-negative integer")
+        if self.image_count is not None and (type(self.image_count) is not int or self.image_count < 0):
+            raise ValueError("window segment image_count must be a non-negative integer or None")
+        if self.image_bytes is not None and (type(self.image_bytes) is not int or self.image_bytes < 0):
+            raise ValueError("window segment image_bytes must be a non-negative integer or None")
         if self.cache_scope is not None and self.cache_scope not in ("static", "dynamic"):
             raise ValueError("window segment cache_scope must be 'static', 'dynamic', or None")
 

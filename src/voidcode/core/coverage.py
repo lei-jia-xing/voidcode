@@ -15,9 +15,9 @@ from typing import Literal, Protocol
 
 from voidcode.sdk.services.common import SHA256_PATTERN
 
-from ..sdk.codec import decode_provider_result
 from ..sdk.hooks import RequestWindow
-from ..sdk.provider import ImageAttachment, ModelContextLimits
+from ..sdk.json_values import decode_payload
+from ..sdk.provider import ImageAttachment, ModelContextLimits, ProviderTokenUsage
 from ..sdk.services import ArtifactPage, ArtifactReference
 from ..sdk.tools import (
     RASTER_IMAGE_MIMES,
@@ -198,6 +198,19 @@ def _composite_uris(output: CompositeOutput) -> list[str]:
         if reference is not None:
             _add(reference.uri)
     return uris
+
+
+def project_reads_artifact(result: ToolResult) -> bool:
+    """Whether ceiling projection of ``result`` must consult the artifact page reader."""
+    output = result.output
+    reference = output.bounds.reference
+    if isinstance(output, EmptyOutput):
+        return isinstance(reference, ArtifactReference) and _textual_artifact(reference)
+    if isinstance(output, AttachmentOutput):
+        return output.mime in RASTER_IMAGE_MIMES and isinstance(reference, ArtifactReference)
+    if isinstance(output, CompositeOutput):
+        return any(isinstance(part, MediaPart) and part.mime in RASTER_IMAGE_MIMES for part in output.parts)
+    return False
 
 
 def project_tool_result(
@@ -411,6 +424,19 @@ def effective_input_limit_tokens(limits: ModelContextLimits | None) -> tuple[int
     return None, None
 
 
+def _provider_intent_payload(events: Sequence[CommittedEvent], dispatch: int) -> Mapping[str, object] | None:
+    if events:
+        index = dispatch - events[0].sequence
+        if 0 <= index < len(events):
+            candidate = events[index]
+            if candidate.sequence == dispatch and candidate.event_type == EventType.PROVIDER_INTENT:
+                return candidate.payload
+    for candidate in reversed(events):
+        if candidate.sequence == dispatch:
+            return candidate.payload if candidate.event_type == EventType.PROVIDER_INTENT else None
+    return None
+
+
 def measured_tokens_per_character(events: Sequence[CommittedEvent], *, provider_name: str, model_name: str) -> float | None:
     """Tokens per character from this session's own newest qualifying dispatch.
 
@@ -423,7 +449,6 @@ def measured_tokens_per_character(events: Sequence[CommittedEvent], *, provider_
     """
     if not isinstance(provider_name, str) or not provider_name or not isinstance(model_name, str) or not model_name:
         return None
-    intent_payloads = {event.sequence: event.payload for event in events if event.event_type == EventType.PROVIDER_INTENT}
     for event in reversed(events):
         if event.event_type != EventType.MODEL_TURN:
             continue
@@ -438,16 +463,19 @@ def measured_tokens_per_character(events: Sequence[CommittedEvent], *, provider_
         # A request window contains one segment per message in the entire dispatch.
         # Only decode it for a turn that can actually supply a measurement.
         result = payload.get("result")
-        if not isinstance(result, Mapping) or result.get("usage") is None:
+        if not isinstance(result, Mapping):
+            continue
+        raw_usage = result.get("usage")
+        if not isinstance(raw_usage, Mapping):
             continue
         try:
-            turn = decode_provider_result(result)
+            usage = decode_payload(ProviderTokenUsage, raw_usage, "usage")
         except ValueError, KeyError, TypeError:
             continue
-        tokens = None if turn.usage is None else turn.usage.input_tokens
+        tokens = usage.input_tokens
         if type(tokens) is not int or tokens <= 0:
             continue
-        intent_payload = intent_payloads.get(dispatch)
+        intent_payload = _provider_intent_payload(events, dispatch)
         if not isinstance(intent_payload, Mapping):
             continue
         raw_window = intent_payload.get("request_window")

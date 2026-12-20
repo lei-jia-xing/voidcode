@@ -38,23 +38,27 @@ def is_sha256(value: object) -> bool:
 
 def own_json_value(value: object) -> object:
     """Validate and take one immutable snapshot of a JSON value."""
-    if isinstance(value, Mapping):
+    if value is None or type(value) in (str, int, bool):
+        return value
+    if isinstance(value, (dict, MappingProxyType)):
         return own_json_object(value)
     if isinstance(value, (list, tuple)):
-        return tuple(own_json_value(item) for item in value)
-    if value is None or isinstance(value, (str, int, bool)):
+        return tuple(item if item is None or type(item) in (str, int, bool) else own_json_value(item) for item in value)
+    if isinstance(value, (str, int, bool)):
         return value
     if isinstance(value, float):
         if not math.isfinite(value):
             raise ValueError("JSON values must contain finite numbers")
         return value
+    if isinstance(value, Mapping):
+        return own_json_object(value)
     raise ValueError(f"cannot snapshot non-JSON value: {type(value).__name__}")
 
 
 def own_json_object(value: Mapping[str, object]) -> Mapping[str, object]:
     owned: dict[str, object] = {}
     for key, item in value.items():
-        if not isinstance(key, str):
+        if type(key) is not str and not isinstance(key, str):
             raise ValueError("JSON object keys must be strings")
         # Most fields are immutable scalars. Floats still need the finite-number check.
         owned[key] = item if item is None or type(item) in (str, int, bool) else own_json_value(item)
@@ -65,10 +69,12 @@ def json_wire_value(value: object) -> object:
     """Project immutable JSON containers only at a serialization boundary."""
     if value is None or type(value) in (str, int, bool, float):
         return value
+    if isinstance(value, (MappingProxyType, dict)):
+        return json_wire_object(value)
+    if type(value) is tuple:
+        return [json_wire_value(item) for item in value]
     if isinstance(value, Mapping):
         return json_wire_object(value)
-    if isinstance(value, tuple):
-        return [json_wire_value(item) for item in value]
     return value
 
 

@@ -687,3 +687,113 @@ def test_budget_below_identity_minimum_keeps_ceiling_without_refusing_dispatch(t
         stored = decode_tool_result(as_mapping(completed.payload["result"], what="result"))
         ceiling, _, _ = project_tool_result(stored, max_bytes=TOOL_OUTPUT_BYTES, artifact_reader=core.artifact_page)
         assert tool_messages[0]["content"] == ceiling
+
+
+def test_context_projector_cache_isolates_metadata_and_rereads_artifacts(tmp_path: Path) -> None:
+    from types import MappingProxyType
+
+    from voidcode.core.artifacts import ArtifactStore
+    from voidcode.core.context_projection import ContextProjector
+    from voidcode.core.events import EventType
+    from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore
+    from voidcode.sdk.codec import encode_tool_result
+    from voidcode.sdk.services import ArtifactPage, ArtifactReference
+    from voidcode.sdk.tools import EmptyOutput, OutputBounds, TextOutput, ToolCall, ToolSuccess
+
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    spill_id, spill = artifacts.start_spill("text/plain", owner="test")
+    spill.append(b"artifact-body")
+    digest, size, media_type = artifacts.finish(spill_id)
+    stored_artifact = ArtifactReference(sha256=digest, bytes=size, media_type=media_type)
+    with SqliteStore(":memory:") as store:
+        rev = store.put_revision({})
+        store.record_workspace_revision(str(tmp_path), rev)
+        store.create_session("s", str(tmp_path), rev)
+        call_inline = ToolCall("read", {"path": "a.txt"}, "c1")
+        call_art = ToolCall("read", {"path": "b.txt"}, "c2")
+        store.commit_staged(
+            "s",
+            run_id="r",
+            revision_id=rev,
+            events=(
+                EventDraft(EventType.USER_MESSAGE, "client", "user", {"content": "go"}),
+                EventDraft(
+                    EventType.MODEL_TURN,
+                    "provider",
+                    "model",
+                    {"result": encode_provider_result(ProviderTurnResult(tool_calls=(call_inline,), metadata={"nested": {"flag": True}}))},
+                ),
+                EventDraft(
+                    EventType.TOOL_COMPLETED,
+                    "core",
+                    "tool",
+                    {
+                        "batch_sequence": 2,
+                        "call": {"tool_name": "read", "arguments": {"path": "a.txt"}, "tool_call_id": "c1"},
+                        "result": encode_tool_result(ToolSuccess("read", TextOutput("inline"))),
+                    },
+                ),
+                EventDraft(
+                    EventType.MODEL_TURN,
+                    "provider",
+                    "model",
+                    {"result": encode_provider_result(ProviderTurnResult(tool_calls=(call_art,)))},
+                ),
+                EventDraft(
+                    EventType.TOOL_COMPLETED,
+                    "core",
+                    "tool",
+                    {
+                        "batch_sequence": 4,
+                        "call": {"tool_name": "read", "arguments": {"path": "b.txt"}, "tool_call_id": "c2"},
+                        "result": encode_tool_result(ToolSuccess("read", EmptyOutput(bounds=OutputBounds(reference=stored_artifact)))),
+                    },
+                ),
+            ),
+            status=SessionStatus.IDLE,
+        )
+        session = store.session("s")
+        events = list(store.events("s", limit=session.last_event_sequence))
+
+        class _Host:
+            def __init__(self) -> None:
+                self.store = store
+                self.commit_pipeline = None  # type: ignore[assignment]
+
+            def dispatch(self, _description: str):
+                raise AssertionError("allow_pending=True should not dispatch plugins")
+
+            def artifact_page(self, sha256: str, offset: int, limit: int) -> ArtifactPage:
+                path = artifacts.resolve(sha256)
+                raw = path.read_bytes()
+                chunk = raw[offset : offset + limit]
+                return ArtifactPage(
+                    artifact=stored_artifact,
+                    offset=offset,
+                    data=chunk,
+                    eof=offset + len(chunk) >= len(raw),
+                )
+
+        projector = ContextProjector(_Host())  # ty: ignore[invalid-argument-type]
+        execution = _Execution(session, _Cursor(), events, "r")
+        first = projector.messages(execution, allow_pending=True)
+        # Cached assistant messages stay deeply immutable across projections.
+        assert isinstance(first[1].metadata, MappingProxyType)
+        assert isinstance(first[1].metadata["nested"], MappingProxyType)
+        with (
+            patch("voidcode.core.context_projection.decode_provider_result", side_effect=AssertionError("should reuse cached model turn")),
+            patch("voidcode.core.context_projection.decode_tool_result", side_effect=AssertionError("should reuse cached tool decode")),
+        ):
+            second = projector.messages(execution, allow_pending=True)
+        assert second[1] is first[1]
+        assert second[1].metadata == {"nested": {"flag": True}}
+        assert "inline" in (second[2].content or "")
+        assert "artifact-body" in (second[4].content or "")
+
+        # Artifact-backed projections must still read from the artifact store every time.
+        artifacts.resolve(digest).unlink()
+        try:
+            projector.messages(execution, allow_pending=True)
+        except OSError, ValueError:
+            return
+        raise AssertionError("missing artifact should fail visibly on repeated projection")

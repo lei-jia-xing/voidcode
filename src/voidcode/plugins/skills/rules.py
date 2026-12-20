@@ -6,6 +6,7 @@ import codecs
 import logging
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
@@ -237,8 +238,11 @@ def _applicable_rule_paths(
     if include_workspace_root:
         baseline_rules = _new_rule_paths(workspace_root, root=_find_project_root(workspace_root), visited=visited)
     dynamic_rules: list[_RuleCandidate] = []
+    # Cache per-dispatch symlink checks so files sharing a directory under the already-resolved
+    # workspace root do not repeat realpath/lstat across every ancestor component.
+    clean_dirs: dict[Path, bool] = {workspace_root: True}
     for raw_path in touched_paths:
-        directory = _workspace_directory(workspace_root=workspace_root, raw_path=raw_path)
+        directory = _workspace_directory(workspace_root=workspace_root, raw_path=raw_path, clean_dirs=clean_dirs)
         if directory is not None:
             dynamic_rules.extend(_new_rule_paths(directory, root=workspace_root, visited=visited))
 
@@ -254,7 +258,30 @@ def _applicable_rule_paths(
     return tuple(retained_baseline + retained_dynamic)
 
 
-def _workspace_directory(*, workspace_root: Path, raw_path: str) -> Path | None:
+def _workspace_directory(*, workspace_root: Path, raw_path: str, clean_dirs: dict[Path, bool]) -> Path | None:
+    if raw_path and not raw_path.startswith("~") and not os.path.isabs(raw_path) and "\0" not in raw_path:
+        parts = Path(raw_path).parts
+        if ".." not in parts:
+            current = workspace_root
+            try:
+                for part in parts[:-1]:
+                    current = current / part
+                    is_clean = clean_dirs.get(current)
+                    if is_clean is None:
+                        entry = os.lstat(current)
+                        is_clean = stat.S_ISDIR(entry.st_mode)
+                        clean_dirs[current] = is_clean
+                    if not is_clean:
+                        break
+                else:
+                    if not parts:
+                        return workspace_root
+                    target = current / parts[-1]
+                    entry = os.lstat(target)
+                    if not stat.S_ISLNK(entry.st_mode):
+                        return target if stat.S_ISDIR(entry.st_mode) else current
+            except OSError:
+                pass
     candidate = Path(raw_path).expanduser()
     if not candidate.is_absolute():
         candidate = workspace_root / candidate

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
+from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Self
@@ -179,6 +180,10 @@ class SqliteStore(
         self._path = path
 
         is_memory = str(path) == ":memory:"
+        self._is_memory = is_memory
+        self._event_cache = OrderedDict()
+        self._event_cache_events = 0
+        self._event_cache_data_version = None
         is_new = False
         resolved_path: Path | None = None
 
@@ -240,6 +245,8 @@ class SqliteStore(
         with self._lock:
             if not self._closed:
                 self._closed = True
+                self._event_cache.clear()
+                self._event_cache_events = 0
                 self._connection.close()
 
     def __enter__(self) -> Self:
@@ -259,6 +266,8 @@ class SqliteStore(
             page_size = self._connection.execute("PRAGMA page_size").fetchone()[0]
             before = page_size * self._connection.execute("PRAGMA page_count").fetchone()[0]
             self._connection.execute("VACUUM")
+            self._event_cache.clear()
+            self._event_cache_events = 0
             after = page_size * self._connection.execute("PRAGMA page_count").fetchone()[0]
             self._connection.execute("PRAGMA busy_timeout = 0")
             busy, _, _ = self._connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()

@@ -1015,3 +1015,32 @@ def test_background_claim_refuses_missing_finite_root(tmp_path: Path) -> None:
         with pytest.raises(StoreConflict, match="lost its captured finite root"):
             store.claim_background_action(workspace="/ws", claim_identity={})
         assert store.pending_background_actions("s")[0].status is ContinuationStatus.PENDING
+
+
+def test_event_prefix_cache_slices_extends_and_invalidates_on_external_write(tmp_path: Path) -> None:
+    db_path = tmp_path / "cache.db"
+    with SqliteStore(db_path) as store, SqliteStore(db_path) as peer:
+        rev = store.put_revision({})
+        store.record_workspace_revision("/ws", rev)
+        store.create_session("s", "/ws", rev)
+        drafts = tuple(EventDraft("plugin.item", "src", "user", {"i": i}) for i in range(1, 5))
+        store.commit_staged("s", run_id="r1", revision_id=rev, events=drafts[:2], status=SessionStatus.IDLE)
+        first = store.events("s", limit=2)
+        assert [e.sequence for e in first] == [1, 2]
+        assert isinstance(first, tuple)
+        assert store.events("s", after_sequence=0, limit=2) == first
+        assert [e.sequence for e in store.events("s", after_sequence=0, limit=1, until_sequence=2)] == [1]
+        assert [e.sequence for e in store.events("s", after_sequence=-1, limit=1)] == [1]
+
+        # Extending from an external connection bumps PRAGMA data_version and invalidates the cache.
+        peer.commit_staged("s", run_id="r2", revision_id=rev, events=drafts[2:], status=SessionStatus.IDLE)
+        combined = store.events("s", after_sequence=0, limit=4)
+        assert [e.sequence for e in combined] == [1, 2, 3, 4]
+        assert [e.sequence for e in store.events("s", after_sequence=1, limit=2)] == [2, 3]
+        assert store.events("s", after_sequence=3, limit=1)[0].sequence == 4
+
+        # Same-connection append past a cached prefix fetches only the tail.
+        store.commit_staged(
+            "s", run_id="r3", revision_id=rev, events=(EventDraft("plugin.item", "src", "user", {"i": 5}),), status=SessionStatus.IDLE
+        )
+        assert [e.sequence for e in store.events("s", after_sequence=2, limit=3)] == [3, 4, 5]

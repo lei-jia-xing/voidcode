@@ -662,3 +662,14 @@ def test_rulebook_unreadable_file_is_reported(tmp_path: Path, monkeypatch: pytes
     catalog = build_rule_catalog(tmp_path)
     assert catalog.entries == ()
     assert any("unreadable rulebook file" in message for message in catalog.diagnostics)
+
+
+def test_touched_path_symlink_resolves_to_target_directory_rules(tmp_path: Path) -> None:
+    real_dir = tmp_path / "real"
+    _write(real_dir / RULE_FILE_NAME, "Use strict types.")
+    target_file = _write(real_dir / "item.py", "x = 1\n")
+    link_file = tmp_path / "alias.py"
+    link_file.symlink_to(target_file)
+    result = runtime_file_rule_result(workspace=tmp_path, touched_paths=("alias.py",))
+    assert [ctx.path for ctx in result.contexts] == ["real/AGENTS.md"]
+    assert "Use strict types." in result.contexts[0].content
