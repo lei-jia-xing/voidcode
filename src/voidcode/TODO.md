@@ -62,6 +62,15 @@
 - [x] **共用文件搜索遍历**。[目录遍历](capabilities/files/_search.py)统一处理排除规则、取消与文件元数据。`glob` 按搜索目录匹配并用有界最大堆保留最新结果，`grep` 按工作区路径过滤。[测试](../../tests/unit/plugins/test_file_search.py)覆盖相同时间戳、部分失败及子目录筛选。
 - [x] **扩大类型检查范围**。[ty 配置](../../pyproject.toml)覆盖全部 SDK 单测和共享测试夹具。[FakeServices](../../tests/fixtures/fake_services.py) 对未声明的工具返回 `None`。
 
+## Batch L · 长会话与回退
+
+- [x] **量化历史增长的成本**。[离线基准](../../scripts/perf_workloads.py)增加可选的 [`--group history`](../../docs/testing.md#performance-measurements)。同一会话连续读取 50 个不同文件，逐轮核对结果，每 10 轮计时。该组排除启动时间，使用不报告 token 用量的本地提供商。
+- [x] **减少历史读取和解码**。[事件分页](core/storage/event_stream.py)按需读取正文并遵守字节预算。[存储层](core/storage/_rows.py)保留独立的请求 JSON，首次读取字段时再解码并冻结。[上下文估算](core/coverage.py)只为有实测输入 token 的回合解析请求窗口。[回放](core/context_projection.py)把不可变对象直接交给 SDK 校验。
+- [x] **让插件直接读取回退来源**。[`session_info().fork_origin`](../../docs/contracts/plugin.md) 返回直接来源会话和包含在内的最后一个事件序号。[快照插件](plugins/snapshots/snapshots_plugin.py)无需扫描私有事件，已有状态可继续读取。
+- [x] **合并重复遍历**。[规则查找](plugins/skills/rules.py)在每次请求中只探测一次同一目录，下次请求可见新规则。[回退校验](core/engine/_rewind.py)一次扫描定位最近完整的工具批次，根会话拒绝非法切点，子会话保留最近完整前缀。
+
+Linux、CPython 3.14.10 同机交替运行 `9abb7029` 与 `a28b800f`，预热 1 组后记录 7 组。50 轮总耗时中位数从 11.37 秒降到 2.56 秒，第 41–50 轮从 4.84 秒降到 0.80 秒。各组均未调用外部模型。
+
 ## 架构保留边界（暂不动）
 
 - **Core 暂不拆出的强耦合不变量**包括 `processes/` 的租约、`/rewind` 与只读约束，`delegation/` 的 `root_budgets`、`session_child_bindings` 与级联 `/rewind` 事务保护，以及 `foreground_composition`、`interactive_ask`、`coverage.py`、`history_renderer.py`。

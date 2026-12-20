@@ -49,6 +49,10 @@ sum `core.import_cli`, `core.import_bootstrap` and `core.open_fresh` for each
 sample in `samples_ms` before computing the median or p95. Check the first
 read turn too, since lazy imports can shift costs into the first request.
 
+For the full 50-turn duration, sum the five `history.turns_*` blocks at
+each sample index, then take the median of those sums. Keep the first and
+last blocks separate when checking how much slower a long session becomes.
+
 Repeat `--group` to select multiple groups. Every sample has a private workspace,
 home and state directory. The benchmark uses no model credentials. It rejects
 failed or incomplete workloads. The JSON report includes raw milliseconds,
