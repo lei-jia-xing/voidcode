@@ -72,6 +72,7 @@ def resolve_head_stream_start(
             skipped_events=skipped,
             prefix_usage=usage.committed_prefix_report(session, through_sequence=cursor),
             latest_input_tokens=latest.input_tokens,
+            latest_cache_read_tokens=latest.cache_read_tokens,
             latest_output_tps=latest.output_tps,
             recent_prompts=core.store.recent_user_prompts(session_id, until_sequence=cursor, limit=100),
         ),

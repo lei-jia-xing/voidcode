@@ -273,11 +273,11 @@ def test_footer_styles_context_warning_and_error_thresholds() -> None:
 
     app.state.latest_input_tokens = 80_000
     warn = footer_context(app, 120)
-    assert "\x1b[33m80.0k/100k\x1b[39m" in warn
+    assert "\x1b[33m80.0k/100k (80%)\x1b[39m" in warn
 
     app.state.latest_input_tokens = 95_000
     crit = footer_context(app, 120)
-    assert "\x1b[91m95.0k/100k\x1b[39m" in crit
+    assert "\x1b[91m95.0k/100k (95%)\x1b[39m" in crit
 
 
 def test_border_status_includes_elapsed_time_and_parallel_tool_names() -> None:

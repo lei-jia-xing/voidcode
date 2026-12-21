@@ -22,6 +22,7 @@ class HeadHydration:
     skipped_events: int = 0
     prefix_usage: SessionUsageReport | None = None
     latest_input_tokens: int | None = None
+    latest_cache_read_tokens: int | None = None
     latest_output_tps: float | None = None
     recent_prompts: tuple[str, ...] = ()
 
@@ -32,6 +33,8 @@ class HeadHydration:
             raise ValueError("head hydration skipped_events must be a non-negative integer")
         if self.latest_input_tokens is not None and (type(self.latest_input_tokens) is not int or self.latest_input_tokens < 0):
             raise ValueError("head hydration latest_input_tokens must be a non-negative integer or null")
+        if self.latest_cache_read_tokens is not None and (type(self.latest_cache_read_tokens) is not int or self.latest_cache_read_tokens < 0):
+            raise ValueError("head hydration latest_cache_read_tokens must be a non-negative integer or null")
         if self.latest_output_tps is not None:
             if (
                 isinstance(self.latest_output_tps, bool)
@@ -52,6 +55,7 @@ class HeadHydration:
             "skipped_events": self.skipped_events,
             "prefix_usage": None if self.prefix_usage is None else self.prefix_usage.as_payload(),
             "latest_input_tokens": self.latest_input_tokens,
+            "latest_cache_read_tokens": self.latest_cache_read_tokens,
             "latest_output_tps": self.latest_output_tps,
             "recent_prompts": list(self.recent_prompts),
         }

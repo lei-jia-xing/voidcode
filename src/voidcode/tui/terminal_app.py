@@ -333,6 +333,7 @@ class CoreTuiApp:
             show_session=self.show_session,
             catalog_revision=self.catalog_revision,
             latest_input_tokens=self.state.latest_input_tokens,
+            latest_cache_read_tokens=self.state.latest_cache_read_tokens,
             cumulative_input_tokens=self.state.cumulative_input_tokens,
             cumulative_output_tokens=self.state.cumulative_output_tokens,
             cumulative_cost_usd=self.state.cumulative_cost_usd,
@@ -684,11 +685,19 @@ class CoreTuiApp:
         input_tokens: int | None,
         output_tokens: int | None,
         *,
+        cache_read_tokens: int | None = None,
         cost_usd: float | None = None,
         elapsed_ms: int | None = None,
         ttft_ms: int | None = None,
     ) -> None:
-        self._streams.record_model_turn(input_tokens, output_tokens, cost_usd=cost_usd, elapsed_ms=elapsed_ms, ttft_ms=ttft_ms)
+        self._streams.record_model_turn(
+            input_tokens,
+            output_tokens,
+            cache_read_tokens=cache_read_tokens,
+            cost_usd=cost_usd,
+            elapsed_ms=elapsed_ms,
+            ttft_ms=ttft_ms,
+        )
 
     def _record_model_query(self, input_tokens: int | None, output_tokens: int | None, *, cost_usd: float | None = None) -> None:
         self._streams.record_model_query(input_tokens, output_tokens, cost_usd=cost_usd)

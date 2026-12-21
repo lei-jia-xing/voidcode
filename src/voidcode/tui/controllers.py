@@ -50,15 +50,18 @@ class StreamController:
         input_tokens: int | None,
         output_tokens: int | None,
         *,
+        cache_read_tokens: int | None = None,
         cost_usd: float | None = None,
         elapsed_ms: int | None = None,
         ttft_ms: int | None = None,
     ) -> None:
         if input_tokens is not None:
             self._state.latest_input_tokens = input_tokens
+            self._state.latest_cache_read_tokens = cache_read_tokens
             self._state.cumulative_input_tokens += input_tokens
         else:
             self._state.latest_input_tokens = None
+            self._state.latest_cache_read_tokens = None
         if output_tokens is not None:
             self._state.cumulative_output_tokens += output_tokens
         self._accumulate_cost(cost_usd)
@@ -87,6 +90,7 @@ class StreamController:
         report: SessionUsageReport | None,
         *,
         latest_input_tokens: int | None = None,
+        latest_cache_read_tokens: int | None = None,
         latest_output_tps: float | None = None,
     ) -> None:
         """Hydrate cumulative and latest-turn gauges cleanly from pre-tail core usage totals."""
@@ -104,6 +108,7 @@ class StreamController:
                 self._state.has_unknown_cost = False
         if latest_input_tokens is not None:
             self._state.latest_input_tokens = latest_input_tokens
+            self._state.latest_cache_read_tokens = latest_cache_read_tokens
         if latest_output_tps is not None:
             self._state.latest_output_tps = latest_output_tps
 
@@ -223,6 +228,7 @@ class SessionController:
         self._state.working.commands_in_flight = 0
         self._stream.clear_stream()
         self._state.latest_input_tokens = None
+        self._state.latest_cache_read_tokens = None
         self._state.cumulative_input_tokens = 0
         self._state.cumulative_output_tokens = 0
         self._state.cumulative_cost_usd = None

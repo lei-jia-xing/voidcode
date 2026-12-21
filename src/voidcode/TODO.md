@@ -142,7 +142,7 @@ Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 
 
 ### N2 · 高价值体验补齐
 
-- [ ] **状态栏常驻上下文水位与缓存命中率**：基于已 O(1) 化的 [`RequestWindow`](sdk/hooks.py) 直接在默认状态栏展示 `ctx%` 与 `cache hit%`，消除必须敲 `/context` 才能感知压缩时机的断层。
+- [x] **状态栏常驻上下文水位与缓存命中率**：[`statusline.py`](tui/statusline.py) 与 [`model_usage.py`](projections/model_usage.py) / [`HeadHydration`](sdk/_client_frames.py) 已常驻 `ctx%` 与可选 `cache%`。
 - [ ] **一键本轮 Diff 浮层（`/diff` / `Alt+D`）**：基于既有 `snapshots` 展示上一轮改动彩色 unified diff 与单文件回滚。
 - [ ] **统一 Diff payload 契约**：补齐 `range_edit`、`ast_grep_replace`、`lsp_apply` 的 diff 输出（与 `edit` 正文内联精简 diff），打通 TUI diff card、`/copy` 与 `/export`。
 - [ ] **补齐 `shell_exec` 失败诊断与 `.voidcode/agents` 发现**：详见 [`plugins/TODO.md`](plugins/TODO.md#batch-n-契约统一与人体工学收紧)。

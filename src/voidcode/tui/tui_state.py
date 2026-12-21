@@ -208,6 +208,7 @@ class TuiState:
     status_line: str = "Connecting to server..."
     status_line_kind: StatusLineKind = StatusLineKind.NOTICE
     latest_input_tokens: int | None = None
+    latest_cache_read_tokens: int | None = None
     cumulative_input_tokens: int = 0
     cumulative_output_tokens: int = 0
     cumulative_cost_usd: float | None = None

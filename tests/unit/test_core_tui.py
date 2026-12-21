@@ -2490,7 +2490,7 @@ def test_model_turn_updates_footer_context() -> None:
     assert app.state.cumulative_input_tokens == 5200
     assert app.state.cumulative_output_tokens == 1500
     ctx1 = rendering.footer_context(app, 100)
-    assert ctx1 == "/tmp/ws · session- · openai/gpt-5.2 · xhigh · 5.2k/200k · 6.7k total"
+    assert ctx1 == "/tmp/ws · session- · openai/gpt-5.2 · xhigh · 5.2k/200k (3%) · 6.7k total"
     assert "session-secret" not in ctx1
 
     # Turn 2: 8100 in, 2000 out (context tracks latest dispatch, total accumulates)
@@ -2503,7 +2503,7 @@ def test_model_turn_updates_footer_context() -> None:
     assert app.state.cumulative_input_tokens == 13300
     assert app.state.cumulative_output_tokens == 3500
     ctx2 = rendering.footer_context(app, 100)
-    assert ctx2 == "/tmp/ws · session- · openai/gpt-5.2 · xhigh · 8.1k/200k · 16.8k total"
+    assert ctx2 == "/tmp/ws · session- · openai/gpt-5.2 · xhigh · 8.1k/200k (4%) · 16.8k total"
 
     # When context_window is unknown, displays "X.Xk ctx"
     assert app.state.upgrade.model is not None

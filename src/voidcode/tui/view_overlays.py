@@ -573,8 +573,14 @@ class InteractiveApproval:
         preview = self._structured_preview()
         if preview is not None:
             body_rows.extend(render_diff(DiffViewData(before=preview.before, after=preview.after, path=preview.path), width, resolved))
+            covered_keys = frozenset({"path", "oldString", "newString", "edits"})
+            display_args: Mapping[str, object] = {
+                key: value for key, value in self.arguments.items() if key not in covered_keys and not (key == "content" and value == preview.after)
+            }
         else:
-            pretty = json.dumps(json_wire_value(self.arguments), indent=2, ensure_ascii=False, default=str)
+            display_args = self.arguments
+        if display_args:
+            pretty = json.dumps(json_wire_value(display_args), indent=2, ensure_ascii=False, default=str)
             if pretty and pretty != "{}":
                 body_rows.append(resolved.fg("dim", "  arguments:"))
                 body_rows.extend(

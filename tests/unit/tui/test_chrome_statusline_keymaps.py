@@ -145,12 +145,60 @@ def test_statusline_renders_custom_segments_plugin_views_and_narrow_fit() -> Non
     assert "RUN" in wide
     assert "/srv/project" in wide
     assert "openai/gpt-5.2" in wide
-    assert "thm:tokyonight" in wide
+    assert "theme:tokyonight" in wide
     assert "git:main" in wide
 
     narrow = _plain(render_statusline_row(snap, width=28, styles=styles))
     assert "openai/gpt-5.2" in narrow
     assert len(narrow) <= 28
+
+
+def test_statusline_shows_context_percent_cache_hit_and_style_label() -> None:
+    from tests.fixtures.tui_stubs import StubClient
+
+    class _Client(StubClient):
+        capabilities = ClientCapabilities()
+
+    cfg = parse_config({"tui": {"theme": "tokyonight", "style": "dense", "statusline": {"segments": ["context", "style"]}}})
+    styles = Styles(ColorSystem.TRUECOLOR, theme=resolve_theme("tokyonight", themes_dir=Path("/nonexistent")))
+    health = HealthStatus(
+        status="ok",
+        stage="serving",
+        pid=1,
+        workspace="/srv/project",
+        revision_id="rev-1234",
+        launch_protocol=1,
+        core_version="1",
+        generation=1,
+        active_upgrade=None,
+        model=HealthModel(
+            raw="openai/gpt-5.2",
+            provider="openai",
+            model="gpt-5.2",
+            reasoning_effort=None,
+            reasoning_levels=(),
+            context_window=200_000,
+        ),
+    )
+    snap = StatuslineSnapshot(
+        chrome=resolve_chrome(cfg.tui),
+        upgrade=health,
+        client=_Client(),
+        session_id="sess-1234",
+        show_session=False,
+        catalog_revision="rev-1234",
+        latest_input_tokens=40_000,
+        latest_cache_read_tokens=30_000,
+        cumulative_input_tokens=40_000,
+        cumulative_output_tokens=1_000,
+        run_active=False,
+        gate_open=False,
+        shell_input=False,
+        custom_configured=True,
+    )
+    rendered = _plain(render_statusline_row(snap, width=100, styles=styles))
+    assert "40.0k/200k (20%) · 75% cache" in rendered
+    assert "style:dense" in rendered
 
 
 def test_keymap_overrides_unbind_and_effective_hints() -> None:

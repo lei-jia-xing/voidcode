@@ -427,6 +427,7 @@ def handle_stream_event(app: CoreTuiApp, event: StreamEvent, rows: list[str]) ->
             app._record_model_turn(
                 usage.input_tokens,
                 usage.output_tokens,
+                cache_read_tokens=usage.cache_read_tokens,
                 cost_usd=usage.cost_usd,
                 elapsed_ms=usage.elapsed_ms,
                 ttft_ms=usage.ttft_ms,

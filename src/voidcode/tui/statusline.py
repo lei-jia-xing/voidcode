@@ -54,6 +54,7 @@ class StatuslineSnapshot:
     shell_input: bool
     live_views: tuple[PluginViewDescriptor, ...] = ()
     custom_configured: bool = False
+    latest_cache_read_tokens: int | None = None
     cumulative_cost_usd: float | None = None
     has_unknown_cost: bool = False
     latest_output_tps: float | None = None
@@ -72,6 +73,17 @@ def _context_ratio_slot(used: int, window: int | None, *, default_slot: str = "s
     if ratio >= _CONTEXT_WARNING_RATIO:
         return "warning"
     return default_slot
+
+
+def _format_context_text(used: int, window: int | None, cache_read: int | None) -> str:
+    used_str = f"{used / 1000.0:.1f}k"
+    if window is not None and window > 0:
+        text = f"{used_str}/{window / 1000.0:.0f}k ({round(used * 100 / window)}%)"
+    else:
+        text = f"{used_str} ctx"
+    if cache_read is not None and used > 0:
+        text = f"{text} · {round(min(cache_read, used) * 100 / used)}% cache"
+    return text
 
 
 def _usage_text(snap: StatuslineSnapshot, *, include_cost: bool, compact: bool = False) -> str | None:
@@ -166,13 +178,10 @@ def _render_segment(
     if name == "context":
         if snap.latest_input_tokens is None:
             return None
-        used_str = f"{snap.latest_input_tokens / 1000.0:.1f}k"
         window = model.context_window if model is not None else None
-        if window is not None:
-            context_text = f"{used_str}/{window / 1000.0:.0f}k"
-            slot = _context_ratio_slot(snap.latest_input_tokens, window)
-            return _status_span(styles, slot, context_text), 20
-        return _status_span(styles, "statusline_muted", f"{used_str} ctx"), 20
+        context_text = _format_context_text(snap.latest_input_tokens, window, snap.latest_cache_read_tokens)
+        slot = _context_ratio_slot(snap.latest_input_tokens, window) if window is not None and window > 0 else "statusline_muted"
+        return _status_span(styles, slot, context_text), 20
     if name == "usage":
         usage_text = _usage_text(snap, include_cost=("cost" not in snap.chrome.statusline_segments))
         return (_status_span(styles, "statusline_muted", usage_text), 60) if usage_text is not None else None
@@ -187,9 +196,9 @@ def _render_segment(
         speed_text = format_tokens_per_second(snap.latest_output_tps)
         return (_status_span(styles, "statusline_muted", speed_text), 65) if speed_text else None
     if name == "theme":
-        return _status_span(styles, "statusline_accent", f"thm:{styles.theme_name}"), 70
+        return _status_span(styles, "statusline_accent", f"theme:{styles.theme_name}"), 70
     if name == "style":
-        return _status_span(styles, "statusline_muted", f"ui:{snap.chrome.style}"), 80
+        return _status_span(styles, "statusline_muted", f"style:{snap.chrome.style}"), 80
     if name == "revision":
         return (_status_span(styles, "statusline_muted", snap.catalog_revision[:8]), 85) if snap.catalog_revision else None
     key = name.removeprefix("plugin:")
@@ -331,14 +340,13 @@ def render_statusline_row(snap: StatuslineSnapshot, *, width: int, styles: Style
     ):
         context_segment: str | None = None
         if snap.latest_input_tokens is not None:
-            used_str = f"{snap.latest_input_tokens / 1000.0:.1f}k"
             window = model.context_window if model is not None else None
-            if window is not None:
-                context_text = f"{used_str}/{window / 1000.0:.0f}k"
+            context_text = _format_context_text(snap.latest_input_tokens, window, snap.latest_cache_read_tokens)
+            if window is not None and window > 0:
                 ctx_slot = _context_ratio_slot(snap.latest_input_tokens, window, default_slot="")
                 context_segment = styles.fg(ctx_slot, context_text) if ctx_slot else context_text
             else:
-                context_segment = f"{used_str} ctx"
+                context_segment = context_text
         usage_segment = _usage_text(snap, include_cost=True)
         raw = footer_row(
             workspace,

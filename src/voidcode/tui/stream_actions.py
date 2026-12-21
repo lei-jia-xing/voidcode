@@ -35,6 +35,7 @@ class StreamCoordinator:
         app._stream_controller.hydrate_prefix_usage(
             hydration.prefix_usage,
             latest_input_tokens=hydration.latest_input_tokens,
+            latest_cache_read_tokens=hydration.latest_cache_read_tokens,
             latest_output_tps=hydration.latest_output_tps,
         )
         if hydration.recent_prompts and not app.composer.history:
@@ -50,6 +51,7 @@ class StreamCoordinator:
         input_tokens: int | None,
         output_tokens: int | None,
         *,
+        cache_read_tokens: int | None = None,
         cost_usd: float | None = None,
         elapsed_ms: int | None = None,
         ttft_ms: int | None = None,
@@ -57,6 +59,7 @@ class StreamCoordinator:
         self._app._stream_controller.record_model_turn(
             input_tokens,
             output_tokens,
+            cache_read_tokens=cache_read_tokens,
             cost_usd=cost_usd,
             elapsed_ms=elapsed_ms,
             ttft_ms=ttft_ms,

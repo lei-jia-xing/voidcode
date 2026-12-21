@@ -135,6 +135,7 @@ def test_head_hydration_round_trip_and_strict_validation() -> None:
         skipped_events=10,
         prefix_usage=report,
         latest_input_tokens=200,
+        latest_cache_read_tokens=120,
         latest_output_tps=40.5,
         recent_prompts=("first prompt", "second prompt"),
     )
