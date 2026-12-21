@@ -210,6 +210,8 @@ def test_apply_workspace_edit_plans_flushes_before_rename_and_rolls_back_on_erro
     assert not src.exists()
     assert (tmp_path / "new_mod.py").read_bytes() == b"value = '\xf0\x9f\x99\x82new_sym'\r\n"
     assert ref.read_text(encoding="utf-8") == "from old_mod import new_sym\n# leftover old_sym in comment\n"
+    assert {item.path for item in applied.files} == {"old_mod.py", "caller.py"}
+    assert all(item.additions == 1 and item.deletions == 1 and "new_sym" in item.diff for item in applied.files)
     warning = missing_occurrences_note(
         "old_sym",
         workspace_root=tmp_path,

@@ -460,6 +460,7 @@ class CompletionController:
     def _render_completion(self, result: PathCompletionResult | ResourceCompletionResult, active: _CompletionRound) -> None:
         descriptions: dict[str, str] = {}
         replacements: dict[str, str] = {}
+        groups: set[str] = set()
         for entry in result.entries:
             if isinstance(entry, ResourceCompletionEntry):
                 descriptions[entry.uri] = entry.label or f"{_resource_scheme(entry.uri)} resource"
@@ -473,7 +474,19 @@ class CompletionController:
                 replacement = entry.path if entry.kind == "directory" else f"{entry.path} "
             descriptions[entry.path] = entry.kind
             replacements[entry.path] = replacement
+        if (
+            active.shell_token is None
+            and isinstance(active.request, PathCompletionRequest)
+            and active.request.query == ""
+            and active.draft[active.target_range[0] : active.target_range[0] + 1] == "@"
+        ):
+            for scheme in RESOURCE_COMPLETION_SCHEMES:
+                root_uri = f"{scheme}://"
+                descriptions[root_uri] = _RESOURCE_SCHEME_DESCRIPTIONS[scheme]
+                replacements[root_uri] = root_uri
+                groups.add(root_uri)
         self._composer.completion_descriptions = descriptions
+        self._composer.completion_groups = groups
         self._composer.set_completion(tuple(replacements), target_range=active.target_range)
         self._replacements = replacements
 

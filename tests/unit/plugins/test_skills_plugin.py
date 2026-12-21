@@ -412,6 +412,17 @@ def test_skills_command_lists_enabled_state_and_reports_absence(tmp_path: Path) 
     empty = SkillsCommand(SkillsConfig(enabled=True)).invoke(empty_invocation, FakeServices())
     assert empty.output == "No skills discovered."
 
+    filtered = SkillsCommand(config).invoke(CommandInvocation(context=_context(tmp_path), name="skills", arguments={"query": "bet"}), FakeServices())
+    assert [as_mapping(row, what="skill")["name"] for row in as_sequence(_data(filtered)["skills"], what="skills")] == ["beta"]
+    paged = SkillsCommand(config).invoke(
+        CommandInvocation(context=_context(tmp_path), name="skills", arguments={"page": 2, "page_size": 1}),
+        FakeServices(),
+    )
+    assert [as_mapping(row, what="skill")["name"] for row in as_sequence(_data(paged)["skills"], what="skills")] == ["beta"]
+    assert _data(paged)["page"] == 2
+    assert _data(paged)["total_pages"] == 2
+    assert _data(paged)["total_skills"] == 2
+
 
 def test_context_provider_emits_catalog_only_when_enabled_and_present(tmp_path: Path) -> None:
     plugin = create_plugin({"enabled": True})

@@ -111,7 +111,8 @@ def test_completion_is_async_latest_reply_wins_and_draft_is_untouched() -> None:
     _drain_until(app, lambda: bool(app.composer.completion))
     assert app.composer.value == "@"
     assert app.composer.cursor == 1
-    assert app.composer.completion == ("src/", "README.md")
+    assert app.composer.completion == ("src/", "README.md", "local://", "artifact://", "skill://")
+    assert {"local://", "artifact://", "skill://"}.issubset(app.composer.completion_groups)
 
     _type(app, "s")
     _wait_started(app, client, "s")

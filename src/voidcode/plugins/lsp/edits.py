@@ -12,7 +12,14 @@ from pathlib import Path
 from typing import Literal
 
 from voidcode.capabilities.atomic_file import replace_file
-from voidcode.capabilities.files.paths import is_default_ignored, line_ending_kinds, normalize_line_endings, to_display_path
+from voidcode.capabilities.files.paths import (
+    MAX_MUTATION_CONTENT_BYTES,
+    is_default_ignored,
+    line_ending_kinds,
+    normalize_line_endings,
+    summarize_diff,
+    to_display_path,
+)
 from voidcode.capabilities.files.range_edit import position_to_offset
 from voidcode.capabilities.workspace_queries import PositionEncoding
 from voidcode.sdk.tools import Change
@@ -54,6 +61,24 @@ type WorkspaceEditOp = WorkspaceTextOp | WorkspaceFileOp | WorkspaceRenameOp
 
 
 @dataclass(frozen=True, slots=True)
+class LspEditFileDiff:
+    """Unified diff summary for one LSP text edit within the mutation byte budget."""
+
+    path: str
+    additions: int
+    deletions: int
+    diff: str
+
+    def as_payload(self) -> dict[str, object]:
+        return {
+            "path": self.path,
+            "additions": self.additions,
+            "deletions": self.deletions,
+            "diff": self.diff,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class WorkspaceEditApplication:
     """Committed summary, typed Change observations, and touched file sets."""
 
@@ -62,6 +87,7 @@ class WorkspaceEditApplication:
     touched_paths: tuple[Path, ...]
     deleted_paths: tuple[Path, ...]
     edited_lines_by_path: dict[Path, set[int]]
+    files: tuple[LspEditFileDiff, ...] = ()
 
 
 def resolve_workspace_file_uri(uri: str, workspace_root: Path) -> tuple[Path, str]:
@@ -373,6 +399,7 @@ def apply_workspace_edit(
     snapshots: dict[Path, tuple[bool, bytes | None]] = {}
     applied: list[str] = []
     changes: list[Change] = []
+    file_diffs: list[LspEditFileDiff] = []
     touched: list[Path] = []
     deleted: list[Path] = []
     edited_lines: dict[Path, set[int]] = {}
@@ -393,6 +420,10 @@ def apply_workspace_edit(
                 new_hash = hashlib.sha256(new_bytes).hexdigest()
                 applied.append(f"Applied {len(op.edits)} edit(s) to {rel}")
                 changes.append(Change(path=rel, operation="update", content_hash=new_hash))
+                if updated != original and len(raw_before) <= MAX_MUTATION_CONTENT_BYTES and len(new_bytes) <= MAX_MUTATION_CONTENT_BYTES:
+                    diff_text, additions, deletions = summarize_diff(path=rel, before=original, after=updated)
+                    if diff_text:
+                        file_diffs.append(LspEditFileDiff(path=rel, additions=additions, deletions=deletions, diff=diff_text))
                 touched.append(path)
                 edited_lines.setdefault(path, set()).update(lines_touched)
 
@@ -464,6 +495,7 @@ def apply_workspace_edit(
         touched_paths=tuple(dict.fromkeys(touched)),
         deleted_paths=tuple(dict.fromkeys(deleted)),
         edited_lines_by_path=edited_lines,
+        files=tuple(file_diffs),
     )
 
 

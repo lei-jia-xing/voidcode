@@ -44,7 +44,7 @@
 - [x] **统一搜索默认行为**：`glob`/`grep`/`ast_grep` 已统一为 `respect_gitignore=True, include_hidden=False`，与 `find`/`repo_map`/`@path` 一致；URI 分支改用 `model_fields_set` 拒绝显式文件系统过滤参数。
 - [ ] **暂缓 · 破坏性参数重命名与大范围 schema 改造**：分页 `offset` 统一、camelCase/snake_case 与超时单位统一、`background_process`/`task`/`task_batch`/`wait` schema 重构、`todo` `edit`/`move`/`rename`、`write`/`edit` 64 KiB 放宽、`lsp` 诊断结构化与 `lsp_apply` diff 输出均属公共工具契约变更，待明确需求/评测驱动时成批推进。
 - [x] **改善文件编辑体验**：
-  - [x] `ast_grep_replace`（单/多文件）已复用 [`summarize_diff`](../capabilities/files/paths.py) 输出 `diff`/`additions`/`deletions`，与 `edit`/`range_edit` 对齐并接入 TUI 多文件 diff card（`lsp_apply` 暂未产出前后 diff）。
+  - [x] `ast_grep_replace`（单/多文件）与 `lsp_apply` 均已复用 [`summarize_diff`](../capabilities/files/paths.py) 输出 `diff`/`additions`/`deletions`（`files[]`），与 `edit`/`range_edit` 对齐并接入 TUI 多文件 diff card。
   - [x] 为 `edit` 失败补充近似匹配/缩进提示与多处匹配行号（[`edit_tool.py`](../capabilities/files/edit_tool.py#L91-L152)）。
   - [x] 保留 `body_omitted`（多项测试契约依赖），[`coverage.py`](../core/coverage.py#L278) 裁剪顺序改为最后淘汰 `diagnostics` 以优先保住 `retry_guidance`。
 - [x] **改善 `shell_exec` 与 `.voidcode/agents`**：

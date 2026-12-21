@@ -7,7 +7,7 @@ from typing import ClassVar
 
 from pydantic import Field
 
-from voidcode.sdk.arguments import Arguments, NoArguments
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
@@ -20,12 +20,18 @@ from .limits import bounded_message
 from .registry import build_registry
 
 
-class SkillsCommand(PydanticCommand[NoArguments]):
-    args_model = NoArguments
+class _SkillsArguments(Arguments):
+    query: str | None = Field(default=None, max_length=200, description="Optional case-insensitive filter across name, description, and status.")
+    page: int = Field(default=1, ge=1, description="1-based page index for the interactive picker.")
+    page_size: int = Field(default=50, ge=1, le=200, description="Maximum skills per picker page (1-200).")
+
+
+class SkillsCommand(PydanticCommand[_SkillsArguments]):
+    args_model = _SkillsArguments
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="skills",
-        description="List discovered workspace skills and whether each is enabled.",
+        description="List, filter, and page discovered workspace skills and whether each is enabled.",
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )
@@ -33,8 +39,8 @@ class SkillsCommand(PydanticCommand[NoArguments]):
     def __init__(self, config: SkillsConfig) -> None:
         self._config = config
 
-    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = (args, services)
+    def invoke_args(self, args: _SkillsArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = services
         config = self._config
         if not config.enabled:
             return CommandResult(
@@ -76,15 +82,29 @@ class SkillsCommand(PydanticCommand[NoArguments]):
             for failure in registry.failures
         )
         rows.sort(key=lambda row: str(row["name"]))
+        query = (args.query or "").strip().casefold()
+        if query:
+            rows = [
+                row
+                for row in rows
+                if query in str(row["name"]).casefold() or query in str(row["description"]).casefold() or query in str(row["status"]).casefold()
+            ]
+        total = len(rows)
+        total_pages = max(1, (total + args.page_size - 1) // args.page_size)
+        page = min(args.page, total_pages)
+        start = (page - 1) * args.page_size
+        page_rows = rows[start : start + args.page_size]
         if not rows:
-            output = "No skills discovered."
+            output = f"No skills matching {args.query!r}." if query else "No skills discovered."
         else:
             lines = []
-            for row in rows:
+            for row in page_rows:
                 if row["status"] == "broken":
                     lines.append(f"- [broken] {row['name']} — {row['error']} ({row['entry_path']}); {row['recovery']}")
                 else:
                     lines.append(f"- [{row['status']}] {row['name']} — {row['description']} ({row['entry_path']})")
+            if total_pages > 1:
+                lines.append(f"Page {page}/{total_pages} ({start + 1}-{start + len(page_rows)} of {total}).")
             if registry.config_errors:
                 lines.extend(("", "Configuration diagnostics:"))
                 lines.extend(f"- {error}" for error in registry.config_errors)
@@ -98,21 +118,38 @@ class SkillsCommand(PydanticCommand[NoArguments]):
                     else f"{row['name']} — {row['status']} · {str(row['description'])[:200]}"
                 ),
             }
-            for row in rows[:100]
+            for row in page_rows
         ]
+        title = (
+            f"Skills ({start + 1}-{start + len(page_rows)} of {total}, page {page}/{total_pages})"
+            if total_pages > 1
+            else f"Skills ({total} of {total})"
+        )
+        empty_message = (
+            f"No skills matching {args.query!r}."
+            if query
+            else "No skills discovered. Add a SKILL.md under .voidcode/skills/<name>/, then run /skills again."
+        )
         presentation = (
             CommandPresentation(
-                title=f"Skills ({min(len(rows), 100)} of {len(rows)})",
+                title=title,
                 view_type="choices",
                 data={"options": options, "action": "skills.show", "argument_name": "name"},
             )
             if options
-            else _skills_notice("No skills discovered. Add a SKILL.md under .voidcode/skills/<name>/, then run /skills again.")
+            else _skills_notice(empty_message)
         )
         return CommandResult(
             status="ok",
             output=output,
-            data={"enabled": True, "skills": rows, "diagnostics": list(registry.config_errors)},
+            data={
+                "enabled": True,
+                "skills": page_rows,
+                "total_skills": total,
+                "page": page,
+                "total_pages": total_pages,
+                "diagnostics": list(registry.config_errors),
+            },
             presentation=presentation,
         )
 

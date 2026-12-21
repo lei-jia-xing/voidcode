@@ -149,16 +149,17 @@ class LspApplyTool(PydanticTool[_LspApplyArgs]):
             summary_lines.append("LSP diagnostics (new):")
             summary_lines.extend(f"  {note}" for note in diag_notes)
 
+        body_payload: dict[str, object] = {
+            "applied": list(application.applied),
+            "changed_paths": [c.path for c in application.changes],
+            "diagnostics": diag_notes,
+        }
+        if application.files:
+            body_payload["files"] = [item.as_payload() for item in application.files]
         return ToolSuccess(
             tool_name=self.definition.name,
             output=TextOutput("\n".join(summary_lines)),
-            body=OpaqueToolBody(
-                {
-                    "applied": list(application.applied),
-                    "changed_paths": [c.path for c in application.changes],
-                    "diagnostics": diag_notes,
-                }
-            ),
+            body=OpaqueToolBody(body_payload),
             changes=application.changes,
         )
 
