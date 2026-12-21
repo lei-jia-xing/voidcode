@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import signal
@@ -9,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,7 @@ from tests.fixtures.core_factory import loopback_server as _server
 from tests.fixtures.reload_plugin import PROBE_TOOL, write_reload_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS
+from voidcode.cli import main as cli_main
 from voidcode.config import dumps_toml
 
 PLUGIN_ID = "reload-fixture"
@@ -61,9 +64,14 @@ def _command(workspace: Path, state: Path, *arguments: str) -> list[str]:
 
 
 def _cli(workspace: Path, state: Path, *arguments: str, code: int = 0) -> dict:
-    result = subprocess.run(_command(workspace, state, *arguments), capture_output=True, text=True, timeout=60, check=False)
-    assert result.returncode == code, result.stdout + result.stderr
-    return json.loads(result.stdout)
+    stdout = io.StringIO()
+    stderr = io.StringIO()
+    with redirect_stdout(stdout), redirect_stderr(stderr):
+        status = cli_main(["--workspace", str(workspace), "--state-dir", str(state), *arguments])
+    out = stdout.getvalue()
+    err = stderr.getvalue()
+    assert status == code, out + err
+    return json.loads(out)
 
 
 def _spawn(workspace: Path, state: Path, *arguments: str) -> subprocess.Popen[str]:

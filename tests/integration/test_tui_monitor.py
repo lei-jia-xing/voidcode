@@ -5,7 +5,6 @@ from __future__ import annotations
 import errno
 import json
 import os
-import re
 import select
 import socket
 import struct
@@ -13,12 +12,15 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 from tests.fixtures.narrowing import as_mapping
 from tests.fixtures.polling import wait_for
+from tests.fixtures.tui_pty import AnsiScreen
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
@@ -29,79 +31,6 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="requires POSIX PTY s
 
 _CHILD_LABEL = "pty-alpha"
 _GRANDCHILD_LABEL = "pty-beta"
-
-
-class _Screen:
-    """Minimal ANSI screen model: tracks what is visibly on screen right now.
-
-    Only the sequences the TUI writer emits are interpreted (cursor moves,
-    erase-in-line/display, carriage return). Anything else is visible text.
-    """
-
-    _TOKEN = re.compile(
-        r"(?P<esc>\x1b\[(?P<params>[0-9;?]*)(?P<final>[@-~]))"
-        r"|(?P<cr>\r)"
-        r"|(?P<lf>\n)"
-        r"|(?P<text>[^\x1b\r\n]+)"
-    )
-
-    def __init__(self, width: int, height: int) -> None:
-        self.width = width
-        self.height = height
-        self.lines: list[str] = [""]
-        self.row = 0
-        self.col = 0
-
-    def feed(self, chunk: bytes) -> None:
-        for match in self._TOKEN.finditer(chunk.decode("utf-8", errors="replace")):
-            kind = match.lastgroup
-            if kind == "text":
-                self._put(match.group())
-            elif kind == "cr":
-                self.col = 0
-            elif kind == "lf":
-                self._newline()
-            elif kind == "esc":
-                self._escape(match.group("params"), match.group("final"))
-
-    def _put(self, text: str) -> None:
-        while len(self.lines) <= self.row:
-            self.lines.append("")
-        line = self.lines[self.row]
-        if len(line) < self.col:
-            line += " " * (self.col - len(line))
-        self.lines[self.row] = (line[: self.col] + text + line[self.col + len(text) :])[: self.width]
-        self.col = min(self.width - 1, self.col + len(text))
-
-    def _newline(self) -> None:
-        self.row += 1
-        self.col = 0
-        while len(self.lines) <= self.row:
-            self.lines.append("")
-
-    def _escape(self, params: str, final: str) -> None:
-        numbers = [int(part) if part.isdigit() else 0 for part in params.split(";") if part != ""] or [0]
-        count = numbers[0] or 1
-        if final == "A":
-            self.row = max(0, self.row - count)
-        elif final == "B":
-            self.row += count
-            while len(self.lines) <= self.row:
-                self.lines.append("")
-        elif final == "G":
-            self.col = max(0, min(self.width - 1, count - 1))
-        elif final == "K":
-            while len(self.lines) <= self.row:
-                self.lines.append("")
-            self.lines[self.row] = self.lines[self.row][: self.col]
-        elif final == "J":
-            while len(self.lines) <= self.row:
-                self.lines.append("")
-            self.lines[self.row] = self.lines[self.row][: self.col]
-            del self.lines[self.row + 1 :]
-
-    def visible(self) -> str:
-        return "\n".join(self.lines[-self.height :])
 
 
 class _TerminalProcess:
@@ -140,7 +69,7 @@ class _TerminalProcess:
         finally:
             os.close(slave)
         self.output = bytearray()
-        self.screen = _Screen(width, height)
+        self.screen = AnsiScreen(width, height)
 
     def _pump(self, timeout: float = 0.05) -> bool:
         readable, _, _ = select.select([self.master], [], [], timeout)
@@ -178,7 +107,33 @@ class _TerminalProcess:
                 return
         raise AssertionError(f"Terminal still displayed {marker!r}; exit={self.process.poll()}, tail={self.screen.visible()[-3000:]!r}")
 
-    def settle(self, seconds: float = 0.6) -> str:
+    def until_screen(self, predicate: Callable[[AnsiScreen], bool], what: str, *, timeout: float = 20) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate(self.screen):
+                return
+            if not self._pump():
+                break
+        raise AssertionError(f"Terminal never reached {what}; exit={self.process.poll()}, tail={self.screen.visible()[-3000:]!r}")
+
+    def type_and_move_left(self, text: str, count: int) -> None:
+        """Type ``text`` and confirm the hardware caret actually moved left ``count`` cells."""
+        self.send(text.encode("utf-8"))
+
+        def _at_end(screen: AnsiScreen) -> bool:
+            row, col = screen.cursor_cell
+            lines = screen.visible().splitlines()
+            if row >= len(lines):
+                return False
+            idx = lines[row].find(text)
+            return idx >= 0 and col == idx + len(text)
+
+        self.until_screen(_at_end, f"caret at end of {text!r}")
+        target_col = self.screen.cursor_cell[1] - count
+        self.send(b"\x1b[D" * count)
+        self.until_screen(lambda screen: screen.cursor_cell[1] == target_col, f"caret moved left {count} after {text!r}")
+
+    def settle(self, seconds: float = 0.15) -> str:
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             self._pump(timeout=0.05)
@@ -297,9 +252,7 @@ def test_monitor_shortcut_opens_restored_roster_and_restores_draft(tmp_path: Pat
             terminal.until("exact-mode")
             # Draft abcd with the caret at offset 2: close must restore it, so Z
             # typed afterwards lands in the middle.
-            terminal.send(b"abcd\x1b[D\x1b[D")
-            terminal.until("abcd")
-            time.sleep(0.05)
+            terminal.type_and_move_left("abcd", 2)
             terminal.send(b"\x1ba")  # Alt+A: legacy ESC prefix chord
             terminal.until("Running subagents")
             terminal.until(_CHILD_LABEL)
@@ -447,50 +400,98 @@ def _turn(text: str) -> dict[str, object]:
     return openai_response(message={"role": "assistant", "content": text, "tool_calls": []}, finish="stop")
 
 
-class _LiveScene:
-    """Gated live scene on a served core: child+grandchild(cross-plugin)+sibling+running root."""
+class _LiveSceneHandle:
+    """One isolated gated subtree hosted on the shared module-scoped live server."""
 
-    def __init__(self, tmp_path: Path, *, token: str, root_name: str) -> None:
-        self.tmp_path = tmp_path
-        self.token = token
+    def __init__(
+        self,
+        *,
+        server: _LiveServer,
+        prefix: str,
+        root_name: str,
+        gate: threading.Event,
+    ) -> None:
+        self._server = server
+        self.prefix = prefix
         self.root_name = root_name
-        self.server = OpenAILoopbackServer([_turn("done")] * 30)
-        self.gate = threading.Event()
-        self.entered: dict[str, threading.Event] = {}
-        self.proc: subprocess.Popen[bytes] | None = None
-        self.serve_log: list[bytes] = []
-        self.base = ""
+        self.gate = gate
         self.root = ""
         self.child_id = ""
         self.grandchild_id = ""
         self.sibling_id = ""
         self.run_outcome: dict[str, object] = {}
         self.run_thread: threading.Thread | None = None
+
+    @property
+    def client(self) -> CoreRpcClient:
+        return self._server.client
+
+    @property
+    def workspace(self) -> Path:
+        return self._server.workspace
+
+    @property
+    def state(self) -> Path:
+        return self._server.state
+
+    @property
+    def base(self) -> str:
+        return self._server.base
+
+    @property
+    def token(self) -> str:
+        return self._server.token
+
+    def release_and_join_root(self) -> None:
+        self.gate.set()
+        assert self.run_thread is not None
+        self.run_thread.join(timeout=90)
+        assert self.run_thread.is_alive() is False, "root run thread never returned"
+        assert "error" not in self.run_outcome, self.run_outcome["error"]
+        result = self.run_outcome["result"]
+        assert isinstance(result, RunResult), result
+        assert result.status == "completed", result
+
+
+class _LiveServer:
+    """One served core shared across live remote TUI tests with per-scene gates."""
+
+    def __init__(self, tmp_path: Path, *, token: str) -> None:
+        self.workspace = tmp_path / "workspace"
+        self.state = tmp_path / "state"
+        self.token = token
+        self._plugin_dir = tmp_path / "livemon_plugin"
+        self.server = OpenAILoopbackServer([_turn("done")] * 60)
+        self._lock = threading.Lock()
+        self._gates: dict[str, threading.Event] = {}
+        self._entered: dict[str, threading.Event] = {}
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.serve_log: list[bytes] = []
+        self.base = ""
         self._worker: threading.Thread | None = None
         self._client: CoreRpcClient | None = None
 
-    def __enter__(self) -> _LiveScene:
-        from voidcode.sdk._client_run_models import RunSpec
-
-        def _hold(payload: dict[str, object], index: int):  # type: ignore[no-untyped-def]
+    def __enter__(self) -> _LiveServer:
+        def _hold(payload: dict[str, object], index: int) -> None:
+            del index
             text = json.dumps(payload.get("messages"), ensure_ascii=False)
-            for marker in ("LIVE-CHILD", "LIVE-GRAND", "LIVE-SIB", "LIVE-ROOT"):
-                if marker in text:
-                    self.entered.setdefault(marker, threading.Event()).set()
-                    break
-            assert self.gate.wait(timeout=90), "live scene never released the provider gate"
-            return None
+            gate: threading.Event | None = None
+            with self._lock:
+                for key, event in self._gates.items():
+                    if key in text:
+                        self._entered.setdefault(key, threading.Event()).set()
+                        gate = event
+                        break
+            if gate is not None:
+                assert gate.wait(timeout=90), "live scene never released the provider gate"
 
         self.server.before_reply = _hold
         self._worker = threading.Thread(target=self.server.serve_forever, daemon=True)
         self._worker.start()
-        workspace = self.tmp_path / "workspace"
-        workspace.mkdir()
-        state = self.tmp_path / "state"
-        plugin_dir = self.tmp_path / "livemon_plugin"
-        plugin_dir.mkdir(parents=True, exist_ok=True)
-        (plugin_dir / "__init__.py").write_text(_LIVEMON_FIXTURE, encoding="utf-8")
-        _write_live_config(workspace, self.server, plugin_dir)
+        self.workspace.mkdir()
+        self._plugin_dir.mkdir(parents=True, exist_ok=True)
+        (self._plugin_dir / "__init__.py").write_text(_LIVEMON_FIXTURE, encoding="utf-8")
+        _write_live_config(self.workspace, self.server, self._plugin_dir)
         port = _free_port()
         env = dict(os.environ)
         env.update({"PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"), "PYTHONUNBUFFERED": "1"})
@@ -500,9 +501,9 @@ class _LiveScene:
                 "-m",
                 "voidcode",
                 "--workspace",
-                str(workspace),
+                str(self.workspace),
                 "--state-dir",
-                str(state),
+                str(self.state),
                 "serve",
                 "--port",
                 str(port),
@@ -539,36 +540,6 @@ class _LiveScene:
 
         wait_for(_healthy, what="served core health")
         self._client = CoreRpcClient(self.base, token=self.token)
-        client = self._client
-        self.root = client.create_session(self.root_name).session_id
-        revision = client.command_catalog().revision_id
-        child = client.invoke_command(self.root, "livemon.spawn_one", {"marker": "LIVE-CHILD"}, expected_revision=revision)
-        assert child.status == "ok", child.error
-        self.child_id = str(as_mapping(child.data, what="child")["child"])
-        assert self.entered.setdefault("LIVE-CHILD", threading.Event()).wait(timeout=30), "child never hit provider"
-        grandchild = client.invoke_command(self.child_id, "livemon2.spawn_one", {"marker": "LIVE-GRAND"}, expected_revision=revision)
-        assert grandchild.status == "ok", grandchild.error
-        self.grandchild_id = str(as_mapping(grandchild.data, what="grandchild")["child"])
-        assert self.entered.setdefault("LIVE-GRAND", threading.Event()).wait(timeout=30), "grandchild never hit provider"
-        sibling = client.invoke_command(self.root, "livemon.spawn_one", {"marker": "LIVE-SIB"}, expected_revision=revision)
-        assert sibling.status == "ok", sibling.error
-        self.sibling_id = str(as_mapping(sibling.data, what="sibling")["child"])
-        assert self.entered.setdefault("LIVE-SIB", threading.Event()).wait(timeout=30), "sibling never hit provider"
-        assert client.get_session(self.child_id).status == "running"
-        assert client.get_session(self.grandchild_id).status == "running"
-        assert client.get_session(self.sibling_id).status == "running"
-
-        def _run_root() -> None:
-            try:
-                with CoreRpcClient(self.base, token=self.token) as runner:
-                    self.run_outcome["result"] = runner.run(self.root, RunSpec("root work LIVE-ROOT"))
-            except Exception as exc:  # noqa: BLE001 - asserted on release
-                self.run_outcome["error"] = exc
-
-        self.run_thread = threading.Thread(target=_run_root, daemon=True)
-        self.run_thread.start()
-        assert self.entered.setdefault("LIVE-ROOT", threading.Event()).wait(timeout=30), "root run never hit provider"
-        assert client.get_session(self.root).status == "running"
         return self
 
     @property
@@ -576,26 +547,62 @@ class _LiveScene:
         assert self._client is not None
         return self._client
 
-    @property
-    def workspace(self) -> Path:
-        return self.tmp_path / "workspace"
+    @contextmanager
+    def scene(self, *, prefix: str, root_name: str) -> Iterator[_LiveSceneHandle]:
+        from voidcode.sdk._client_run_models import RunSpec
 
-    @property
-    def state(self) -> Path:
-        return self.tmp_path / "state"
+        gate = threading.Event()
+        markers = {suffix: f"{prefix}-{suffix}" for suffix in ("CHILD", "GRAND", "SIB", "ROOT")}
+        with self._lock:
+            for marker in markers.values():
+                self._gates[marker] = gate
+                self._entered[marker] = threading.Event()
+        handle = _LiveSceneHandle(server=self, prefix=prefix, root_name=root_name, gate=gate)
+        try:
+            client = self.client
+            handle.root = client.create_session(root_name).session_id
+            revision = client.command_catalog().revision_id
+            child = client.invoke_command(handle.root, "livemon.spawn_one", {"marker": markers["CHILD"]}, expected_revision=revision)
+            assert child.status == "ok", child.error
+            handle.child_id = str(as_mapping(child.data, what="child")["child"])
+            assert self._entered[markers["CHILD"]].wait(timeout=30), "child never hit provider"
+            grandchild = client.invoke_command(handle.child_id, "livemon2.spawn_one", {"marker": markers["GRAND"]}, expected_revision=revision)
+            assert grandchild.status == "ok", grandchild.error
+            handle.grandchild_id = str(as_mapping(grandchild.data, what="grandchild")["child"])
+            assert self._entered[markers["GRAND"]].wait(timeout=30), "grandchild never hit provider"
+            sibling = client.invoke_command(handle.root, "livemon.spawn_one", {"marker": markers["SIB"]}, expected_revision=revision)
+            assert sibling.status == "ok", sibling.error
+            handle.sibling_id = str(as_mapping(sibling.data, what="sibling")["child"])
+            assert self._entered[markers["SIB"]].wait(timeout=30), "sibling never hit provider"
+            assert client.get_session(handle.child_id).status == "running"
+            assert client.get_session(handle.grandchild_id).status == "running"
+            assert client.get_session(handle.sibling_id).status == "running"
 
-    def release_and_join_root(self) -> None:
-        self.gate.set()
-        assert self.run_thread is not None
-        self.run_thread.join(timeout=90)
-        assert self.run_thread.is_alive() is False, "root run thread never returned"
-        assert "error" not in self.run_outcome, self.run_outcome["error"]
-        result = self.run_outcome["result"]
-        assert isinstance(result, RunResult), result
-        assert result.status == "completed", result
+            def _run_root() -> None:
+                try:
+                    with CoreRpcClient(self.base, token=self.token) as runner:
+                        handle.run_outcome["result"] = runner.run(handle.root, RunSpec(f"root work {markers['ROOT']}"))
+                except Exception as exc:  # noqa: BLE001 - asserted on release
+                    handle.run_outcome["error"] = exc
+
+            handle.run_thread = threading.Thread(target=_run_root, daemon=True)
+            handle.run_thread.start()
+            assert self._entered[markers["ROOT"]].wait(timeout=30), "root run never hit provider"
+            assert client.get_session(handle.root).status == "running"
+            yield handle
+        finally:
+            gate.set()
+            if handle.run_thread is not None:
+                handle.run_thread.join(timeout=10)
+            with self._lock:
+                for marker in markers.values():
+                    self._gates.pop(marker, None)
+                    self._entered.pop(marker, None)
 
     def __exit__(self, *args: object) -> None:
-        self.gate.set()
+        with self._lock:
+            for gate in self._gates.values():
+                gate.set()
         if self._client is not None:
             self._client.close()
         if self.proc is not None and self.proc.poll() is None:
@@ -611,26 +618,31 @@ class _LiveScene:
         self.server.server_close()
 
 
-def test_live_remote_tui_browses_gated_roster_and_detail(tmp_path: Path) -> None:
+@pytest.fixture(scope="module")
+def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_LiveServer]:
+    with _LiveServer(tmp_path_factory.mktemp("live-monitor-server"), token="pty-live-token") as server:
+        yield server
+
+
+def test_live_remote_tui_browses_gated_roster_and_detail(live_server: _LiveServer) -> None:
     """Remote TUI browses a gated live scene: roster labels, detail, draft restore, no cancel yet."""
-    with _LiveScene(tmp_path, token="pty-live-token", root_name="pty-live-browse") as scene:
+    prefix = "LIVEBROWSE"
+    with live_server.scene(prefix=prefix, root_name="pty-live-browse") as scene:
         terminal = _TerminalProcess(
             scene.workspace, scene.state, width=80, height=24, palette="15;0", session_id=scene.root, server=scene.base, token=scene.token
         )
         try:
             terminal.until("exact-mode")
-            terminal.send(b"draft-live\x1b[D\x1b[D")
-            terminal.until("draft-live")
-            time.sleep(0.05)
+            terminal.type_and_move_left("draft-live", 2)
             terminal.send(b"\x1ba")
             terminal.until("Running subagents")
-            terminal.until("LIVE-CHILD-label")
-            terminal.until("LIVE-GRAND-label")
-            terminal.until("LIVE-SIB-label")
+            terminal.until(f"{prefix}-CHILD-label")
+            terminal.until(f"{prefix}-GRAND-label")
+            terminal.until(f"{prefix}-SIB-label")
             visible = terminal.settle(0.05)
-            assert "LIVE-CHILD-label" in visible, f"child missing:\n{visible}"
-            assert "LIVE-GRAND-label" in visible, f"grandchild missing:\n{visible}"
-            assert "LIVE-SIB-label" in visible, f"sibling missing:\n{visible}"
+            assert f"{prefix}-CHILD-label" in visible, f"child missing:\n{visible}"
+            assert f"{prefix}-GRAND-label" in visible, f"grandchild missing:\n{visible}"
+            assert f"{prefix}-SIB-label" in visible, f"sibling missing:\n{visible}"
             # Enter the selected detail, then return via its Back action
             # (Esc closes the whole monitor by design).
             terminal.send(b"\r")
@@ -641,7 +653,7 @@ def test_live_remote_tui_browses_gated_roster_and_detail(tmp_path: Path) -> None
             terminal.send(b"\r")
             terminal.until("Running subagents")
             visible = terminal.settle(0.05)
-            assert "LIVE-CHILD-label" in visible, f"roster not restored:\n{visible}"
+            assert f"{prefix}-CHILD-label" in visible, f"roster not restored:\n{visible}"
             terminal.send(b"\x1b")
             terminal.until_gone("Running subagents")
             terminal.send(b"Z")
@@ -654,21 +666,20 @@ def test_live_remote_tui_browses_gated_roster_and_detail(tmp_path: Path) -> None
         scene.release_and_join_root()
 
 
-def test_live_remote_tui_cancel_deny_preserves_and_allow_settles(tmp_path: Path) -> None:
+def test_live_remote_tui_cancel_deny_preserves_and_allow_settles(live_server: _LiveServer) -> None:
     """Remote TUI cancels the child subtree: deny leaves work running, allow settles with requested wording."""
-    with _LiveScene(tmp_path, token="pty-live-cancel", root_name="pty-live-cancel") as scene:
+    prefix = "LIVECANCEL"
+    with live_server.scene(prefix=prefix, root_name="pty-live-cancel") as scene:
         client = scene.client
         terminal = _TerminalProcess(
             scene.workspace, scene.state, width=80, height=24, palette="15;0", session_id=scene.root, server=scene.base, token=scene.token
         )
         try:
             terminal.until("exact-mode")
-            terminal.send(b"keep-draft\x1b[D\x1b[D")
-            terminal.until("keep-draft")
-            time.sleep(0.05)
+            terminal.type_and_move_left("keep-draft", 2)
             terminal.send(b"\x1ba")
             terminal.until("Running subagents")
-            terminal.until("LIVE-CHILD-label")
+            terminal.until(f"{prefix}-CHILD-label")
             terminal.send(b"\r")
             terminal.until("Back to roster")
             visible = terminal.settle(0.05)

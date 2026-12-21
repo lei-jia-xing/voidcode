@@ -133,7 +133,8 @@ def test_resize_during_live_stream_reanchors_and_commits_each_row_once(tmp_path:
                 assert "STREAM-COMPLETE-MARKER" not in term.screen.document, "stream finished before the resize sequence drained"
 
             term.until_gone("working", timeout=30)
-            term.settle(0.6)
+            term.until("STREAM-COMPLETE-MARKER", timeout=10)
+            term.settle(0.1)
             document = term.screen.document
             assert document.count("go streaming") == 1, f"submitted prompt duplicated or lost:\n{document}"
             assert document.count("STREAM-COMPLETE-MARKER") == 1, f"final answer duplicated or lost:\n{document}"
@@ -159,13 +160,19 @@ def test_resize_preserves_multiline_draft_and_caret_across_reflows(tmp_path: Pat
     try:
         term.until("no model")
         term.send(b"alpha-ONE\x1b\rbravo-TWO target\x1b\rcharlie-THREE")
-        term.settle(0.5)
+        term.until("charlie-THREE")
         for line in ("alpha-ONE", "bravo-TWO target", "charlie-THREE"):
             assert line in term.screen.visible(), f"multiline draft missing {line!r}:\n{term.screen.visible()}"
         # Up to the middle line, then line start plus six characters: the caret
         # sits between "bravo-" and "TWO target".
         term.send(b"\x1b[A\x01" + b"\x1b[C" * 6)
-        term.settle(0.3)
+        term.until_screen(
+            lambda screen: any(
+                (col := line.find("bravo-TWO target")) >= 0 and screen.cursor_cell == (index, col + 6)
+                for index, line in enumerate(screen.visible().splitlines())
+            ),
+            "caret between bravo- and TWO target",
+        )
         _assert_cursor_on(term, "bravo-TWO target", 6)
 
         inserted = ""
@@ -176,22 +183,21 @@ def test_resize_preserves_multiline_draft_and_caret_across_reflows(tmp_path: Pat
             assert expected in term.screen.visible(), f"draft not re-rendered at {width}x{height}:\n{term.screen.visible()}"
             _assert_cursor_on(term, expected, 6 + len(inserted))
             term.send(digit.encode())
-            term.settle(0.2)
             inserted += digit
             updated = f"bravo-{inserted}TWO target"
+            term.until(updated)
             assert updated in term.screen.visible(), f"typing did not land at the caret after {width}x{height}:\n{term.screen.visible()}"
             _assert_cursor_on(term, updated, 6 + len(inserted))
 
         expected = f"bravo-{inserted}TWO target"
         term.send(b"\r")
         term.until("Error: no model configured or registered", timeout=15)
-        term.settle(0.4)
         document = term.screen.document
         assert document.count(expected) == 1, f"submitted multiline draft duplicated or lost:\n{document}"
         assert "charlie-THREE" in document
         # The composer is usable again after the reflowed submit.
         term.send(b"after-submit")
-        term.settle(0.3)
+        term.until("after-submit")
         assert "after-submit" in term.screen.visible(), term.screen.visible()
     finally:
         term.close()
@@ -206,13 +212,13 @@ def test_resize_preserves_image_path_entry_badge_and_draft(tmp_path: Path) -> No
     try:
         term.until("no model")
         term.send(b"describe")
-        term.settle(0.3)
+        term.until("describe")
         _assert_cursor_on(term, "describe", 8)
 
         term.send(b"\x1bi")  # Alt+I opens the path row without touching the draft
         term.until("Image path:", timeout=10)
         term.send(str(image).encode())
-        term.settle(0.2)
+        term.until("Image path: /tmp/")
         for width, height in ((37, 12), (110, 28), (46, 11)):
             term.resize(width, height)
             term.until_screen(_has_composer(width), f"{width}-cell composer frame after resize", timeout=8)
@@ -241,7 +247,7 @@ def test_resize_preserves_image_path_entry_badge_and_draft(tmp_path: Path) -> No
 
         term.send(b"\x1br")  # Alt+R detaches without touching the draft or caret
         term.until("Removed badge.png", timeout=10)
-        term.settle(0.2)
+        term.until_gone("image/png", timeout=10)
         assert "image/png" not in term.screen.visible(), term.screen.visible()
         _assert_cursor_on(term, "describe", 8)
         term.resize(60, 18)
@@ -251,7 +257,6 @@ def test_resize_preserves_image_path_entry_badge_and_draft(tmp_path: Path) -> No
 
         term.send(b"\r")
         term.until("Error: no model configured or registered", timeout=15)
-        term.settle(0.4)
         assert term.screen.document.count("describe") == 1, term.screen.document
     finally:
         term.close()
@@ -294,7 +299,7 @@ def test_resize_with_approval_overlay_keeps_gate_visible_and_decidable(tmp_path:
             term.send(b"a")
             term.until_gone("Tool approval required", timeout=15)
             term.until("APPROVAL-DONE-MARKER", timeout=30)
-            term.settle(0.5)
+            term.settle(0.1)
             assert target.read_text(encoding="utf-8") == "hello from approval\n"
             assert term.screen.document.count("APPROVAL-DONE-MARKER") == 1, term.screen.document
 
@@ -302,7 +307,7 @@ def test_resize_with_approval_overlay_keeps_gate_visible_and_decidable(tmp_path:
             term.resize(90, 20)
             term.await_repaint()
             term.send(b"post-approval draft")
-            term.settle(0.3)
+            term.until("post-approval draft")
             assert "post-approval draft" in term.screen.visible(), term.screen.visible()
         finally:
             term.close()
@@ -317,9 +322,8 @@ def test_resize_keeps_long_scrollback_in_order_and_at_the_bottom(tmp_path: Path)
         term.until("no model")
         for command in commands:
             term.send(command.encode() + b"\r")
-            term.settle(0.06)
-        term.until("Unknown command: /bogus-039", timeout=20)
-        term.settle(0.3)
+            term.until(f"Unknown command: {command}", timeout=20)
+        term.settle(0.1)
 
         def assert_history() -> None:
             document = term.screen.document
@@ -343,7 +347,7 @@ def test_resize_keeps_long_scrollback_in_order_and_at_the_bottom(tmp_path: Path)
             assert "Unknown command: /bogus-000" not in visible, f"oldest row did not remain in scrollback at {width}x{height}:\n{visible}"
 
         term.send(b"draft-after-history")
-        term.settle(0.3)
+        term.until("draft-after-history")
         assert "draft-after-history" in term.screen.visible(), term.screen.visible()
         assert_history()
     finally:

@@ -2181,7 +2181,7 @@ def test_join_returns_promptly_when_child_completes_mid_timeout(tmp_path: Path) 
         parent = core.create_session("parent").session_id
         child = core.spawn_child(parent, "gated child task")
         assert child_started.wait(timeout=15), "child run never reached the provider"
-        releaser = threading.Timer(2.0, release_child.set)
+        releaser = threading.Timer(0.3, release_child.set)
         releaser.daemon = True
         releaser.start()
         started = time.monotonic()
@@ -2220,15 +2220,15 @@ def test_join_timeout_returns_the_live_running_outcome(tmp_path: Path) -> None:
         breaker.start()
         started = time.monotonic()
         try:
-            outcome = core.join_child(parent, child, timeout_seconds=3)
+            outcome = core.join_child(parent, child, timeout_seconds=0.5)
         finally:
             breaker.cancel()
         elapsed = time.monotonic() - started
         assert outcome.status == "running", outcome.as_payload()
         assert outcome.output is None
         assert outcome.run_id == core.session(child).run_id, "the expiry outcome names the live run"
-        assert elapsed < 30, f"join slept past its deadline: {elapsed:.1f}s for a 3s timeout"
-        assert elapsed >= 2.0, f"join returned without waiting out its deadline: {elapsed:.1f}s for a 3s timeout"
+        assert elapsed < 30, f"join slept past its deadline: {elapsed:.1f}s for a 0.5s timeout"
+        assert elapsed >= 0.4, f"join returned without waiting out its deadline: {elapsed:.1f}s for a 0.5s timeout"
         release_child.set()
         done = _join(core, parent, child)
         assert (done.status, done.output) == ("completed", "late child answer")
