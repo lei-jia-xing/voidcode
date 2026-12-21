@@ -47,7 +47,7 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="ast_grep_replace",
-        icon=Icon(glyph="⌕"),
+        icon=Icon(glyph="◆"),
         description=(
             "Structural rewrite with ast-grep. Mutates regular file(s) inside the workspace with staged preview-to-commit race checks "
             "(either a single path or multi-file targets); "

@@ -528,9 +528,13 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                     display=badge,
                 )
             if current.exit_code != 0:
+                preview = _format_tail_preview(captured["stdout"], captured["stderr"])
+                err_msg = f"Command exited with code {current.exit_code}; captured stderr: {stderr.uri}."
+                if preview:
+                    err_msg = f"{err_msg}\n{preview}"
                 return ToolFailure(
                     tool_name=self.definition.name,
-                    error=f"Command exited with code {current.exit_code}; captured stderr: {stderr.uri}.",
+                    error=err_msg,
                     output=EmptyOutput(presentation=output, bounds=bounds),
                     body=body,
                     display=badge,
@@ -597,6 +601,26 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
             output=EmptyOutput(presentation=presentation, bounds=partial_bounds),
             body=bg_body,
         )
+
+
+def _format_tail_preview(stdout_chunks: list[bytes], stderr_chunks: list[bytes], *, max_bytes: int = 1024) -> str:
+    parts: list[str] = []
+    for label, chunks in (("stdout", stdout_chunks), ("stderr", stderr_chunks)):
+        total = 0
+        kept: list[bytes] = []
+        for chunk in reversed(chunks):
+            room = max_bytes - total
+            if room <= 0:
+                break
+            slice_bytes = chunk[-room:]
+            kept.append(slice_bytes)
+            total += len(slice_bytes)
+        if kept:
+            kept.reverse()
+            text = b"".join(kept).decode("utf-8", errors="replace").strip()
+            if text:
+                parts.append(f"[{label} tail] {text}")
+    return "\n".join(parts)
 
 
 def _format_prefix_preview(stdout_chunks: list[bytes], stderr_chunks: list[bytes], *, max_bytes: int = 1024) -> str:

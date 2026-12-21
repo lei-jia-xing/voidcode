@@ -247,6 +247,8 @@ def test_shell_exec_nonzero_exit_keeps_streams_apart(tmp_path: Path) -> None:
     assert isinstance(result.output, EmptyOutput)
     assert result.output.presentation is not None and "Captured raw stdout:" in result.output.presentation
     assert "Command exited with code 7" in result.error
+    assert "[stdout tail] stdout" in result.error
+    assert "[stderr tail] stderr" in result.error
     assert isinstance(result.body, ShellExecResultBody)
     assert result.body.exit_code == 7
     assert result.body.stdout.sha256 == hashlib.sha256(b"stdout\n").hexdigest()

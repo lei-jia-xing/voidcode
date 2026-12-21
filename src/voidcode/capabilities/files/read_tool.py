@@ -110,7 +110,10 @@ class ReadTool(PydanticTool[ReadArgs]):
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="read",
         icon=Icon(glyph="⛁"),
-        description="Read a file, local://<path>, or resource URI (info://, tool://). Whole-file reads report sha256.",
+        description=(
+            "Read a file, local://<path>, or resource URI (info://, tool://, and enabled plugin schemes such as "
+            "skill://, agent://, proc://, artifact://). Whole-file reads report sha256."
+        ),
         manual=(
             "Regular files and session local://<path> files:\n"
             "- Whole-file pages report sha256; partial pages omit it.\n"

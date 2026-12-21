@@ -31,14 +31,14 @@
 - [ ] **配置解析统一为 `parse_plugin_config`**：迁移手动克隆实现的 `mcp/__init__.py:60-61`、`lsp/lsp_types.py:84-85` 与手写解析的 `todo/reminders.py:144-171`、`hooks/hooks_plugin.py:53-180`（`skills/config.py` 已迁移）。
 - [ ] **消除 `skills` 双重 `enabled` 开关**：[`bootstrap.py`](../bootstrap.py#L69) 已默认启用 `skills` 插件，但 [`SkillsConfig.enabled`](skills/config.py#L39) 默认仍为 `False`；改为插件启用即发现技能（如需单独开关规则请用语义清晰的独立字段）。
 - [ ] **收尾观察者去游标**：[`loop_guard`](loop_guard/__init__.py#L145-L215) 已补齐 `next_sequence <= prev_cursor` 停滞显式报错，待评估迁移为推送 `observer`；[`handoff.py`](compaction/handoff.py#L152-L156) 已补齐游标停滞显式报错（对齐 `context_stats.py`），待评估移除 [`compaction`](compaction/compaction_plugin.py#L116) 的 `cursor_sequence`。
-- [ ] **补齐缺失的插件 `README.md`**：`archive`、`loop_guard`、`sqlite`、`ssh`。
+- [x] **补齐缺失的插件 `README.md`**：`archive`、`loop_guard`、`sqlite`、`ssh`。
 
 ### 上下文缓存与工具首包瘦身
 
 - [ ] **拆分 [`SkillsContextProvider`](skills/context.py#L28-L59) 静态/动态段**：将稳定的工作区 `AGENTS.md`、rulebook 与 skills catalog 移入 `cache_scope="static"`，仅 `touched_paths` 触发的规则保留 `cache_scope="dynamic"`；并清理 [`lsp/__init__.py`](lsp/__init__.py#L95) 向模型暴露人类斜杠命令 `/lsp` 的无效指令。
 - [ ] **统一不同 Provider 间的 `cache_scope="dynamic"` 语义**：排查 Anthropic/Google 转为 `user` 消息（且在 Anthropic 合并进上一条用户轮）与 OpenAI Responses 转为 `developer` 消息的差异；排查 `goal/context.py:140` 与 `background_tool.py:767` 的裸 `role="user"` 注入。
 - [ ] **扩充 `deferred=True` 并精简默认插件集**：评估将低频/专业工具（`ast_grep`、`ast_grep_replace`、`lsp`、`lsp_apply`、`web_search`、`web_fetch`、`find`、`background_process`、`get_goal`/`create_goal`/`update_goal`、`mcp_*_resource*`）标为延迟加载，以及将 `find`（1,446L + 两条专用 `workspace.find_*` 查询）、`goal`（合并 3 工具为 1）等评估移入 `OPTIONAL_BUNDLED_PLUGIN_IDS` 或收敛边界；统一 `goal`/`todo`/`plan`（合计 4,972L）分工。
-- [ ] **修正 `info://session` 与工具描述遗漏**：[`info.py`](../capabilities/files/info.py#L212-L215) 避免 `rglob("*")` 跟随符号链接（对齐 `resource_readers.py`）；补齐 [`read_tool.py`](../capabilities/files/read_tool.py#L113) 描述中遗漏的 URI schemes；修正重复图标（`⌕` 同时用于 `grep`/`ast_grep`/`ast_grep_replace`/`web_search`/`web_fetch`）。
+- [x] **修正 `info://session` 与工具描述遗漏**：[`info.py`](../capabilities/files/info.py#L212-L215) 跳过符号链接；补齐 [`read_tool.py`](../capabilities/files/read_tool.py#L113-L116) 描述中的插件 URI schemes；区分重复图标（`grep` `⌕` / `ast_grep` `◈` / `ast_grep_replace` `◆` / `web_search` `⊕` / `web_fetch` `↓`）。
 
 ### 工具契约与 Agent 人体工学
 
@@ -51,7 +51,7 @@
   - 保留 `body_omitted`（多项测试契约依赖），[`coverage.py`](../core/coverage.py#L278) 裁剪顺序改为最后淘汰 `diagnostics` 以优先保住 `retry_guidance`。
   - 评估放宽 `write`/`edit`/`range_edit` 的 64 KiB 硬上限；澄清 `read`/`glob`/`grep` 工作区外读取不对称与 `range_edit` `local://` 文档及 `utf-16` 1-based 默认陷阱。
 - [ ] **改善 `shell_exec`、`background_process`、`wait` 与 `task`**：
-  - `shell_exec` 非零退出时同时展示 `stdout` + `stderr` 摘要（避免 1 行 warning 掩盖 100 行测试失败），支持 `cwd`/`env`/`stdin`，统一 `auto_background` 超时与取消的结果类型，仅在 `subagents` 启用时提示 `wait(process_ids=...)`。
+  - `shell_exec` 非零退出时已附加有界 `stdout`/`stderr` 尾部摘要（[`shell_exec.py`](../capabilities/exec/shell_exec.py#L530-L540)）；待评估 `cwd`/`env`/`stdin`、`auto_background` 结果类型统一与 `wait(process_ids=...)` 条件提示。
   - 将 `background_process` 13 字段扁平 schema 与 `task` 16 字段扁平 schema 改为清晰的可辨识结构/动作参数；为 `task_batch` 补齐 `cancel`/`send`/`timeout`；解耦 `wait(process_ids=[...])` 对子会话的隐式阻塞（增加 `process_only` 或独立入口）。
   - 子 Agent 自定义配置增加 `.voidcode/agents` 发现（对齐 `.voidcode/skills`），对未知 frontmatter 键（如 Claude Code 的 `tools:`）改为告警而非直接拒绝加载。
 - [ ] **收口其余工具小瑕疵**：补齐 `ask` 工具字段 `description`、`manual` 与 `@expected_failures`；移除 `ast_grep_replace` 仪式性的 `apply: Literal[True]` 与空转的 `include_hidden`/`respect_gitignore` 参数并将 `targets` 简化为 `list[str]`；补齐 `lsp` 工具描述与结构化 `ToolDiagnosticError`；补齐 `todo` 的 `edit`/`move`/`rename` 并对齐 manual 与 schema；为 `/compact` 增加 focus/preserve 可选参数；修复 `lsp/rendering.py` 的 `file://` 双重 unquote。

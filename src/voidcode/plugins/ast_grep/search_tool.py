@@ -30,7 +30,7 @@ class AstGrepTool(PydanticTool[AstGrepArgs]):
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="ast_grep",
-        icon=Icon(glyph="⌕"),
+        icon=Icon(glyph="◈"),
         description="Structural code search and rewrite preview with ast-grep (read-only query).",
         effects=frozenset({ToolEffect.READ}),
         replay_policy="never",
