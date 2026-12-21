@@ -10,7 +10,6 @@ Summarize the covered conversation prefix into one model-generated system messag
 - Optional query `context.stats` (`voidcode.capabilities.context_queries.CONTEXT_STATS`): returns the latest cached `ContextStatsReport` for the caller session, or `None` when none has been captured in the current runtime.
 - Observer on `usage` + `run_finished`: auto-projects once the effective measured prompt (`max(wire_tokens, stored_estimate)`) crosses the trigger, preventing adaptive per-tool wire shrinking from delaying threshold compaction. The timely `usage` path uses the dispatch's persisted effective input limit (`UsageFact.input_limit_tokens`, read from the durable `PROVIDER_INTENT.projection_allocation.limit_tokens`); unknown wire usage or an absent limit never compacts. The `run_finished` path has no allocation of its own, so it remains unsized unless an explicit `threshold_tokens` is set. A summary the model cannot produce raises (a `ValueError` the core records as an owned `core.observer_error`) instead of silently doing nothing. An unsized gate returns before reading history.
 - Stages one `context_compacted` plugin event per projection with the core-measured accounting, reason (`threshold`/`manual`), measured input tokens, replacement bytes, and `pre_prune` summary (`PrePruneStats`).
-- The replacement carries a legacy `continuity:<sha256-16>` tag derived from the summary text and tool-result counts. Nothing verifies it; it is not an integrity check.
 
 ## Configuration
 

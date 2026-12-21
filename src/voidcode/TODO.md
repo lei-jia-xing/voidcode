@@ -98,18 +98,16 @@ Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 
 
 ### N1 · 去“各写各的”与架构收紧（零向后兼容）
 
-- [ ] **收口重复基础工具函数**：
-  - [x] 模糊匹配与 UTF-8 截断收口至 [`sdk/_text.py`](sdk/_text.py)（合并 `core/engine/_resources.py` 与 `capabilities/files/path_queries.py` 的逐字符克隆 `fuzzy_rank`，以及 `todo/text.py` 与 `skills/limits.py` 的 `truncate_utf8`）；待评估统一 `tui/picker.py`。
-  - [ ] 其余校验/序列化统一：`_bounded_text`（`mcp/_prompts.py` vs `mcp/_resources.py`）、`_non_negative_int`/`optional_text`（`todo/state.py`、`compaction_plugin.py`、`context_stats.py`、`plan/_storage.py`、`goal/state.py`）、`canonical_json`（收口 12+ 处内联 `json.dumps(..., allow_nan=False)`）、URI 解析统一用 `urlsplit`（取代混用的 `urlparse` 与 15+ 处 `.partition("://")[2]`）。
-  - 编解码去重：合并 [`model_query.py`](core/engine/model_query.py#L134-L194) 与 [`sdk/child_schema.py`](sdk/child_schema.py#L24-L88) 的结构化查询校验（统一返回形态）；清理 [`sdk/codec.py`](sdk/codec.py#L43-L56) 与 [`sdk/json_values.py`](sdk/json_values.py#L68-L82) 的重叠容器转换及 [`json_values.py`](sdk/json_values.py#L47-L48) 的死重复判断；评估 `decode_payload`（`:98-104`）直验 Python 对象而非重新 `json.dumps` 再 `validate_json`。
-  - CAS 重试循环 2→1：统一 [`snapshots_plugin.py`](plugins/snapshots/snapshots_plugin.py#L335-L351) 与 [`todo/mutations.py`](plugins/todo/mutations.py#L52-L68) 至共享 helper（扩展 [`capabilities/plugin_state.py`](capabilities/plugin_state.py) 支持 `scope="workspace"`）。
+- [x] **收口重复基础工具函数（已核查收敛）**：
+  - [x] 模糊匹配与 UTF-8 截断收口至 [`sdk/_text.py`](sdk/_text.py)（合并 `core/engine/_resources.py` 与 `capabilities/files/path_queries.py` 的逐字符克隆 `fuzzy_rank`，以及 `todo/text.py` 与 `skills/limits.py` 的 `truncate_utf8`）；[`tui/picker.py`](tui/picker.py) 已复用 `sdk._text.fuzzy_rank`。
+  - [x] 序列化与校验核查：[`capabilities/providers/native/trace.py`](capabilities/providers/native/trace.py) 与 [`plugins/eval/__init__.py`](plugins/eval/__init__.py) 已复用 `canonical_json` / `iter_canonical_json`；`mcp/_content.py` 已有单一 `_bounded_text_part`；`sdk/result_schema.py` 的 `parse_structured_output` 已统一 `model_query.py` 与 `subagents/output.py`；`.partition("://")` 保留用于无 authority 的自定义 `scheme://<suffix>` URI（避免 `urlsplit` 切碎 `netloc`/`#`/`?`）；`sdk/json_values.py:47-48` 为 `StrEnum`/`IntEnum` 子类路径（非死代码），`_wire` 与 `json_wire_value` 边界不同，`decode_payload` 依赖 `validate_json` 保证 `MappingProxyType`/严格 JSON 语义。
+  - [x] CAS 重试循环已收口：[`snapshots_plugin.py`](plugins/snapshots/snapshots_plugin.py) 与 [`todo/mutations.py`](plugins/todo/mutations.py) 均已复用 [`capabilities/plugin_state.py`](capabilities/plugin_state.py)（在 `8908e32` 收口）。
 - [ ] **合并两套 `@` 补全通道**：将 `workspace.complete_paths` 与 `resource.complete` 收敛为统一补全契约与单一 `CompletionController` 状态机（消除 `_PathCompletionRound` / `_ResourceCompletionRound`、`apply()` / `apply_resource()` 镜像代码），支持裸 `@` 分类面板与更多 `scheme://`（见 [`tui/TODO.md`](tui/TODO.md#batch-n-真实缺陷与交互收紧)）。
-- [x] **CAS 重试循环已收口**：[`snapshots_plugin.py`](plugins/snapshots/snapshots_plugin.py#L315-L325) 与 [`todo/mutations.py`](plugins/todo/mutations.py) 均已复用 [`capabilities/plugin_state.py`](capabilities/plugin_state.py)（原行内循环已在 `8908e32` 收口）。
-- [ ] **清理无兼容包袱的遗留路径**：
+- [x] **清理无兼容包袱的遗留路径**：
   - [x] 删除 `awaiting_approval`（统一保留 `waiting_kind`，涉 `sdk/services/projections.py`、`core/delegation/_controls.py`、`plugins/subagents/` 共 5 处）。
   - [x] 删除兼容重导出门面：`plugins/find/find_tool.py`（90L）、`plugins/ast_grep/ast_grep_tool.py`（75L）、单用途 `plugins/subagents/tools.py`（16L）。
   - [x] `hooks` 的 `"backcompat"` 与 `legacy_commands` 已在 `8908e32` 移除。
-  - 评估清理 `compaction` 无校验意义的 `continuity:<sha256-16>` 标签、`core/storage/continuations.py:193` 旧兜底、`goal` 旧 `user`-role 提示注入。
+  - [x] 已删除 `compaction` 无校验意义的 `continuity:<sha256-16>` 标签（[`projection.py`](plugins/compaction/projection.py)）；保留 `core/storage/continuations.py` `_read_parent_closed_child_seqs_locked` 以兼容缺少 `child_sequence` 的历史事件；保留 `goal` 的 `role="user"` 提示（用户提供的目标数据，非 system 指令）。
 - [ ] **收口分层泄漏与评估巨型门面**：
   - 理清 `tui/`（`stream_handlers.py`、`local_client.py`、`operations.py`、`events.py`、`completion.py`、`shell_completion.py`、`artifact_viewer.py`、`artifact_actions.py`）对 `core/` 与 `capabilities/` 的直接依赖，以及 `transport/`（`rpc.py:15`、`projection.py:105-107`）对 `capabilities/` 的直接引用。
   - 评估 `Core`（887L 中 73/86 方法为单行转发）与多层 mixin 链（`core/delegation/` 7 层 3,344L、`core/plugins/` 6 层 2,721L、`core/services/` 9-mixin 2,062L、`plugins/mcp/` 4-mixin）。

@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from voidcode.sdk import ui
 from voidcode.sdk.foreground import CompositionDraft, ForegroundContext
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.json_values import canonical_json, json_wire_object
 from voidcode.sdk.plugin import Plugin, SessionForkContext, StateSchema, strict_plugin_config
 from voidcode.sdk.services import (
     PluginServices,
@@ -240,14 +240,14 @@ def _replace_namespace(
     namespaces: dict[str, object] = dict(decoded_state.namespaces)
     namespaces[namespace_key] = json_wire_object(snapshot)
     replacement = {"namespaces": namespaces}
-    encoded = json.dumps(replacement, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    encoded = canonical_json(replacement).encode("utf-8")
     if len(encoded) > _MAX_NAMESPACE_BYTES:
         raise ValueError(f"session eval namespaces exceed {_MAX_NAMESPACE_BYTES} bytes")
     services.replace_state(replacement, version)
 
 
 def _write_frame(transport: ServiceProcessTransport, frame: Mapping[str, object]) -> None:
-    encoded = json.dumps(dict(frame), ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+    encoded = canonical_json(frame).encode("utf-8") + b"\n"
     if len(encoded) > _MAX_FRAME_BYTES:
         raise ValueError("eval request exceeded the process protocol frame limit")
     offset = 0

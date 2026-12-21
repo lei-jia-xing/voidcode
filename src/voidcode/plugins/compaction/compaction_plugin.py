@@ -278,7 +278,7 @@ def _replacement_text(services: ToolServices, plan: ProjectionPlan) -> str:
     answer = clip_summary_text(services.model_query(summary_prompt(plan), model=role_model))
     if answer is None:
         raise ValueError("the model summary was blank")
-    replacement = render_model_replacement(plan, answer)
+    replacement = render_model_replacement(answer)
     if len(replacement.encode("utf-8")) >= plan.covered_bytes:
         raise ValueError(
             f"the model replacement ({len(replacement.encode('utf-8'))} bytes) would not shrink the covered prefix ({plan.covered_bytes} bytes)"

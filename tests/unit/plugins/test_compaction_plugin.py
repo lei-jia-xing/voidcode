@@ -30,7 +30,6 @@ from voidcode.plugins.compaction.projection import (
     DEFAULT_KEEP_RECENT_TOKENS,
     PROJECTION_PREFIX,
     clip_summary_text,
-    continuity_anchor,
     effective_reserve_tokens,
     measured_dispatch_input_tokens,
     measured_tokens_per_character,
@@ -681,8 +680,7 @@ def test_model_summary_replaces_the_text_and_keeps_the_real_accounting() -> None
     )
     assert outcome.status == "projected"
     assert outcome.summary_kind == "model"
-    anchor = continuity_anchor(summary_text="MODEL SUMMARY TEXT", dropped_count=2, retained_count=0)
-    assert _row_text(services, "replacement") == f"{PROJECTION_PREFIX}\nMODEL SUMMARY TEXT\n{anchor}"
+    assert _row_text(services, "replacement") == f"{PROJECTION_PREFIX}\nMODEL SUMMARY TEXT"
     assert outcome.covered_bytes == _row_int(services, "covered_bytes")
     assert len(services.queries) == 1
     prompt = services.queries[0]
@@ -786,9 +784,8 @@ def test_summary_prompt_stays_inside_the_model_query_bound() -> None:
 
 
 def test_model_replacement_is_a_pure_function_of_the_summary() -> None:
-    plan = _plan()
-    text = render_model_replacement(plan, "SUMMARY")
-    assert text == f"{PROJECTION_PREFIX}\nSUMMARY\n{continuity_anchor(summary_text='SUMMARY', dropped_count=2, retained_count=0)}"
+    text = render_model_replacement("SUMMARY")
+    assert text == f"{PROJECTION_PREFIX}\nSUMMARY"
 
 
 # --- Observer: trigger, cursor, gating ---

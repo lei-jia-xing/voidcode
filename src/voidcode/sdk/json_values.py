@@ -44,6 +44,7 @@ def own_json_value(value: object) -> object:
         return own_json_object(value)
     if isinstance(value, (list, tuple)):
         return tuple(item if item is None or type(item) in (str, int, bool) else own_json_value(item) for item in value)
+    # Match str/int/bool subclasses (e.g. StrEnum, IntEnum) after the exact-type fast path.
     if isinstance(value, (str, int, bool)):
         return value
     if isinstance(value, float):

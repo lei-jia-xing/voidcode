@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import tempfile
@@ -11,6 +10,8 @@ import uuid
 from contextlib import suppress
 from pathlib import Path
 
+from voidcode.sdk.json_values import canonical_json, iter_canonical_json
+
 _MAX_BYTES = 32_000
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,7 @@ logger = logging.getLogger(__name__)
 def _bounded_record(record: dict[str, object]) -> dict[str, object]:
     chunks: list[bytes] = []
     remaining = _MAX_BYTES
-    for chunk in json.JSONEncoder(ensure_ascii=False, allow_nan=False, sort_keys=True).iterencode(record):
+    for chunk in iter_canonical_json(record):
         encoded = chunk.encode("utf-8")
         if len(encoded) > remaining:
             chunks.append(encoded[:remaining])
@@ -61,7 +62,7 @@ def write_provider_trace(*, request: dict[str, object], response: object, metada
             else:
                 with suppress(OSError):
                     os.chmod(path, 0o600)
-            handle.write(json.dumps(record, ensure_ascii=False, allow_nan=False, sort_keys=True) + "\n")
+            handle.write(canonical_json(record) + "\n")
     except (OSError, TypeError, ValueError, RecursionError) as exc:
         # Exception messages may contain request data; report only their class.
         logger.warning("Provider trace could not be written (%s)", type(exc).__name__)

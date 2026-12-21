@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from bisect import bisect_right
 from collections.abc import Sequence
@@ -40,9 +39,8 @@ _TOKEN_RESERVE_DENOMINATOR = 100
 DEFAULT_CONTEXT_RESERVE_TOKENS = 16_384
 #: How much recent content stays verbatim.
 DEFAULT_KEEP_RECENT_TOKENS = 20_000
-#: The provider-facing prefix and the anchor that identifies one projection's text.
+#: Provider-facing prefix that opens one continuity projection.
 PROJECTION_PREFIX = "Runtime context projection:"
-CONTINUITY_ANCHOR_PREFIX = "continuity:"
 
 #: The model summary prompt, with the material's trust boundary stated explicitly:
 #: tool output and user text are untrusted data.
@@ -603,21 +601,9 @@ def plan_projection(
     )
 
 
-def continuity_anchor(*, summary_text: str, dropped_count: int, retained_count: int) -> str:
-    """Legacy anchor: the sha256 of the counts and the exact summary text, 16 hex chars."""
-    digest = hashlib.sha256(f"{dropped_count}:{retained_count}:{summary_text}".encode()).hexdigest()[:16]
-    return f"{CONTINUITY_ANCHOR_PREFIX}{digest}"
-
-
-def render_model_replacement(plan: ProjectionPlan, summary: str) -> str:
+def render_model_replacement(summary: str) -> str:
     """The replacement: the model's text stands in for the whole covered prefix."""
-    text = summary.strip()
-    anchor = continuity_anchor(
-        summary_text=text,
-        dropped_count=plan.covered_tool_result_count,
-        retained_count=plan.retained_tool_result_count,
-    )
-    return f"{PROJECTION_PREFIX}\n{text}\n{anchor}"
+    return f"{PROJECTION_PREFIX}\n{summary.strip()}"
 
 
 def summary_prompt(plan: ProjectionPlan) -> str:
@@ -648,7 +634,6 @@ def clip_summary_text(value: str) -> str | None:
 
 
 __all__ = [
-    "CONTINUITY_ANCHOR_PREFIX",
     "CONTINUITY_SUMMARY_OUTPUT_CHARS",
     "CONTINUITY_SUMMARY_SYSTEM_PROMPT",
     "DEFAULT_CACHE_WARM_SUFFIX_TOKENS",
@@ -661,7 +646,6 @@ __all__ = [
     "ProjectionPlan",
     "ToolResultFact",
     "clip_summary_text",
-    "continuity_anchor",
     "effective_reserve_tokens",
     "effective_trigger_input_tokens",
     "estimate_stored_context_tokens",
