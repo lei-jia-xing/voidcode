@@ -6,6 +6,25 @@ Historical verification entries describe the tree at the time. References to the
 
 ## Unreleased
 
+### Batch O: Documentation sync, cancel gate closure, completion UX & test hygiene
+
+- **Cancel & boundary fixes**: closed non-composition parked `ask` and `approval` gates atomically in `cancel_session()` (`_lifecycle_cancel.py`), extracted shared `parked_ask_request_id()` in `core/execution.py` to fix `ASK_REQUESTED.request.request_id` lookup across `_lifecycle_cancel.py`, `deferred_cancellation.py`, and `foreground_composition.py`, and captured `had_batch` before `interrupt_batch` so the terminal commit no longer triggers `AskAnswerConflict` after writing `ASK_ANSWERED`. Narrowed 3 broad `except Exception: pass` sites (`transport/http.py`, `_cli_commands.py`, `tui/entrypoint.py`), immediately evicted zero-refcount stale digests on same-`(root, plugin_id)` cache insert (`core/plugins/_catalog.py`), and deferred `resource_read_cancel_plugin` gate import to `create_plugin()`.
+- **TUI & plugin UX**: added multi-argument completion (`/session archive|unarchive|prune-plan <id>`, `/export <fmt> <path>`, `/edit <path>`, `/thinking on|off|toggle`), `Ctrl+T` / `/thinking` expansion and history trace overlay, plugin slash command `{` JSON field-name completion (`input_catalog.py`, `completion.py`), and `todo` `edit` operation (rewriting task text or renaming phases while preserving task ids, status, and blockers).
+- **Test speed & hygiene**: cached plugin modules by content digest (`_PLUGIN_MODULE_CACHE`), lazy-imported `tree_sitter_language_pack`, woke local commit waiters immediately on stream cancel / `Core.close()`, layered `mise run test:unit` / `test:integration` tasks (`pytest -n 8`: `209.13s -> 121.06s`, then `92.01s` with `--dist loadgroup`), deduplicated `free_port()` (`tests/fixtures/network.py`) and `TuiPty` (`tests/fixtures/tui_pty.py`), and grouped `test_tui_monitor.py` `live_server` tests with `xdist_group` + `--dist loadgroup`.
+- **Docs sync**: updated `README.md`, `docs/testing.md`, `docs/command-ux.md`, and archived completed Batch F–N history from `src/voidcode/TODO.md` into this changelog.
+
+### Batch N: System tightening, contract unification & Option B rewind
+
+- **Option B `/rewind` simplification (schema v14)**: simplified rewind to root-session prefix fork only, removing `session_child_bindings`, cascading child cuts, `child_cuts`, `cancel_active`, and cross-branch `snapshots` causal merging (state v2). Old subagents stay read-only and isolated via `parent_session_id == session_id` and `is_descendant` checks; active source children/processes are surfaced read-only without implicit cancellation.
+- **Core/plugin defect fixes & convergence**: fixed `read("local://<subdir>")`, binary `read` guidance, `/handoff` `ToolEffect.NETWORK`, `todo` UTF-8 byte validation, single `lsp` `path_from_file_uri`, precompiled `command_validator` + `Registry()`, `sdk/_text.py` (`fuzzy_rank`, `truncate_utf8`), `capabilities/plugin_state.py` CAS helper, single `@` completion round, lazy `ManagedMcpManager`, single-call `join_child`, shared `core/processes/_background.py` helpers, and atomic `reload.py` revision persistence.
+- **Ergonomics & schema savings**: added statusline `ctx%`/`cache%`, `/diff` (`snapshots.diff`), unified `summarize_diff` payloads, `InteractiveApproval`/`InteractiveAsk`/`InteractiveForm`/`/effort` picker, and deferred 12 low-frequency bundled tools (including `get_goal`/`create_goal`, wire schema `43,454 -> 33,330` chars / `-23.3%`).
+
+### Batches F–J: Evals, vertical plugins, process transport & core slimming
+
+- **Docs & evals (F–G)**: archived early TODO history, aligned schema/plugin docs, added `evals/discovery_bench.py` and `evals/delegation_bench.py`, added read-only `conflict://` resource reader, differentiated `waiting_kind` (`"approval" | "ask"`), and wired `ViewAction(kind="switch_session")` + `@local://`/`@artifact://`/`@skill://` completion with lazy preview.
+- **Optional vertical plugins (H)**: added default-disabled `forge` (`pr://`, `issue://`, `ci://`), `browser` (Playwright + `console://`/`netlog://`), and `repo_map` (`sym://` via tree-sitter).
+- **Process transport & optional sandbox (I–J)**: added optional read timeout to `ServiceProcessTransport.read`, `persist_stdout=False` for browser screenshots, `include`/`exclude` filtering for `sym://` grep, `doctor --plugins`, optional native sandbox extension sharing `run_oneshot`, transaction-only background enqueueing, deduplicated resume authorization checks, and unified `fact_for_event` projections.
+
 ### O(1) request windows, startup, and hot paths
 
 - Replaced per-message `WindowSegment` arrays (and per-message `sha256` digests) in `PROVIDER_INTENT.request_window` with O(1)-bounded category buckets (`WindowBucket`), `reasoning_characters`, top-level `image_count`/`image_bytes` (`None` when unknown, never `0`), and per-tool aggregates (`WindowToolStats`). Over 150 turns, SQLite database size dropped from `20.9 MiB` to `2.01 MiB` (`-90.4%`). Removed `WindowSegment` and `WindowSegmentWire` with no compatibility shim (pre-release).

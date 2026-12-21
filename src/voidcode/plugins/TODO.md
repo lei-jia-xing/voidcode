@@ -4,7 +4,7 @@
 
 ## Batch I（已完成）
 
-浏览器进程超时、截图存储、`sym://` 搜索和插件依赖诊断见[主 TODO 的 Batch I](../TODO.md#batch-i进程通信与插件可用性)。
+浏览器进程超时、截图存储、`sym://` 搜索和插件依赖诊断见 [`docs/CHANGELOG.md`](../../../docs/CHANGELOG.md#batches-fj-evals-vertical-plugins-process-transport--core-slimming)。
 
 ## Batch F / G（已完成）
 
@@ -23,7 +23,7 @@
 
 ## Batch N · 契约统一与人体工学收紧
 
-> 总览与跨层收口见 [`../TODO.md`](../TODO.md#batch-n-系统收紧契约统一与体验修复)。无向后兼容包袱，直接收敛旧格式与重复实现。
+> 总览与跨层收口见 [`docs/CHANGELOG.md`](../../../docs/CHANGELOG.md#batch-n-system-tightening-contract-unification--option-b-rewind)。无向后兼容包袱，直接收敛旧格式与重复实现。
 
 ### 状态、配置与观察者统一
 

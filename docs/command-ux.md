@@ -62,7 +62,7 @@ Do not replace the catalog with a client-side list of plugin command names.
 The client-owned routes include `/session [id]`, `/new`, `/rewind [turn|last]`, `/model
 [provider/model]`, `/effort [level|off]`, `/permissions`, `/theme [name]`,
 `/palette`, `/edit [path]`, `/hotkeys`, `/trace`, `/thinking [on|off|toggle]`, `/copy`, `/export [md|markdown|jsonl] [path]`, and `/quit`.
-Use `/session archive [id]` to archive a settled branch and `/session unarchive [id]` to restore it. `/session --include-archived` includes archived branches in the picker.
+Use `/session archive [id]` to archive a settled branch, `/session unarchive [id]` to restore it, and `/session prune-plan [id]` to inspect pruning blockers. `/session --include-archived` includes archived branches in the picker. Multi-argument completion offers root session IDs (filtered by archive status) for `/session archive|unarchive|prune-plan <id>` and workspace paths for `/export <fmt> <path>` and `/edit <path>`.
 
 Bare
 `/rewind` lists committed user turns and forks back before the selected prompt into a new idle session (restoring that prompt and its attachments into the composer while keeping the original branch, its subagents, processes, and worktrees intact): Core reconstructs and `prepare_fork`-transforms root session plugin states from immutable `session_state_history`, drops pre-rewind `subagents` ownership so old child sessions stay isolated/read-only on the source branch, surfaces any post-cut `execute`/`network` irreversible effects, and shows a read-only reminder if the source branch still has active subagents or background processes. When state adjustments, active source-branch work, irreversible effects, or `snapshots`-tracked workspace files exist past the cut, `/rewind` previews them so the user can either undo parent-tracked workspace files safely (subagent writes stay outside tracked snapshots) or leave disk untouched; `/rewind <turn>` or `/rewind last` jumps directly to preview/fork, and CLI `voidcode session rewind --plan` previews effects as JSON without forking. Bare
@@ -71,7 +71,7 @@ applies and saves to `voidcode.toml`, `Esc` reverts); `/theme <name>` switches
 directly, `/trace` opens a read-only span timing, TTFT, `tok/s`, cost, and
 truncation-recovery overlay over `session.trace`, `/copy` browses and copies
 code blocks, diffs, or replies to OSC 52 clipboard, and `/export` writes the
-committed transcript as Markdown or JSONL without overwriting existing files. Artifact browsing stays on `Ctrl+O` (paging newest-first across session tool artifacts with `Tab`/`Shift+Tab`); image attachment uses
+committed transcript as Markdown or JSONL without overwriting existing files. Artifact browsing stays on `Ctrl+O` (paging newest-first across session tool artifacts with `Tab`/`Shift+Tab`); reasoning expansion toggles on `Ctrl+T` (with `/thinking` opening the full scrollable session reasoning trace); image attachment uses
 `Alt+I`/`Alt+V`, with `Alt+R` removing the last pending image, `Alt+P` opening the command palette, `Ctrl+G` editing the composer draft in `$VISUAL`/`$EDITOR`, `Alt+Up` withdrawing a queued follow-up, and `Alt+L` opening a live plugin view (customizable via
 `[tui.keys]`). `Esc` cancels active work. Live plugin views continue to refresh
 through admitted activity; they do not need an explicit `/views` request.

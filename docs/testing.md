@@ -168,9 +168,13 @@ mise run test:coverage
 
 `mise run test` and `mise run test:coverage` use eight xdist workers. Use the direct serial command below when debugging.
 
-Or run `pytest` directly:
-
 ```bash
+# Layered mise tasks
+mise run test:unit         # Fast unit suite (tests/unit -n 8)
+mise run test:integration  # Integration suite (tests/integration -n 8)
+mise run test              # Full suite (-n 8 --dist loadgroup, ~92s on 8 cores)
+
+# Or run pytest directly:
 # The whole suite in parallel with slow cases reported
 uv run python -X utf8 -m pytest -n 8 --durations=20
 

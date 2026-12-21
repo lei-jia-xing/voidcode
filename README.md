@@ -120,7 +120,7 @@ Every client dispatches commands from the admitted catalog. `entry` declares a s
 | `todo` | `/todo` (overlay with Add / Edit / Clear actions) |
 | `goal` | `/goal` (unified panel; `goal.set`/`edit`/`pause`/`resume`/`clear` via panel actions or canonical ID) |
 | `skills` | `/skills` (`skills.show` via panel / canonical ID) |
-| `snapshots` | `/snapshots` via `Alt+P` / canonical ID (`snapshots.preview`, `snapshots.restore`) |
+| `snapshots` | `/diff`, `/snapshots` via `Alt+P` / canonical ID (`snapshots.diff`, `snapshots.preview`, `snapshots.restore`) |
 | `providers` | `providers` / `providers.models` via canonical ID (TUI uses `/model`) |
 | `subagents` | `Alt+A` subagent monitor (`subagents.monitor`, `subagents.monitor.cancel`) |
 | `review` | `/review [focus]` |
@@ -130,9 +130,9 @@ Every client dispatches commands from the admitted catalog. `entry` declares a s
 | `mcp` | `/mcp [server]`, `/mcp prompts`, `/mcp prompt <prompt>` |
 | `user_shell` | `!<command>` (command ID `shell`, not a slash command) |
 
-In the TUI, local slash controls include `/session [id]`, `/new`, `/rewind [turn|last]`, `/model [provider/model]`, `/effort [level|off]`, `/theme [name]`, `/trace`, `/copy`, `/export [md|jsonl] [path]`, and `/quit` (`/views`, `/permissions`, `/hotkeys`, and `/edit` live in the `Alt+P` palette and keybindings). `/thinking` is not an alias. Type `/` for suggestions, or type `@path` for workspace completion.
+In the TUI, local slash controls include `/session [id|--include-archived|search <query>|archive [id]|unarchive [id]|prune-plan [id]]`, `/new`, `/rewind [turn|last]`, `/model [provider/model]`, `/effort [level|off]`, `/theme [name]`, `/trace`, `/thinking [on|off|toggle]`, `/copy`, `/export [md|markdown|jsonl] [path]`, and `/quit` (`/views`, `/permissions`, `/hotkeys`, and `/edit` live in the `Alt+P` palette and keybindings). `/thinking` toggles inline reasoning expansion or opens the session reasoning trace (use `/effort` for reasoning level). Type `/` for suggestions (including multi-argument completion for `/session`, `/export`, and `/edit`), or type `@path` for workspace completion.
 
-Keyboard controls remain available: `Alt+P` opens the command palette, `Ctrl+G` opens `$EDITOR` on the draft, `Ctrl+O` browses session tool artifacts, `Alt+I` attaches local images, `Alt+V` attaches a clipboard image, and `Alt+R` removes pending images; Esc dismisses completion or cancels an active run. Live status views may render inline instead; forms and choices do not auto-mount. `voidcode rpc views` remains an explicit client operation. The status line shows progress, cost/speed, errors, and gates without full session hashes.
+Keyboard controls remain available: `Alt+P` opens the command palette, `Ctrl+G` opens `$EDITOR` on the draft, `Ctrl+O` browses session tool artifacts, `Ctrl+T` toggles inline reasoning expansion, `Alt+I` attaches local images, `Alt+V` attaches a clipboard image, and `Alt+R` removes pending images; Esc dismisses completion or cancels an active run. Live status views may render inline instead; forms and choices do not auto-mount. `voidcode rpc views` remains an explicit client operation. The status line shows progress, cost/speed, errors, and gates without full session hashes.
 
 ## Architecture
 

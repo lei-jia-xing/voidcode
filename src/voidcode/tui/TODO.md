@@ -16,7 +16,7 @@
 
 ## Batch N · 真实缺陷与交互收紧
 
-> 总览与跨层收口见 [`../TODO.md`](../TODO.md#batch-n-系统收紧契约统一与体验修复)。
+> 总览与跨层收口见 [`docs/CHANGELOG.md`](../../../docs/CHANGELOG.md#batch-n-system-tightening-contract-unification--option-b-rewind)。
 
 ### 立刻修复的缺陷与误导提示
 
