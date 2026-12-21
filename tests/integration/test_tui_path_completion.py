@@ -154,7 +154,7 @@ def test_remote_completion_is_server_workspace_relative(remote: tuple[str, Path]
         _settle(app, lambda: bool(app.composer.completion))
         # The client's own working directory is the repository; none of its
         # entries may leak into a remote workspace listing.
-        assert app.composer.completion == ("server-dir/", "remote-only.txt", "voidcode.toml")
+        assert app.composer.completion == ("server-dir/", "remote-only.txt", "voidcode.toml", "local://", "artifact://", "skill://")
         assert "pyproject.toml" not in app.composer.completion
 
         nested = workspace / "server-dir" / "deep"
