@@ -41,10 +41,11 @@
   - [x] 修复 [`InteractiveApproval`](view_overlays.py#L572-L583) diff 预览不再隐藏非 diff 参数（仅省略被预览覆盖的 `path`/`oldString`/`newString`/`edits` 与等同于 `preview.after` 的 `content`）。
   - [x] [`_diff_render.py`](_diff_render.py) 已支持单文件与多文件 `files[]` diff card（接通 `range_edit` 与多文件 `ast_grep_replace`）。
   - [x] 澄清队列提示文案为 `"· after run · Alt+Up edit"`（Core 仅在当前 run 结束后执行 follow-up，无批间 steer）。
-  - [ ] 暂缓 · 新交互视图：`render_thinking(..., collapsed=False)` 展开切换与一键 `/diff` / `Alt+D` 浮层待明确交互需求再议。
+  - [x] **一键 `/diff` 视图**：通过插件命令 [`snapshots.diff`](../plugins/snapshots/snapshots_plugin.py)（`SlashEntry(("diff",))`）提供，无客户端命令表耦合（`alt+d` 保留给 composer `delete-word-forward`）。
+  - [ ] 暂缓 · `render_thinking(..., collapsed=False)` 展开切换（受限于内联 scrollback 一次性提交模型，无 alt-screen 重绘缓冲）。
 
 ### 浮层、审批与表单修复
 
-- [x] **修复 `InteractiveApproval`（分页/换行/去重复 JSON）**（[`view_overlays.py`](view_overlays.py#L484-L624)）：`pageUp`/`pageDown`/`space` 改为按 `body_budget` 翻页、结构化 diff 预览下省略重复 JSON `arguments`、提示栏按终端宽度自动换行。（`[s]` 二次确认、字素簇退格、`reason_input` 滚动指示与 `frame_overlay_panel` 统一样式保留待续。）
-- [x] **修复 `InteractiveAsk` 空选项崩溃与上下文/标签渲染**（[`view_forms.py`](view_forms.py#L294-L455)）：防护空 `options` 取模/索引崩溃、渲染 `request.context`/`request.media`/`AskMultiSelect.context`、单选显示标签与选项列表、统一 `[X] true`/`[ ] false`/`[ ] unset` 与键位提示；`InteractiveForm.render_rows` 支持转发 `max_rows`。（长表单滚动与光标移动/字素簇退格保留待续。）
+- [x] **修复 `InteractiveApproval`（分页/换行/去重复 JSON/防误触/字素退格）**（[`view_overlays.py`](view_overlays.py)）：`pageUp`/`pageDown`/`space` 按 `body_budget` 翻页、仅省略被 diff 预览覆盖的参数、`[s]` 整会话授权增加二次确认（`[s/Enter] confirm · [Esc] cancel`）、`reason_input` 改用 `grapheme_spans` 退格并加 `«` 溢出滚动指示。
+- [x] **修复 `InteractiveAsk` 与 `InteractiveForm` 长表单滚动**（[`view_forms.py`](view_forms.py)）：`InteractiveAsk` 防护空 `options` 并完整渲染上下文/媒体/标签；`InteractiveForm` 按 `max_rows` 跟随焦点纵向滚动并预留 `↑`/`↓` 溢出指示行。
 - [x] **修复 `InteractiveMarkdown` 与自动表单**（[`view_overlays.py`](view_overlays.py#L184-L204)、[`command_actions.py`](command_actions.py#L469-L522)）：`actions` 为空时不再预留动作行/提示并转发 `max_rows`；自动表单支持 `anyOf`/nullable 与 `enum`，遇到仍无法表单化的必填 schema 时明确报错而非静默空 `{}` 调用。

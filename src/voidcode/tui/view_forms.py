@@ -63,6 +63,7 @@ class InteractiveForm:
         # can be omitted, cleared (null) or explicitly set at submit time.
 
         self.active_index = 0
+        self.scroll_offset = 0
         self.dirty_fields: set[str] = set()
         self.validation_error: str | None = None
 
@@ -182,7 +183,30 @@ class InteractiveForm:
             "Enter/Tab next · Ctrl+S submit · Esc cancel\n\n",
             style=resolved.style(tone_slot or "dim", color=fg, background=bg),
         )
-        for i, field in enumerate(self.view.fields):
+        total_fields = len(self.view.fields)
+        if max_rows is not None and total_fields > 0:
+            header_lines = (1 if self.load_error else 0) + (1 if self.validation_error else 0) + 2 + (2 if panel_box is not None else 0)
+            window_size = max(1, max_rows - header_lines)
+            if total_fields > window_size:
+                # Reserve space for up/down overflow markers so the active field stays visible.
+                window_size = max(1, window_size - 2)
+                if self.active_index < self.scroll_offset:
+                    self.scroll_offset = self.active_index
+                elif self.active_index >= self.scroll_offset + window_size:
+                    self.scroll_offset = self.active_index - window_size + 1
+                self.scroll_offset = min(self.scroll_offset, total_fields - window_size)
+                end_index = min(total_fields, self.scroll_offset + window_size)
+            else:
+                self.scroll_offset = 0
+                end_index = total_fields
+        else:
+            self.scroll_offset = 0
+            end_index = total_fields
+
+        if self.scroll_offset > 0:
+            text.append(f"  ↑ {self.scroll_offset} more above\n", style=resolved.style("dim"))
+        for i in range(self.scroll_offset, end_index):
+            field = self.view.fields[i]
             name = field.name
             label = escape_terminal_controls(field.label)
             ftype = field.field_type
@@ -227,6 +251,9 @@ class InteractiveForm:
                         text.append(f"    | {line}\n", style=value_style)
             else:
                 text.append(f"'{val}'\n", style=resolved.style("warning") if is_active else resolved.style("dim"))
+
+        if end_index < total_fields:
+            text.append(f"  ↓ {total_fields - end_index} more below\n", style=resolved.style("dim"))
 
         return frame_overlay_panel(
             text,

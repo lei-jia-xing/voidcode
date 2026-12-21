@@ -499,10 +499,19 @@ class InteractiveApproval:
         self.scoped_pattern: str | None = suggest_scoped_policy_pattern(self.arguments)
         self.scroll = 0
         self._page_step = 10
+        self.confirm_session_grant: bool = False
         self.reason_mode: bool = False
         self.reason_input: str = ""
 
     def handle_key(self, key: Key) -> ApprovalDecided | None:
+        if self.confirm_session_grant:
+            if key.name in ("s", "enter", "return"):
+                self.confirm_session_grant = False
+                return ApprovalDecided(request_id=self.request_id, decision="allow", grant_session_policy=True)
+            if key.name in ("esc", "escape", "n", "d"):
+                self.confirm_session_grant = False
+            return None
+
         if self.reason_mode:
             if key.name in ("esc", "escape"):
                 self.reason_mode = False
@@ -512,7 +521,9 @@ class InteractiveApproval:
                 reason = self.reason_input.strip() or "denied by user"
                 return ApprovalDecided(request_id=self.request_id, decision="deny", reason=reason)
             if key.name == "backspace":
-                self.reason_input = self.reason_input[:-1]
+                spans = grapheme_spans(self.reason_input)
+                if spans:
+                    self.reason_input = self.reason_input[: spans[-1][0]]
                 return None
             if key.text:
                 self.reason_input += key.text
@@ -539,7 +550,8 @@ class InteractiveApproval:
                 grant_policy_pattern=self.scoped_pattern,
             )
         if key.name == "s":
-            return ApprovalDecided(request_id=self.request_id, decision="allow", grant_session_policy=True)
+            self.confirm_session_grant = True
+            return None
         if key.name == "r":
             self.reason_mode = True
             self.reason_input = ""
@@ -596,9 +608,30 @@ class InteractiveApproval:
                         color_system=resolved.color_system,
                     )
                 )
-        if self.reason_mode:
+        if self.confirm_session_grant:
+            prompt = f"  Grant session-wide allow for tool '{escape_terminal_controls(self.tool_name)}'? [s/Enter] confirm · [Esc] cancel"
             action_rows = render_lines(
-                Text(f"  Denial reason: {escape_terminal_controls(self.reason_input)}█", style=resolved.style("warning")),
+                Text(prompt, style=resolved.style("warning", bold=True)),
+                width,
+                theme=resolved.rich_theme(),
+                color_system=resolved.color_system,
+            )
+        elif self.reason_mode:
+            clean_reason = escape_terminal_controls(self.reason_input)
+            reason_budget = max(12, width - 20)
+            if visible_width(clean_reason) > reason_budget:
+                spans = grapheme_spans(clean_reason)
+                kept = ""
+                for start, _end in reversed(spans):
+                    candidate = clean_reason[start:]
+                    if visible_width(candidate) > reason_budget - 1:
+                        break
+                    kept = candidate
+                shown_reason = f"«{kept}"
+            else:
+                shown_reason = clean_reason
+            action_rows = render_lines(
+                Text(f"  Denial reason: {shown_reason}█", style=resolved.style("warning")),
                 width,
                 theme=resolved.rich_theme(),
                 color_system=resolved.color_system,

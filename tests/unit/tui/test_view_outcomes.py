@@ -174,3 +174,16 @@ def test_ask_context_and_labels_markdown_without_actions_and_approval_paging() -
     assert approval.scroll > 1
     approval.handle_key(Key("pageUp"))
     assert approval.scroll == 0
+
+
+def test_interactive_form_scrolls_to_keep_active_field_visible() -> None:
+    fields = tuple(FormField(name=f"f{i}", label=f"Field {i}", required=False) for i in range(10))
+    form = InteractiveForm(FormViewData(fields=fields, action="demo.save"))
+    top_text = "\n".join(form.render_rows(60, max_rows=7))
+    assert "Field 0" in top_text
+    assert "more below" in top_text
+    for _ in range(9):
+        form.handle_key(Key("down"))
+    bottom_text = "\n".join(form.render_rows(60, max_rows=7))
+    assert "Field 9" in bottom_text
+    assert "more above" in bottom_text

@@ -1286,7 +1286,22 @@ def test_approval_keys_decide_without_truncation_path() -> None:
     approval = InteractiveApproval(gate)
     assert approval.handle_key(Key("a")) == ApprovalDecided(request_id="r1", decision="allow")
     assert approval.handle_key(Key("enter")) == ApprovalDecided(request_id="r1", decision="allow")
-    assert approval.handle_key(Key("s")) == ApprovalDecided(request_id="r1", decision="allow", grant_session_policy=True)
+    assert approval.handle_key(Key("s")) is None
+    assert approval.confirm_session_grant is True
+    assert "Grant session-wide allow" in "\n".join(approval.render_rows(100))
+    assert approval.handle_key(Key("esc")) is None
+    assert approval.confirm_session_grant is False
+    assert approval.handle_key(Key("s")) is None
+    assert approval.handle_key(Key("enter")) == ApprovalDecided(request_id="r1", decision="allow", grant_session_policy=True)
+    # Grapheme backspace removes a combining character cluster in one step and long input shows overflow marker.
+    approval.handle_key(Key("r"))
+    approval.reason_input = "ok " + "e\u0301"
+    approval.handle_key(Key("backspace"))
+    assert approval.reason_input == "ok "
+    approval.reason_input = "very-long-reason-" * 5
+    reason_rendered = "\n".join(approval.render_rows(40))
+    assert "«" in reason_rendered
+    approval.handle_key(Key("esc"))
     assert approval.handle_key(Key("d")) == ApprovalDecided(request_id="r1", decision="deny")
     assert approval.handle_key(Key("esc")) == ApprovalDecided(request_id="r1", decision="deny")
     assert approval.handle_key(Key("down")) is None

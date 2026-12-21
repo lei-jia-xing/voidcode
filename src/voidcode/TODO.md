@@ -143,7 +143,7 @@ Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 
 ### N2 · 高价值体验补齐
 
 - [x] **状态栏常驻上下文水位与缓存命中率**：[`statusline.py`](tui/statusline.py) 与 [`model_usage.py`](projections/model_usage.py) / [`HeadHydration`](sdk/_client_frames.py) 已常驻 `ctx%` 与可选 `cache%`。
-- [ ] **一键本轮 Diff 浮层（`/diff` / `Alt+D`）**：暂缓；`snapshots` 已提供 `/snapshots`、`snapshots.preview`、`snapshots.restore`，独立实时 diff 浮层需额外读取 CAS pre-image 并处理二进制/截断/冲突策略，待明确需求再议。
+- [x] **一键本轮 Diff 浮层（`/diff`）**：[`snapshots`](plugins/snapshots/snapshots_plugin.py) 已新增 `snapshots.diff`（`entry=SlashEntry(("diff",))`），读取 CAS pre-image 并复用 [`summarize_diff`](capabilities/files/paths.py) / `ui.diff` 渲染 unified diff 与恢复动作（`alt+d` 保留给 composer `delete-word-forward` 不抢占）。
 - [x] **统一 Diff payload 契约（`edit` / `range_edit` / `ast_grep_replace` / `lsp_apply`）**：[`ast_grep/replace_tool.py`](plugins/ast_grep/replace_tool.py) 与 [`lsp/edits.py`](plugins/lsp/edits.py) 均已复用 [`summarize_diff`](capabilities/files/paths.py) 输出 `diff`/`additions`/`deletions`（`files[]`），[`tui/_diff_render.py`](tui/_diff_render.py) 按形状统一渲染单文件与多文件 diff card。
 - [x] **补齐 `shell_exec` 失败诊断与 `.voidcode/agents` 发现**：详见 [`plugins/TODO.md`](plugins/TODO.md#batch-n-契约统一与人体工学收紧)。
 - [x] **补齐 `InteractiveApproval` / `InteractiveAsk` / `InteractiveForm` / `/effort` picker**：详见 [`tui/TODO.md`](tui/TODO.md#batch-n-真实缺陷与交互收紧)（思考过程展开切换等可选增强见同文档暂缓说明）。
