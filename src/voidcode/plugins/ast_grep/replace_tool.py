@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import difflib
 from pathlib import Path
 from typing import Any, ClassVar
 
-from voidcode.capabilities.files.paths import MAX_MUTATION_CONTENT_BYTES
+from voidcode.capabilities.files.paths import MAX_MUTATION_CONTENT_BYTES, summarize_diff
 from voidcode.capabilities.tool_errors import expected_failures, raise_tool_diagnostic
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
@@ -183,14 +182,12 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
                 ),
             )
         diff: str | None = None
+        additions = deletions = 0
         if target.original_text is not None and final.original_text is not None:
-            diff = "".join(
-                difflib.unified_diff(
-                    target.original_text.splitlines(keepends=True),
-                    final.original_text.splitlines(keepends=True),
-                    fromfile=f"a/{display_path}",
-                    tofile=f"b/{display_path}",
-                )
+            diff, additions, deletions = summarize_diff(
+                path=display_path,
+                before=target.original_text,
+                after=final.original_text,
             )
         reported = _parse_applied_count(applied.stdout)
         if reported is not None and reported != len(matches):
@@ -222,6 +219,8 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
         }
         if diff is not None:
             body["diff"] = diff
+            body["additions"] = additions
+            body["deletions"] = deletions
         else:
             body["diff_omitted"] = f"target exceeds the {MAX_MUTATION_CONTENT_BYTES // 1024} KiB diff budget"
         return ToolSuccess(
@@ -419,14 +418,14 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
                 "byte_count": final.byte_count,
             }
             if target.original_text is not None and final.original_text is not None and final.source_hash != target.source_hash:
-                entry["diff"] = "".join(
-                    difflib.unified_diff(
-                        target.original_text.splitlines(keepends=True),
-                        final.original_text.splitlines(keepends=True),
-                        fromfile=f"a/{target.display_path}",
-                        tofile=f"b/{target.display_path}",
-                    )
+                file_diff, file_adds, file_dels = summarize_diff(
+                    path=target.display_path,
+                    before=target.original_text,
+                    after=final.original_text,
                 )
+                entry["diff"] = file_diff
+                entry["additions"] = file_adds
+                entry["deletions"] = file_dels
             elif final.source_hash != target.source_hash:
                 entry["diff_omitted"] = f"target exceeds the {MAX_MUTATION_CONTENT_BYTES // 1024} KiB diff budget"
             file_entries.append(entry)

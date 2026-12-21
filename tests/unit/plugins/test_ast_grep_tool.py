@@ -576,6 +576,8 @@ def test_replace_success_reports_hash_bound_change_and_diff(tmp_path: Path) -> N
     assert payload["final_hash"] == hashlib.sha256(services.target.read_bytes()).hexdigest()
     assert payload["byte_count"] == len(b"bar()\n")
     assert "diff" in payload
+    assert payload["additions"] == 1
+    assert payload["deletions"] == 1
     assert len(result.changes) == 1
     assert result.changes[0].path == "sample.py"
     assert result.changes[0].content_hash == payload["final_hash"]

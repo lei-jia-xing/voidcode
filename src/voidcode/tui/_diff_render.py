@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import difflib
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from rich.style import Style
 from rich.text import Text
@@ -226,18 +226,7 @@ def _append_unified_diff(
         idx += 1
 
 
-def _render_diff_body(body: ToolBody | None, width: int, styles: Styles) -> list[str] | None:
-    """Single-file edit semantics as a distinct diff card, or None without complete shape.
-
-    Shape dispatch only (path/diff/additions/deletions with strict types): no
-    tool-name guessing, no plugin imports. Visual styling highlights +/- counts,
-    omits redundant ---/+++ file headers already named on the card header, and
-    anchors each row with a thin guide/change rail so diffs read cleanly apart
-    from the tool invocation header above them.
-    """
-    if body is None:
-        return None
-    payload = body.as_payload()
+def _render_single_diff_card(payload: Mapping[str, object], width: int, styles: Styles) -> list[str] | None:
     path = payload.get("path")
     diff_text = payload.get("diff")
     additions = payload.get("additions")
@@ -278,6 +267,31 @@ def _render_diff_body(body: ToolBody | None, width: int, styles: Styles) -> list
         gutter_prefix=True,
     )
     return render_lines(card, width, theme=styles.rich_theme(), color_system=styles.color_system)
+
+
+def _render_diff_body(body: ToolBody | None, width: int, styles: Styles) -> list[str] | None:
+    """Single- or multi-file edit semantics as diff cards, or None without complete shape.
+
+    Shape dispatch only (path/diff/additions/deletions or files[] entries with the
+    same shape): no tool-name guessing, no plugin imports.
+    """
+    if body is None:
+        return None
+    payload = body.as_payload()
+    single = _render_single_diff_card(payload, width, styles)
+    if single is not None:
+        return single
+    files = payload.get("files")
+    if not isinstance(files, (list, tuple)) or not files:
+        return None
+    rows: list[str] = []
+    for entry in files:
+        if not isinstance(entry, Mapping):
+            continue
+        card = _render_single_diff_card(entry, width, styles)
+        if card is not None:
+            rows.extend(card)
+    return rows or None
 
 
 def render_diff(data: DiffViewData, width: int, styles: Styles | None = None) -> list[str]:

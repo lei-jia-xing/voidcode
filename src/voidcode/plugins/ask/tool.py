@@ -22,8 +22,8 @@ from voidcode.sdk.views import ChoiceOption, FormField, FormFieldType
 
 
 class _AskChoice(Arguments):
-    id: str
-    label: str
+    id: str = Field(description="Stable option identifier returned in answers.")
+    label: str = Field(description="Human-readable label shown to the user.")
     recommended: bool = Field(
         default=False,
         description="Mark at most one option per question as the recommended preselected choice.",
@@ -37,11 +37,11 @@ def _single_recommended(options: list[_AskChoice] | None) -> None:
 
 class _AskFieldQuestion(Arguments):
     kind: Literal["field"]
-    name: str
-    label: str
-    field_type: FormFieldType = "text"
-    required: bool = True
-    options: list[_AskChoice] | None = None
+    name: str = Field(description="Unique answer key returned under answers.")
+    label: str = Field(description="Question prompt shown to the user.")
+    field_type: FormFieldType = Field(default="text", description="Input kind: text, integer, boolean, or select.")
+    required: bool = Field(default=True, description="Whether the user must provide an answer.")
+    options: list[_AskChoice] | None = Field(default=None, description="Choices for a single-select question.")
 
     @model_validator(mode="after")
     def _check_recommended(self) -> _AskFieldQuestion:
@@ -51,13 +51,13 @@ class _AskFieldQuestion(Arguments):
 
 class _AskMultiSelect(Arguments):
     kind: Literal["multi"]
-    name: str
-    label: str
-    options: list[_AskChoice]
-    required: bool = True
-    min_selections: int = 0
-    max_selections: int | None = None
-    context: str | None = None
+    name: str = Field(description="Unique answer key returned under answers.")
+    label: str = Field(description="Question prompt shown to the user.")
+    options: list[_AskChoice] = Field(description="Selectable choices (at least one).")
+    required: bool = Field(default=True, description="Whether the user must submit this question.")
+    min_selections: int = Field(default=0, description="Minimum number of selected option ids.")
+    max_selections: int | None = Field(default=None, description="Optional maximum number of selected option ids.")
+    context: str | None = Field(default=None, description="Optional short helper text displayed under the question.")
 
     @model_validator(mode="after")
     def _check_recommended(self) -> _AskMultiSelect:
@@ -69,22 +69,22 @@ _AskQuestionArgs = Annotated[_AskFieldQuestion | _AskMultiSelect, Field(discrimi
 
 
 class _AskContext(Arguments):
-    view_type: AskContextKind
-    data: dict[str, object]
+    view_type: AskContextKind = Field(description="Declarative view kind rendered above the questions.")
+    data: dict[str, object] = Field(description="Payload matching the selected view_type.")
 
 
 class _AskMedia(Arguments):
-    sha256: str
-    bytes: int
-    media_type: str
+    sha256: str = Field(description="SHA-256 hex digest of an existing session artifact.")
+    bytes: int = Field(description="Exact byte length of the stored artifact.")
+    media_type: str = Field(description="Exact MIME type of the stored artifact.")
 
 
 class _AskArguments(Arguments):
-    title: str
-    questions: list[_AskQuestionArgs]
-    context: list[_AskContext] = Field(default_factory=list)
-    media: list[_AskMedia] = Field(default_factory=list)
-    timeout_ms: int | None = None
+    title: str = Field(description="Short heading summarizing why user input is needed.")
+    questions: list[_AskQuestionArgs] = Field(description="One or more structured questions to present together.")
+    context: list[_AskContext] = Field(default_factory=list, description="Optional declarative context blocks shown before the form.")
+    media: list[_AskMedia] = Field(default_factory=list, description="Optional stored artifact media references to attach.")
+    timeout_ms: int | None = Field(default=None, description="Optional timeout in milliseconds before the ask expires.")
 
 
 _ASK_INPUT_SCHEMA: Mapping[str, object] = {"type": "object", **TypeAdapter(_AskArguments).json_schema()}

@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from voidcode.capabilities.context_queries import CompactionTotals, PrePruneStats
 from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
-from voidcode.sdk.arguments import NoArguments
+from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.hooks import ContextOverflowContext, PluginFact, RunFinishedFact, UsageFact
 from voidcode.sdk.invocation import ToolContext
@@ -267,7 +267,7 @@ def _read_window(services: HistoryServices) -> tuple[tuple[ContextRecord, ...], 
         after_sequence = next_after
 
 
-def _replacement_text(services: ToolServices, plan: ProjectionPlan) -> str:
+def _replacement_text(services: ToolServices, plan: ProjectionPlan, *, focus: str | None = None) -> str:
     """The replacement: the model's summary, or a loud failure when it cannot be produced.
 
     A failed, blank, or unshrinkable answer raises ``ValueError``: there is no second lane to
@@ -275,7 +275,7 @@ def _replacement_text(services: ToolServices, plan: ProjectionPlan) -> str:
     carries no timeout argument, so the core's RPC timeout is the only bound available.)
     """
     role_model = resolve_role_model(services, "compaction", "smol")
-    answer = clip_summary_text(services.model_query(summary_prompt(plan), model=role_model))
+    answer = clip_summary_text(services.model_query(summary_prompt(plan, focus=focus), model=role_model))
     if answer is None:
         raise ValueError("the model summary was blank")
     replacement = render_model_replacement(answer)
@@ -309,6 +309,7 @@ def apply_projection(
     reached_end: bool,
     measured_input_tokens: int | None,
     keep_recent_tokens_override: int | None = None,
+    focus: str | None = None,
 ) -> ProjectionOutcome:
     """Plan, guard, summarize, declare and record one projection.
 
@@ -325,7 +326,7 @@ def apply_projection(
     )
     if plan is None:
         return ProjectionOutcome(status="noop", reason="nothing_new_to_cover", measured_input_tokens=measured_input_tokens)
-    replacement = _replacement_text(services, plan)
+    replacement = _replacement_text(services, plan, focus=focus)
     replacement_bytes = len(replacement.encode("utf-8"))
     services.project_window(
         covered_from_sequence=plan.covered_from_sequence,
@@ -592,10 +593,14 @@ def _compact_receipt(*, output: str, data: CompactReceipt) -> CommandResult:
     )
 
 
-class CompactCommand(PydanticCommand[NoArguments]):
+class _CompactArguments(Arguments):
+    focus: str | None = Field(default=None, max_length=2000, description="Optional details or constraints to preserve in the summary.")
+
+
+class CompactCommand(PydanticCommand[_CompactArguments]):
     """``/compact``: project the covered prefix on demand and report the core's accounting."""
 
-    args_model = NoArguments
+    args_model = _CompactArguments
 
     def __init__(self, config: CompactionConfig, *, on_update: Callable[[str], None] | None = None) -> None:
         self._config = config
@@ -609,8 +614,8 @@ class CompactCommand(PydanticCommand[NoArguments]):
         busy_gate=True,
     )
 
-    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = (args, invocation)
+    def invoke_args(self, args: _CompactArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+        _ = invocation
         state, version = _store(services).load()
         events, reached_end = _read_window(services)
         if not events:
@@ -632,6 +637,7 @@ class CompactCommand(PydanticCommand[NoArguments]):
             events=events,
             reached_end=reached_end,
             measured_input_tokens=measured_input,
+            focus=args.focus,
         )
         if outcome.status == "projected":
             if self._on_update is not None:

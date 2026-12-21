@@ -783,6 +783,12 @@ def test_summary_prompt_stays_inside_the_model_query_bound() -> None:
     assert prompt.startswith(CONTINUITY_SUMMARY_SYSTEM_PROMPT)
 
 
+def test_summary_prompt_includes_optional_focus() -> None:
+    prompt = summary_prompt(_plan(), focus="keep API types")
+    assert "Caller focus" in prompt
+    assert "keep API types" in prompt
+
+
 def test_model_replacement_is_a_pure_function_of_the_summary() -> None:
     text = render_model_replacement("SUMMARY")
     assert text == f"{PROJECTION_PREFIX}\nSUMMARY"

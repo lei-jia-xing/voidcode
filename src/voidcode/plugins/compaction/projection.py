@@ -606,7 +606,7 @@ def render_model_replacement(summary: str) -> str:
     return f"{PROJECTION_PREFIX}\n{summary.strip()}"
 
 
-def summary_prompt(plan: ProjectionPlan) -> str:
+def summary_prompt(plan: ProjectionPlan, *, focus: str | None = None) -> str:
     """The one-shot summary request: the system instruction, then the bounded covered material.
 
     ``services.model_query`` carries a single prompt (no separate system role), so the legacy
@@ -614,6 +614,9 @@ def summary_prompt(plan: ProjectionPlan) -> str:
     truncated sample is disclosed rather than presented as the full covered prefix.
     """
     head = f"{CONTINUITY_SUMMARY_SYSTEM_PROMPT}\n\n"
+    clean_focus = focus.strip() if focus else ""
+    if clean_focus:
+        head += f"Caller focus (preserve details relevant to this request):\n{clean_focus}\n\n"
     if plan.summary_truncated:
         head += (
             "The transcript below is a bounded, representative sample of the covered prefix: "
@@ -622,6 +625,8 @@ def summary_prompt(plan: ProjectionPlan) -> str:
         )
     material = "\n\n".join(plan.summary_material)[:_CONTINUITY_SUMMARY_INPUT_CHARS]
     room = MODEL_QUERY_MAX_BYTES - len(head.encode("utf-8"))
+    if room <= 0:
+        raise ValueError("compaction summary instructions and focus exceed the model query limit")
     encoded = material.encode("utf-8")
     if len(encoded) > room:
         material = encoded[:room].decode("utf-8", errors="ignore")

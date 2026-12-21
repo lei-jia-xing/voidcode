@@ -261,3 +261,19 @@ def test_edit_card_flows_through_transcript_harness() -> None:
     assert "Edit applied successfully." in text
     assert "Diff: src/foo.py (+1 -1)" in text
     assert "-const a = 1;" in text and "+const a = 2;" in text
+
+
+def test_multi_file_diff_cards_render_from_files_shape() -> None:
+    body = OpaqueToolBody(
+        {
+            "files": [
+                {"path": "a.py", "diff": "--- a.py\n+++ a.py\n@@ -1 +1 @@\n-old_a\n+new_a\n", "additions": 1, "deletions": 1},
+                {"path": "b.py", "diff": "--- b.py\n+++ b.py\n@@ -1 +1 @@\n-old_b\n+new_b\n", "additions": 1, "deletions": 1},
+            ]
+        }
+    )
+    result = ToolSuccess("ast_grep_replace", TextOutput(text="Applied."), body=body)
+    text = "\n".join(PLAIN.sub("", row) for row in render_tool_result(result, 100, Styles(None)))
+    assert "Diff: a.py (+1 -1)" in text
+    assert "Diff: b.py (+1 -1)" in text
+    assert "-old_a" in text and "+new_b" in text
