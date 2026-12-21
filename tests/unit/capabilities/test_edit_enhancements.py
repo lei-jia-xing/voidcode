@@ -103,3 +103,30 @@ def test_edit_preserves_an_in_progress_change_and_reports_its_actual_hash(tmp_pa
     assert res.body is not None
     assert res.body.as_payload()["content_hash"] == _sha256(target)
     assert "warnings" not in res.body.as_payload()
+
+
+def test_edit_reports_match_lines_and_near_match_guidance(tmp_path: Path) -> None:
+    target = tmp_path / "sample.py"
+    target.write_text("alpha = 1\nbeta = 2\nalpha = 1\n    indented = True\n", encoding="utf-8")
+
+    ambiguous = EditTool().invoke(
+        ToolCall(tool_name="edit", arguments={"path": "sample.py", "oldString": "alpha = 1", "newString": "alpha = 9"}),
+        context=_context(tmp_path),
+        services=_NoopServices(),
+    )
+    assert isinstance(ambiguous, ToolFailure)
+    assert ambiguous.diagnostics is not None
+    assert ambiguous.diagnostics.details is not None
+    assert ambiguous.diagnostics.details["match_lines"] == (1, 3)
+    assert "1, 3" in ambiguous.error
+
+    near = EditTool().invoke(
+        ToolCall(tool_name="edit", arguments={"path": "sample.py", "oldString": "\tindented = True", "newString": "\tindented = False"}),
+        context=_context(tmp_path),
+        services=_NoopServices(),
+    )
+    assert isinstance(near, ToolFailure)
+    assert near.diagnostics is not None
+    assert near.diagnostics.details is not None
+    assert near.diagnostics.details["near_match_lines"] == (4,)
+    assert "line(s) 4" in (near.diagnostics.guidance or "")

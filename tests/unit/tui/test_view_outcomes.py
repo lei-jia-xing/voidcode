@@ -119,3 +119,58 @@ def test_ask_multiselect_toggles_with_x_and_approval_reason_exits_on_esc() -> No
     assert approval.handle_key(Key("esc")) is None
     assert approval.reason_mode is False
     assert approval.reason_input == ""
+
+
+def test_ask_context_and_labels_markdown_without_actions_and_approval_paging() -> None:
+    from voidcode.sdk.tools import ApprovalDiffPreview, ToolCall
+    from voidcode.sdk.views import FormField, MarkdownViewData
+    from voidcode.tui.gates import ApprovalGate
+    from voidcode.tui.views import InteractiveApproval, InteractiveMarkdown
+
+    # Single-select renders option label + options list and AskMultiSelect renders context.
+    ask_overlay = InteractiveAsk(
+        AskRequest(
+            request_id="ask-ctx",
+            session_id="s1",
+            revision_id="rev-1",
+            owner="core",
+            title="Pick",
+            questions=(
+                FormField(name="env", label="Environment", options=(ChoiceOption(id="prod", label="Production"),)),
+                AskMultiSelect(name="tags", label="Tags", options=(ChoiceOption(id="a", label="Alpha"),), required=False, context="optional tags"),
+            ),
+            context=(),
+            media=(),
+            timeout_ms=None,
+        )
+    )
+    ask_text = "\n".join(ask_overlay.render_rows(80))
+    assert "Production" in ask_text
+    assert "optional tags" in ask_text
+    assert "Ctrl+S" in ask_text
+
+    # Markdown overlay without actions drops Tab/Enter hints.
+    md = InteractiveMarkdown(MarkdownViewData(content="hello world"), title="Docs")
+    md_text = "\n".join(md.render_rows(60, max_rows=10))
+    assert "Tab action" not in md_text
+    assert "Esc close" in md_text
+
+    # Approval with diff preview omits duplicate JSON arguments and pages by body budget.
+    before = "\n".join(f"line-{i}" for i in range(40))
+    after = before + "\nline-40"
+    approval = InteractiveApproval(
+        ApprovalGate(
+            call=ToolCall(tool_name="edit", arguments={"path": "a.py", "oldString": before, "newString": after}),
+            request_id="appr-diff",
+            run_id="run-1",
+            revision_id="rev-1",
+            preview=ApprovalDiffPreview(path="a.py", before=before, after=after),
+        )
+    )
+    rendered = "\n".join(approval.render_rows(80, max_rows=12))
+    assert "arguments:" not in rendered
+    assert approval.scroll == 0
+    approval.handle_key(Key("pageDown"))
+    assert approval.scroll > 1
+    approval.handle_key(Key("pageUp"))
+    assert approval.scroll == 0

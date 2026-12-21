@@ -275,7 +275,7 @@ def project_tool_result(
             document["body"] = result.body.as_payload()
     if not _fits(document, max_bytes):
         partial()
-        for field in ("body", "diagnostics", "source", "presentation"):
+        for field in ("body", "source", "presentation", "diagnostics"):
             if field in document and not _fits(document, max_bytes):
                 del document[field]
                 document[f"{field}_omitted"] = True

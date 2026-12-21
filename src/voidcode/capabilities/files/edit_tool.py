@@ -90,24 +90,68 @@ def _replace(
 
     match_count = content.count(old_string) if old_string else 0
     if match_count == 0:
+        near_lines = _whitespace_near_match_lines(content, old_string)
+        guidance = "Read the target path and retry with exact current file text, without line-number prefixes."
+        details: dict[str, object] | None = None
+        if near_lines:
+            listed = ", ".join(str(line_no) for line_no in near_lines)
+            guidance = (
+                f"Whitespace-trimmed match found near line(s) {listed}. "
+                "Read the target path around those lines and retry with exact indentation/text."
+            )
+            details = {"near_match_lines": list(near_lines)}
         raise_tool_diagnostic(
             message="Exact oldString was not found in the current file text.",
             error_kind="tool_input_mismatch",
             reason="old_string_not_found",
-            retry_guidance="Read the target path and retry with exact current file text, without line-number prefixes.",
+            retry_guidance=guidance,
+            details=details,
         )
     if not replace_all and match_count > 1:
+        match_lines = _match_line_numbers(content, old_string)
+        listed = ", ".join(str(line_no) for line_no in match_lines)
+        suffix = f" ({listed}{', ...' if match_count > len(match_lines) else ''})" if match_lines else ""
         raise_tool_diagnostic(
-            message="Multiple exact matches found. Use replaceAll to replace every occurrence.",
+            message=f"Multiple exact matches found at line(s){suffix}. Use replaceAll to replace every occurrence.",
             error_kind="ambiguous_match",
             reason="ambiguous_match",
             retry_guidance="Set replaceAll=true or provide longer exact text that uniquely identifies the intended location.",
             details={
                 "match_count": match_count,
+                "match_lines": list(match_lines),
             },
         )
 
     return content.replace(old_string, new_string, -1 if replace_all else 1), match_count if replace_all else 1
+
+
+def _match_line_numbers(content: str, needle: str, *, limit: int = 20) -> tuple[int, ...]:
+    lines: list[int] = []
+    start = 0
+    while len(lines) < limit:
+        pos = content.find(needle, start)
+        if pos < 0:
+            break
+        lines.append(content.count("\n", 0, pos) + 1)
+        start = pos + max(1, len(needle))
+    return tuple(lines)
+
+
+def _whitespace_near_match_lines(content: str, needle: str, *, limit: int = 5) -> tuple[int, ...]:
+    target_lines = [line.strip() for line in needle.splitlines() if line.strip()]
+    if not target_lines:
+        return ()
+    hay_lines = [line.strip() for line in content.splitlines()]
+    window = len(target_lines)
+    if window > len(hay_lines):
+        return ()
+    found: list[int] = []
+    for idx in range(len(hay_lines) - window + 1):
+        if hay_lines[idx : idx + window] == target_lines:
+            found.append(idx + 1)
+            if len(found) >= limit:
+                break
+    return tuple(found)
 
 
 class _EditArgs(Arguments):

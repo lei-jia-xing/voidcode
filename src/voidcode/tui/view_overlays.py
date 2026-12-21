@@ -181,23 +181,26 @@ class InteractiveMarkdown:
     ) -> list[str]:
         resolved = _styles_arg(styles)
         body = render_markdown(self.view, max(1, width - 4), resolved)
-        action_rows = min(3, max(1, max_rows - 5))
+        has_actions = bool(self.view.actions)
+        action_rows = min(3, max(1, max_rows - 5)) if has_actions else 0
         body_rows = max(1, max_rows - action_rows - 4)
         self._max_scroll = max(0, len(body) - body_rows)
         self.scroll = min(self.scroll, self._max_scroll)
-        text = Text(clamp_row("↑/↓ scroll · Tab action · Enter · Esc", max(1, width - 4)) + "\n", style=resolved.style("dim"))
+        hint = "↑/↓ scroll · Tab action · Enter · Esc" if has_actions else "↑/↓ scroll · Esc close"
+        text = Text(clamp_row(hint, max(1, width - 4)) + "\n", style=resolved.style("dim"))
         text.append_text(Text.from_ansi("\n".join(body[self.scroll : self.scroll + body_rows])))
         indicator = f"Lines {self.scroll + 1}–{min(self.scroll + body_rows, len(body))}/{len(body)}"
         text.append("\n" + clamp_row(indicator, max(1, width - 4)), style=resolved.style("dim"))
-        cursor_glyph = resolved.symbol("nav.cursor") or "❯"
-        start = max(0, self.selected_index - action_rows + 1)
-        for index, action in enumerate(self.view.actions[start : start + action_rows], start=start):
-            selected = index == self.selected_index
-            text.append(
-                "\n" + clamp_row(f"{cursor_glyph if selected else ' '} {escape_terminal_controls(action.label)}", max(1, width - 4)),
-                style=resolved.style("selection" if selected else "text", bold=selected),
-            )
-        return frame_overlay_panel(text, title=self.title, width=width, styles=resolved, panel_box=panel_box)
+        if has_actions:
+            cursor_glyph = resolved.symbol("nav.cursor") or "❯"
+            start = max(0, self.selected_index - action_rows + 1)
+            for index, action in enumerate(self.view.actions[start : start + action_rows], start=start):
+                selected = index == self.selected_index
+                text.append(
+                    "\n" + clamp_row(f"{cursor_glyph if selected else ' '} {escape_terminal_controls(action.label)}", max(1, width - 4)),
+                    style=resolved.style("selection" if selected else "text", bold=selected),
+                )
+        return frame_overlay_panel(text, title=self.title, width=width, styles=resolved, panel_box=panel_box, max_rows=max_rows)
 
 
 class InteractiveChoices:
@@ -495,6 +498,7 @@ class InteractiveApproval:
         self.arguments: Mapping[str, object] = gate.call.arguments
         self.scoped_pattern: str | None = suggest_scoped_policy_pattern(self.arguments)
         self.scroll = 0
+        self._page_step = 10
         self.reason_mode: bool = False
         self.reason_input: str = ""
 
@@ -515,11 +519,17 @@ class InteractiveApproval:
                 return None
             return None
 
-        if key.name in ("up", "k", "pageUp"):
+        if key.name in ("up", "k"):
             self.scroll = max(0, self.scroll - 1)
             return None
-        if key.name in ("down", "j", "pageDown", "space"):
+        if key.name == "pageUp":
+            self.scroll = max(0, self.scroll - self._page_step)
+            return None
+        if key.name in ("down", "j"):
             self.scroll += 1
+            return None
+        if key.name in ("pageDown", "space"):
+            self.scroll += self._page_step
             return None
         if key.name == "p" and self.scoped_pattern is not None:
             return ApprovalDecided(
@@ -563,41 +573,51 @@ class InteractiveApproval:
         preview = self._structured_preview()
         if preview is not None:
             body_rows.extend(render_diff(DiffViewData(before=preview.before, after=preview.after, path=preview.path), width, resolved))
-        pretty = json.dumps(json_wire_value(self.arguments), indent=2, ensure_ascii=False, default=str)
-        if pretty and pretty != "{}":
-            body_rows.append(resolved.fg("dim", "  arguments:"))
-            body_rows.extend(
-                render_lines(
-                    Syntax(
-                        escape_terminal_controls(pretty, preserve_newlines=True, preserve_tabs=True),
-                        "json",
-                        theme=resolved.syntax_theme(),
-                        word_wrap=True,
-                    ),
-                    width,
-                    theme=resolved.rich_theme(),
-                    color_system=resolved.color_system,
-                )
-            )
-        if self.reason_mode:
-            action_rows = [
-                resolved.fg("warning", f"  Denial reason: {escape_terminal_controls(self.reason_input)}█"),
-                resolved.fg("dim", "  [Enter] submit denial with reason    [Esc] cancel"),
-            ]
         else:
-            prefix_hint = f"    [p] allow {escape_terminal_controls(self.scoped_pattern)}" if self.scoped_pattern else ""
-            action_rows = [
-                resolved.fg(
-                    "text",
-                    f"  [a] allow once{prefix_hint}    [s] allow for session    [d] deny    [r] deny with reason    [up/down] scroll",
+            pretty = json.dumps(json_wire_value(self.arguments), indent=2, ensure_ascii=False, default=str)
+            if pretty and pretty != "{}":
+                body_rows.append(resolved.fg("dim", "  arguments:"))
+                body_rows.extend(
+                    render_lines(
+                        Syntax(
+                            escape_terminal_controls(pretty, preserve_newlines=True, preserve_tabs=True),
+                            "json",
+                            theme=resolved.syntax_theme(),
+                            word_wrap=True,
+                        ),
+                        width,
+                        theme=resolved.rich_theme(),
+                        color_system=resolved.color_system,
+                    )
                 )
-            ]
+        if self.reason_mode:
+            action_rows = render_lines(
+                Text(f"  Denial reason: {escape_terminal_controls(self.reason_input)}█", style=resolved.style("warning")),
+                width,
+                theme=resolved.rich_theme(),
+                color_system=resolved.color_system,
+            ) + render_lines(
+                Text("  [Enter] submit denial with reason · [Esc] cancel", style=resolved.style("dim")),
+                width,
+                theme=resolved.rich_theme(),
+                color_system=resolved.color_system,
+            )
+        else:
+            prefix_hint = f" · [p] allow {escape_terminal_controls(self.scoped_pattern)}" if self.scoped_pattern else ""
+            hint_text = f"  [a] allow once{prefix_hint} · [s] session · [d] deny · [r] reason · [↑/↓ PgUp/PgDn] scroll"
+            action_rows = render_lines(
+                Text(hint_text, style=resolved.style("text")),
+                width,
+                theme=resolved.rich_theme(),
+                color_system=resolved.color_system,
+            )
 
         if max_rows is None:
             visible_body = body_rows[self.scroll :] if self.scroll < len(body_rows) else []
             return [*header_rows, *visible_body, *action_rows]
 
         body_budget = max(1, max_rows - len(header_rows) - len(action_rows))
+        self._page_step = body_budget
         max_scroll = max(0, len(body_rows) - body_budget)
         self.scroll = min(max(0, self.scroll), max_scroll)
         visible_body = body_rows[self.scroll : self.scroll + body_budget]

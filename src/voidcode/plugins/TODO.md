@@ -47,8 +47,8 @@
 - [ ] **统一参数命名与超时单位**：收口 `edit`/`range_edit`/`lsp` 的 camelCase 与其余工具（含同插件 `lsp_apply`）的 snake_case 混用；统一 `task.timeout`/`ask.timeout_ms`（毫秒）与 `shell_exec`/`background_process`/`ssh_exec`/`wait`（秒）的超时单位；统一 `goal` 输出字段与 `session` 用语（勿混称 `"thread"`）。
 - [ ] **改善文件编辑体验**：
   - 统一 `range_edit`、`ast_grep_replace`、`lsp_apply` 的 diff payload（与 `edit` 正文内联精简 diff）。
-  - 为 `edit` 失败补充近似匹配/缩进提示与多处匹配行号（`edit_tool.py:92-108`）。
-  - 去掉 `coverage.py:271-275` 对干净小结果无意义的 `"body_omitted": true` / `projection_note` 噪声，并确保裁剪时优先保住 `diagnostics.retry_guidance`。
+  - [x] 为 `edit` 失败补充近似匹配/缩进提示与多处匹配行号（[`edit_tool.py`](../capabilities/files/edit_tool.py#L91-L152)）。
+  - 保留 `body_omitted`（多项测试契约依赖），[`coverage.py`](../core/coverage.py#L278) 裁剪顺序改为最后淘汰 `diagnostics` 以优先保住 `retry_guidance`。
   - 评估放宽 `write`/`edit`/`range_edit` 的 64 KiB 硬上限；澄清 `read`/`glob`/`grep` 工作区外读取不对称与 `range_edit` `local://` 文档及 `utf-16` 1-based 默认陷阱。
 - [ ] **改善 `shell_exec`、`background_process`、`wait` 与 `task`**：
   - `shell_exec` 非零退出时同时展示 `stdout` + `stderr` 摘要（避免 1 行 warning 掩盖 100 行测试失败），支持 `cwd`/`env`/`stdin`，统一 `auto_background` 超时与取消的结果类型，仅在 `subagents` 启用时提示 `wait(process_ids=...)`。

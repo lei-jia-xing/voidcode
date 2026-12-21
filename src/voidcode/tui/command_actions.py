@@ -467,38 +467,58 @@ class CommandCoordinator:
 
         arguments: dict[str, object]
         if not arg_str and required and properties:
-            from voidcode.sdk.views import FormField, FormFieldType, FormViewData
+            from voidcode.sdk.views import ChoiceOption, FormField, FormFieldType, FormViewData
 
             field_types: dict[str, FormFieldType] = {"string": "text", "integer": "integer", "number": "number", "boolean": "boolean"}
-            field_specs: list[tuple[str, Mapping[str, object], FormFieldType]] = []
+            fields_built: list[FormField] = []
+            can_build_form = True
             for name, spec in properties.items():
                 if not isinstance(spec, Mapping):
-                    field_specs.clear()
+                    can_build_form = False
                     break
-                type_name = spec.get("type")
+                effective_spec: Mapping[str, object] = spec
+                type_name = effective_spec.get("type")
+                if not isinstance(type_name, str) and isinstance((any_of := effective_spec.get("anyOf")), (list, tuple)):
+                    non_null = [item for item in any_of if isinstance(item, Mapping) and item.get("type") != "null"]
+                    if len(non_null) == 1:
+                        effective_spec = non_null[0]
+                        type_name = effective_spec.get("type")
+                enum_vals = effective_spec.get("enum")
+                if isinstance(enum_vals, (list, tuple)) and enum_vals and all(isinstance(v, str) and v for v in enum_vals):
+                    fields_built.append(
+                        FormField(
+                            name=name,
+                            label=str(spec.get("description") or name),
+                            field_type="text",
+                            required=name in required,
+                            options=tuple(ChoiceOption(id=v, label=v) for v in enum_vals),
+                        )
+                    )
+                    continue
                 if not isinstance(type_name, str) or type_name not in field_types:
-                    field_specs.clear()
+                    can_build_form = False
                     break
-                field_specs.append((name, spec, field_types[type_name]))
-            if properties and len(field_specs) == len(properties):
-                fields = tuple(
+                fields_built.append(
                     FormField(
                         name=name,
                         label=str(spec.get("description") or name),
-                        field_type=field_type,
+                        field_type=field_types[type_name],
                         required=name in required,
                     )
-                    for name, spec, field_type in field_specs
                 )
+            if can_build_form and fields_built:
                 app.state.overlays.show(
                     InteractiveForm(
-                        FormViewData(fields=fields, action=cmd_desc.name),
+                        FormViewData(fields=tuple(fields_built), action=cmd_desc.name),
                         action_schema=schema,
                         revision_id=revision,
                         title=cmd_desc.description,
                     )
                 )
                 return
+            path = command_label(cmd_desc)
+            app.terminal.commit_rows([app.styles.fg("error", f"{path} requires JSON arguments ({', '.join(required)}).")])
+            return
         if not arg_str:
             arguments = {}
         elif isinstance(cmd_desc.entry, SlashEntry) and cmd_desc.entry.argument is not None and not arg_str.lstrip().startswith("{"):

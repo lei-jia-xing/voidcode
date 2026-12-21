@@ -41,6 +41,6 @@
 
 ### 浮层、审批与表单修复
 
-- [ ] **修复 `InteractiveApproval`**（[`view_overlays.py`](view_overlays.py#L511-L604)）：修复 `pageUp`/`pageDown`/`space` 仅滚 1 行、按 `s` 无确认直授会话级自动审批、提示栏 80 列溢出、diff 后重复倾倒完整 JSON `arguments`、退格按码点而非字素簇、`reason_input` 缺少滚动指示与 `frame_overlay_panel` 统一样式。
-- [ ] **修复 `InteractiveAsk` 与 `InteractiveForm`**（[`view_forms.py`](view_forms.py#L125-L425)）：渲染 `request.context`/`request.media`/`q.context`、单选显示标签与选项列表、修复空 `options` 取模风险、统一 2/3 态布尔显示、补齐 `Ctrl+S`/`Tab`/`←/→` 提示、支持长表单滚动/`max_rows` 与光标移动/`Ctrl+U`/`Ctrl+W`/字素簇退格。
-- [ ] **修复 `InteractiveMarkdown` 与自动表单**：[`view_overlays.py`](view_overlays.py#L184-L200) 在 `actions` 为空时不再预留空行与提示，并转发 `max_rows`；[`command_actions.py`](command_actions.py#L469-L501) 支持 `anyOf`/nullable、`enum` 与数组字段，不再静默退化为空 `{}` 调用。
+- [x] **修复 `InteractiveApproval`（分页/换行/去重复 JSON）**（[`view_overlays.py`](view_overlays.py#L484-L624)）：`pageUp`/`pageDown`/`space` 改为按 `body_budget` 翻页、结构化 diff 预览下省略重复 JSON `arguments`、提示栏按终端宽度自动换行。（`[s]` 二次确认、字素簇退格、`reason_input` 滚动指示与 `frame_overlay_panel` 统一样式保留待续。）
+- [x] **修复 `InteractiveAsk` 空选项崩溃与上下文/标签渲染**（[`view_forms.py`](view_forms.py#L294-L455)）：防护空 `options` 取模/索引崩溃、渲染 `request.context`/`request.media`/`AskMultiSelect.context`、单选显示标签与选项列表、统一 `[X] true`/`[ ] false`/`[ ] unset` 与键位提示；`InteractiveForm.render_rows` 支持转发 `max_rows`。（长表单滚动与光标移动/字素簇退格保留待续。）
+- [x] **修复 `InteractiveMarkdown` 与自动表单**（[`view_overlays.py`](view_overlays.py#L184-L204)、[`command_actions.py`](command_actions.py#L469-L522)）：`actions` 为空时不再预留动作行/提示并转发 `max_rows`；自动表单支持 `anyOf`/nullable 与 `enum`，遇到仍无法表单化的必填 schema 时明确报错而非静默空 `{}` 调用。

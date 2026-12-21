@@ -168,6 +168,7 @@ class InteractiveForm:
         styles: Styles | None = None,
         *,
         panel_box: rich_box.Box | None = None,
+        max_rows: int | None = None,
     ) -> list[str]:
         resolved = _styles_arg(styles)
         fg, bg, tone_slot = resolve_component(self.view.style)
@@ -236,6 +237,7 @@ class InteractiveForm:
             border_slot=tone_slot or "accent",
             border_color=fg,
             border_bg=bg,
+            max_rows=max_rows,
         )
 
 
@@ -290,7 +292,13 @@ class InteractiveAsk:
         name = current.name
 
         if isinstance(current, AskMultiSelect):
-            opt_idx = self.multiselect_focused_opt.get(name, 0)
+            if not current.options:
+                if key.name == "enter":
+                    if self.active_index == len(self.questions) - 1:
+                        return self._submit()
+                    self.active_index += 1
+                return None
+            opt_idx = self.multiselect_focused_opt.get(name, 0) % len(current.options)
             if key.name in ("left", "h"):
                 self.multiselect_focused_opt[name] = (opt_idx - 1) % len(current.options)
                 return None
@@ -376,12 +384,20 @@ class InteractiveAsk:
         styles: Styles | None = None,
         *,
         panel_box: rich_box.Box | None = None,
+        max_rows: int | None = None,
     ) -> list[str]:
         resolved = _styles_arg(styles)
         cursor_glyph = resolved.symbol("nav.cursor") or "❯"
         text = Text()
         text.append(f"{escape_terminal_controls(self.title)}\n", style=resolved.style("accent", bold=True))
-        text.append(f"Request: {escape_terminal_controls(self.request_id[:12])}\n\n", style=resolved.style("dim"))
+        text.append(f"Request: {escape_terminal_controls(self.request_id[:12])}\n", style=resolved.style("dim"))
+        if self.request.context:
+            for block in self.request.context:
+                summary = block.data.get("text") or block.data.get("message") or block.data.get("title") or block.view_type
+                text.append(f"  [{block.view_type}] {escape_terminal_controls(str(summary))}\n", style=resolved.style("dim"))
+        if self.request.media:
+            text.append(f"  ({len(self.request.media)} media attachment(s))\n", style=resolved.style("dim"))
+        text.append("\n")
 
         for i, q in enumerate(self.questions):
             is_active = i == self.active_index
@@ -408,17 +424,32 @@ class InteractiveAsk:
                 text.append("\n")
             elif q.options is not None:
                 val = self.values.get(q.name, "")
-                text.append(f"<{escape_terminal_controls(str(val))}>\n", style=resolved.style("warning" if is_active else "dim"))
+                if q.options:
+                    selected_label = next((opt.label for opt in q.options if opt.id == val), str(val) or "(unset)")
+                    text.append(escape_terminal_controls(selected_label), style=resolved.style("warning" if is_active else "dim"))
+                    if is_active:
+                        opt_names = " · ".join(escape_terminal_controls(opt.label) for opt in q.options)
+                        text.append(f"  [{opt_names}]", style=resolved.style("dim"))
+                    text.append("\n")
+                else:
+                    text.append("(no options)\n", style=resolved.style("dim"))
             elif q.field_type == "boolean":
                 val = self.values.get(q.name)
-                b_str = "true" if val is True else "false" if val is False else "unset"
-                text.append(f"[{b_str}]\n", style=resolved.style("warning" if is_active else "dim"))
+                b_str = "[X] true" if val is True else "[ ] false" if val is False else "[ ] unset"
+                text.append(f"{b_str}\n", style=resolved.style("warning" if is_active else "dim"))
             else:
                 val = self.values.get(q.name, "")
                 text.append(f"'{escape_terminal_controls(str(val))}'\n", style=resolved.style("warning" if is_active else "dim"))
+            if isinstance(q, AskMultiSelect) and q.context:
+                text.append(f"    {escape_terminal_controls(q.context)}\n", style=resolved.style("dim"))
 
         if self.validation_error:
             text.append(f"\n  Error: {escape_terminal_controls(self.validation_error)}\n", style=resolved.style("error", bold=True))
 
-        text.append("\n[Enter] next/submit    [Space] toggle/select    [Esc] cancel\n", style=resolved.style("dim"))
-        return frame_overlay_panel(text, title="Interactive Ask", width=width, styles=resolved, panel_box=panel_box, border_slot="accent")
+        text.append(
+            "\n[Tab/↑/↓] next · [←/→] select · [Space] toggle · [Ctrl+S] submit · [Esc] cancel\n",
+            style=resolved.style("dim"),
+        )
+        return frame_overlay_panel(
+            text, title="Interactive Ask", width=width, styles=resolved, panel_box=panel_box, border_slot="accent", max_rows=max_rows
+        )
