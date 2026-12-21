@@ -20,6 +20,7 @@ from voidcode.sdk.commands import (
     CommandResult,
     ConfirmationRequest,
     PydanticCommand,
+    SlashEntry,
 )
 from voidcode.sdk.hooks import (
     InvocationFinishedFact,
@@ -54,6 +55,8 @@ from .planner import (
     RestorePlan,
     RestoreReceipt,
     apply_restore,
+    build_diff_plan,
+    build_diff_ui,
     build_preview_ui,
     build_snapshots_overview_ui,
     plan_restore,
@@ -572,13 +575,94 @@ def prepare_snapshots_deactivation(
     return parse_state(state).as_payload()
 
 
+class SnapshotDiffArgs(Arguments):
+    through_sequence: int = Field(default=0, ge=0, description="Event sequence cutoff (0 diffs all changes recorded in this session).")
+    path: str | None = Field(default=None, min_length=1, description="Optional workspace-relative path filter.")
+    source_session_id: str | None = Field(default=None, min_length=1, description="Optional source session id.")
+
+
+class _SnapshotsDiffCommand(PydanticCommand[SnapshotDiffArgs]):
+    args_model = SnapshotDiffArgs
+    definition: ClassVar[CommandDefinition] = CommandDefinition(
+        name="snapshots.diff",
+        description="Show unified diffs for tracked workspace file changes against pre-change snapshots.",
+        entry=SlashEntry(path=("diff",)),
+        effects=frozenset({ToolEffect.READ}),
+        busy_gate=False,
+    )
+
+    def _build(
+        self,
+        args: SnapshotDiffArgs,
+        context: ToolContext,
+        services: PluginServices,
+    ) -> tuple[str, dict[str, object], UiViewData]:
+        target_sid = args.source_session_id or context.session_id
+        state, _ = _load_with_fork_backfill(services, target_sid)
+        plan = plan_restore(
+            context.workspace,
+            state,
+            session_id=target_sid,
+            through_sequence=args.through_sequence,
+        )
+        normalized_filter: str | None = None
+        if args.path is not None:
+            checked = normalize_workspace_relative(args.path, context.workspace)
+            normalized_filter = checked[1] if checked is not None else args.path
+        diff_plan = build_diff_plan(context.workspace, plan, services, path_filter=normalized_filter)
+        view = build_diff_ui(diff_plan)
+        changed = [item for item in diff_plan.files if item.status != "unchanged"]
+        if not changed:
+            summary = "No tracked workspace differences against snapshots."
+        else:
+            summary_lines = [f"Tracked differences ({len(changed)} file(s)):"]
+            for item in changed:
+                if item.status == "omitted":
+                    summary_lines.append(f"- {item.path}: omitted ({item.reason or 'unavailable'})")
+                else:
+                    summary_lines.append(f"- {item.path} ({item.status}, +{item.additions} -{item.deletions})")
+            summary = "\n".join(summary_lines)
+        return summary, diff_plan.as_payload(), view
+
+    def prepare_input(self, invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
+        _summary, _data, view = self._build(SnapshotDiffArgs(), invocation.context, services)
+        return ui.ui_presentation(
+            title=f"Workspace Diff ({invocation.context.session_id[:8]})",
+            root=view.root,
+            actions=view.actions,
+        )
+
+    def invoke_args(
+        self,
+        args: SnapshotDiffArgs,
+        invocation: CommandInvocation,
+        services: PluginServices,
+    ) -> CommandResult:
+        summary, data, view = self._build(args, invocation.context, services)
+        return CommandResult(
+            status="ok",
+            output=summary,
+            data=data,
+            presentation=ui.ui_presentation(
+                title=f"Workspace Diff ({(args.source_session_id or invocation.context.session_id)[:8]})",
+                root=view.root,
+                actions=view.actions,
+            ),
+        )
+
+
 def create_snapshots_plugin(config: Mapping[str, object] | None = None) -> tuple[SnapshotsCoordinator, object]:
     from voidcode.sdk.plugin import Plugin, StateSchema
 
     parsed = parse_config(config)
     coord = SnapshotsCoordinator(parsed)
     plugin = Plugin(
-        commands=(_SnapshotsOverviewCommand(), _SnapshotsPreviewCommand(), _SnapshotsRestoreCommand(parsed.max_entries)),
+        commands=(
+            _SnapshotsOverviewCommand(),
+            _SnapshotsDiffCommand(),
+            _SnapshotsPreviewCommand(),
+            _SnapshotsRestoreCommand(parsed.max_entries),
+        ),
         pre_tool=coord.pre_tool,
         pre_tool_match=("*",),
         pre_tool_effects=(ToolEffect.WRITE,),

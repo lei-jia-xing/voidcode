@@ -188,9 +188,9 @@ class WaitTool(PydanticTool[WaitArgsModel]):
         name="wait",
         icon=Icon(glyph="⧉"),
         description=(
-            "Wait for undelivered results from child subagents and/or supervised background processes (proc:// IDs). "
-            "With no arguments, waits for child subagents; supply process_ids and optional timeout_seconds to await "
-            "background processes in the same convergence step. Approval-parked children remain pending."
+            "Wait for undelivered results from child subagents or supervised background processes (proc:// IDs). "
+            "With no arguments, waits for child subagents; with process_ids, waits only on those processes unless "
+            "include_children=true is also set. Approval-parked children remain pending."
         ),
         effects=frozenset({ToolEffect.READ, ToolEffect.SESSION}),
         replay_policy="never",
@@ -217,7 +217,7 @@ class WaitTool(PydanticTool[WaitArgsModel]):
         try:
             state, _version = _store(services).load()
             child_ids = tuple(state.children)
-            should_wait_children = bool(child_ids)
+            should_wait_children = bool(child_ids) and (not args.process_ids or args.include_children)
             if should_wait_children and processes_timed_out:
                 child_id_set = set(child_ids)
                 snapshots = [snap for snap in services.list_descendants() if snap.session_id in child_id_set]

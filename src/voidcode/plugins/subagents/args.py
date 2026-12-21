@@ -414,13 +414,17 @@ class WaitArgsModel(BaseModel):
 
     process_ids: tuple[str, ...] = Field(
         default=(),
-        description="Optional background process IDs or proc://<id> URIs to wait on alongside child subagents.",
+        description="Optional background process IDs or proc://<id> URIs to wait on (waits only on those processes unless include_children=true).",
     )
     timeout_seconds: float | None = Field(
         default=None,
         gt=0.0,
         le=600.0,
         description="Optional timeout in seconds when waiting on process_ids (defaults to 30.0s).",
+    )
+    include_children: bool = Field(
+        default=False,
+        description="When process_ids is provided, also wait for child subagents in the same call (defaults to false).",
     )
 
     @field_validator("process_ids", mode="before")

@@ -5,6 +5,7 @@ Captures workspace-confined pre-change file snapshots into Core's CAS artifact s
 ## Commands
 
 - `/snapshots` (`snapshots`, `READ`): Inspect tracked changes, external execution caveats, and restore actions.
+- `/diff` (`snapshots.diff`, `READ`): Show unified diffs of tracked workspace file changes against CAS pre-images (omits binary/oversized/uncaptured entries visibly) with a restore action. (`Alt+D` stays reserved for composer delete-word-forward.)
 - `snapshots.preview` (`READ`, `entry=None`): Compute a dry-run `RestorePlan` (`restore`, `delete`, `clean`, `conflict`, `uncaptured`, `external_warnings`) back to `through_sequence`.
 - `snapshots.restore` (`WRITE`, `entry=None`): Restore/delete tracked files cleanly inside the workspace with disk conflict protection (`include_conflicts=true` to force overwrite) and `ConfirmationRequest` when invoked by non-user actors.
 

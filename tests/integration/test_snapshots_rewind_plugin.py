@@ -172,6 +172,23 @@ def test_snapshots_captures_writes_edits_subagents_and_external_boundaries(tmp_p
         ]
         assert external_warnings == [{"tool_name": "shell_exec", "count": 1}, {"tool_name": "task", "count": 1}]
 
+        # 1b) snapshots.diff (/diff) surfaces unified diffs for tracked files without mutating disk.
+        diff_res = core.invoke_command(
+            sid,
+            "snapshots.diff",
+            {"through_sequence": points[1].through_sequence},
+            expected_revision=rev,
+        )
+        assert diff_res.status == "ok" and diff_res.data is not None and diff_res.presentation is not None
+        diff_files = {
+            str(entry["path"]): entry
+            for entry in (dict(as_mapping(item, what="diff_file")) for item in as_sequence(diff_res.data["files"], what="files"))
+        }
+        assert diff_files["app.py"]["status"] == "modified"
+        assert "v1" in str(diff_files["app.py"]["diff"]) and "v2" in str(diff_files["app.py"]["diff"])
+        assert diff_files["created.txt"]["status"] == "created"
+        assert "sub/child.txt" not in diff_files
+
         # 2) Client callers hit ConfirmationRequest before mutating workspace files.
         gate = core.invoke_command(
             sid,

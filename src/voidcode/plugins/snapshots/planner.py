@@ -6,8 +6,10 @@ import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from voidcode.capabilities.atomic_file import replace_file
+from voidcode.capabilities.files.paths import MAX_MUTATION_CONTENT_BYTES, summarize_diff
 from voidcode.sdk import ui
 from voidcode.sdk.services import (
     ArtifactReadLimitExceeded,
@@ -559,6 +561,163 @@ def build_snapshots_overview_ui(
                 arguments={
                     "through_sequence": fork_origin.through_sequence,
                     "source_session_id": fork_origin.source_session_id,
+                    "include_conflicts": False,
+                },
+            )
+        )
+    return UiViewData(root=ui.col(*nodes, gap=1), actions=tuple(actions))
+
+
+@dataclass(frozen=True, slots=True)
+class FileDiffEntry:
+    """One file's tracked pre-image versus live disk comparison."""
+
+    path: str
+    status: Literal["modified", "created", "deleted", "unchanged", "omitted"]
+    before: str | None = None
+    after: str | None = None
+    diff: str | None = None
+    additions: int = 0
+    deletions: int = 0
+    reason: str | None = None
+
+    def as_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "path": self.path,
+            "status": self.status,
+            "additions": self.additions,
+            "deletions": self.deletions,
+        }
+        if self.diff is not None:
+            payload["diff"] = self.diff
+        if self.reason is not None:
+            payload["reason"] = self.reason
+        return payload
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotDiffPlan:
+    """Tracked workspace diff computed from snapshot pre-images against live disk."""
+
+    session_id: str
+    through_sequence: int
+    files: tuple[FileDiffEntry, ...]
+    external_warnings: tuple[ExternalToolWarning, ...]
+    restorable_count: int
+
+    def as_payload(self) -> dict[str, object]:
+        return {
+            "session_id": self.session_id,
+            "through_sequence": self.through_sequence,
+            "files": [item.as_payload() for item in self.files],
+            "external_warnings": [warn.as_payload() for warn in self.external_warnings],
+            "restorable_count": self.restorable_count,
+        }
+
+
+def _decode_utf8_text(data: bytes) -> str | None:
+    if b"\0" in data:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def build_diff_plan(
+    workspace_root: Path,
+    plan: RestorePlan,
+    services: ArtifactServices,
+    *,
+    path_filter: str | None = None,
+    max_file_bytes: int = MAX_MUTATION_CONTENT_BYTES,
+) -> SnapshotDiffPlan:
+    """Compare each tracked pre-image in ``plan`` against current workspace disk."""
+    entries: list[FileDiffEntry] = []
+    for item in plan.files:
+        if path_filter is not None and item.path != path_filter:
+            continue
+        if item.status == "uncaptured":
+            entries.append(FileDiffEntry(path=item.path, status="omitted", reason=item.reason or "uncaptured"))
+            continue
+        before_bytes: bytes = b""
+        if item.target_existed:
+            if item.target_artifact is None:
+                entries.append(FileDiffEntry(path=item.path, status="omitted", reason="missing_pre_image"))
+                continue
+            if item.target_artifact.bytes > max_file_bytes:
+                entries.append(FileDiffEntry(path=item.path, status="omitted", reason=f"pre-image exceeds {max_file_bytes} bytes"))
+                continue
+            try:
+                before_bytes = _read_artifact_bytes(services, item.target_artifact)
+            except ValueError:
+                entries.append(FileDiffEntry(path=item.path, status="omitted", reason="unreadable_pre_image"))
+                continue
+        live_exists, live_bytes, _live_sha, live_err = _read_live_file(workspace_root / item.path, workspace_root)
+        if live_err is not None:
+            entries.append(FileDiffEntry(path=item.path, status="omitted", reason=live_err))
+            continue
+        after_bytes = b"" if not live_exists or live_bytes is None else live_bytes
+        if len(after_bytes) > max_file_bytes:
+            entries.append(FileDiffEntry(path=item.path, status="omitted", reason=f"live file exceeds {max_file_bytes} bytes"))
+            continue
+        if item.target_existed == live_exists and before_bytes == after_bytes:
+            entries.append(FileDiffEntry(path=item.path, status="unchanged"))
+            continue
+        before_text = _decode_utf8_text(before_bytes)
+        after_text = _decode_utf8_text(after_bytes)
+        if before_text is None or after_text is None:
+            entries.append(FileDiffEntry(path=item.path, status="omitted", reason="binary_file"))
+            continue
+        status: Literal["modified", "created", "deleted"]
+        if not item.target_existed and live_exists:
+            status = "created"
+        elif item.target_existed and not live_exists:
+            status = "deleted"
+        else:
+            status = "modified"
+        diff_text, additions, deletions = summarize_diff(path=item.path, before=before_text, after=after_text)
+        entries.append(
+            FileDiffEntry(
+                path=item.path,
+                status=status,
+                before=before_text,
+                after=after_text,
+                diff=diff_text,
+                additions=additions,
+                deletions=deletions,
+            )
+        )
+    return SnapshotDiffPlan(
+        session_id=plan.session_id,
+        through_sequence=plan.through_sequence,
+        files=tuple(entries),
+        external_warnings=plan.external_warnings,
+        restorable_count=plan.restorable_count,
+    )
+
+
+def build_diff_ui(diff_plan: SnapshotDiffPlan) -> UiViewData:
+    """Build declarative unified diff view for ``/diff``."""
+    nodes: list[UiNode] = [*_warning_nodes(diff_plan.external_warnings)]
+    visible = [item for item in diff_plan.files if item.status != "unchanged"]
+    if not visible:
+        nodes.append(ui.text("No tracked workspace differences against snapshots.", highlight="dim"))
+    for item in visible:
+        if item.status == "omitted":
+            nodes.append(ui.text(f"{item.path}: diff omitted ({item.reason or 'unavailable'})", highlight="warning"))
+        elif item.before is not None and item.after is not None:
+            nodes.append(ui.text(f"{item.path} ({item.status}, +{item.additions} -{item.deletions})", highlight="accent"))
+            nodes.append(ui.diff(item.before, item.after, path=item.path))
+    actions: list[ViewAction] = []
+    if diff_plan.restorable_count > 0:
+        actions.append(
+            ViewAction(
+                label=f"Restore {diff_plan.restorable_count} tracked file(s)",
+                action="snapshots.restore",
+                arguments={
+                    "through_sequence": diff_plan.through_sequence,
+                    "source_session_id": diff_plan.session_id,
                     "include_conflicts": False,
                 },
             )

@@ -164,7 +164,9 @@ def test_unified_wait_converges_child_subagent_and_background_process(tmp_path: 
                                 proc_id_holder.append(pid_token)
             return _turn(_call("call-child", "task", {"prompt": "finish cleanly", "label": "helper"}))
         if "call-wait" not in blob:
-            return _turn(_call("call-wait", "wait", {"process_ids": [f"proc://{proc_id_holder[0]}"], "timeout_seconds": 15}))
+            return _turn(
+                _call("call-wait", "wait", {"process_ids": [f"proc://{proc_id_holder[0]}"], "timeout_seconds": 15, "include_children": True})
+            )
         return _turn(text="all converged")
 
     with loopback_server([]) as server:

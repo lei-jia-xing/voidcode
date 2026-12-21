@@ -324,6 +324,7 @@ class _FakeWaitServices(FakeServices):
         self.pages = pages
         self.unavailable = unavailable
         self.calls: list[ResourceReadRequest] = []
+        self.waited_children: list[tuple[str, ...]] = []
         self._stored_state: dict[str, object] | None = None
 
     def read_resource(self, request: ResourceReadRequest) -> ResourcePage | None:
@@ -357,7 +358,7 @@ class _FakeWaitServices(FakeServices):
         return self._stored_state, 0
 
     def wait_children(self, child_session_ids: Sequence[str]) -> tuple[ChildOutcome, ...]:
-        _ = child_session_ids
+        self.waited_children.append(tuple(child_session_ids))
         return ()
 
     def list_descendants(self) -> tuple[DescendantNode, ...]:
@@ -409,3 +410,21 @@ def test_wait_args_validation_and_tail_preview_truncation_notice(tmp_path: Path)
     )
     assert isinstance(unavailable_res, ToolFailure)
     assert "unavailable" in unavailable_res.error.lower()
+
+    # wait(process_ids=...) skips child subagents unless include_children=True.
+    from voidcode.plugins.subagents.constants import SCHEMA_VERSION
+
+    decoupled = _FakeWaitServices({"proc-big": [big_first]})
+    decoupled._stored_state = {
+        "schema_version": SCHEMA_VERSION,
+        "children": {"child-1": {"label": "worker", "group_id": None, "subagent_type": None, "result_schema": None}},
+        "groups": {},
+    }
+    tool.invoke(ToolCall("wait", {"process_ids": ["proc://proc-big"], "timeout_seconds": 2}), context=_exec_ctx(tmp_path), services=decoupled)
+    assert decoupled.waited_children == []
+    tool.invoke(
+        ToolCall("wait", {"process_ids": ["proc://proc-big"], "timeout_seconds": 2, "include_children": True}),
+        context=_exec_ctx(tmp_path),
+        services=decoupled,
+    )
+    assert decoupled.waited_children == [("child-1",)]
