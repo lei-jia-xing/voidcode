@@ -15,7 +15,8 @@ from tests.fixtures.polling import wait_for
 from tests.fixtures.reload_plugin import BLOCK_TOOL, write_reload_plugin
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.core.engine import Core
-from voidcode.core.storage.store import MAX_CONTINUATION_PAYLOAD_BYTES, StoreConflict, canonical_json
+from voidcode.core.storage.store import MAX_CONTINUATION_PAYLOAD_BYTES, StoreConflict
+from voidcode.sdk.json_values import canonical_json
 from voidcode.sdk.provider import ImageAttachment
 
 PLUGIN_ID = "reload-fixture"

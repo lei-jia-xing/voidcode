@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.json_values import canonical_json
 from voidcode.sdk.provider import ProviderAbortSignal
 
 from .types import (
@@ -35,16 +34,15 @@ def _configuration_digest(config: McpConfigState) -> str:
     servers = {
         name: {
             "transport": server.transport,
-            "command": list(server.command),
-            "env": dict(server.env),
+            "command": server.command,
+            "env": server.env,
             "url": server.url,
             "bearer_token_env": server.bearer_token_env,
-            "headers": dict(sorted(server.headers.items())),
+            "headers": server.headers,
         }
-        for name, server in sorted(config.servers.items())
+        for name, server in config.servers.items()
     }
-    payload = json_wire_object({"enabled": config.configured_enabled, "servers": servers})
-    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    encoded = canonical_json({"enabled": config.configured_enabled, "servers": servers})
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 

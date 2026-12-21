@@ -22,7 +22,6 @@ from voidcode.sdk.commands import (
     PydanticCommand,
 )
 from voidcode.sdk.hooks import (
-    ChildSpawnedFact,
     InvocationFinishedFact,
     PluginFact,
     RunFinishedFact,
@@ -38,7 +37,6 @@ from .models import (
     SCHEMA_VERSION,
     STATE_SCHEMA,
     CapturedPreImage,
-    ChildSessionLink,
     DiskBaseline,
     SnapshotExternalEntry,
     SnapshotFileEntry,
@@ -46,12 +44,11 @@ from .models import (
     SnapshotsState,
     capture_workspace_file,
     extract_candidate_paths,
-    load_workspace_state,
     normalize_workspace_relative,
     parse_config,
     parse_state,
-    save_workspace_state,
     sha256_bytes,
+    workspace_store,
 )
 from .planner import (
     RestorePlan,
@@ -76,10 +73,6 @@ class SnapshotPreviewArgs(Arguments):
         default=False,
         description="Whether externally modified files are marked for overwrite instead of skipped.",
     )
-    child_cuts: dict[str, int] = Field(
-        default_factory=dict,
-        description="Optional causal child sequence cuts keyed by source child session id.",
-    )
 
 
 class SnapshotRestoreArgs(SnapshotPreviewArgs):
@@ -100,8 +93,9 @@ class SnapshotsCoordinator:
             self._pending.clear()
 
     def pre_tool(self, intent: ToolIntent, context: ToolContext, services: PluginServices) -> str | None:
-        """Capture bounded pre-tool file bytes or absence before a ``WRITE`` tool mutates disk."""
-        _ = services
+        """Capture bounded pre-tool file bytes or absence before a root/fork ``WRITE`` tool mutates disk."""
+        if services.session_info().parent_session_id is not None:
+            return None
         workspace_root = context.workspace.resolve()
         candidates = extract_candidate_paths(intent.arguments, workspace_root)
         captured: dict[str, CapturedPreImage] = {}
@@ -124,7 +118,7 @@ class SnapshotsCoordinator:
                 self._pending.pop(key, None)
 
     def observe(self, fact: PluginFact, context: ToolContext, services: PluginServices) -> None:
-        """Persist CAS pre-images, child-spawn links, fork links, and external-command boundaries."""
+        """Persist CAS pre-images, fork links, and external-command boundaries."""
         if isinstance(fact, RunRequestedFact):
             origin = services.session_info().fork_origin
             if origin is not None:
@@ -134,27 +128,13 @@ class SnapshotsCoordinator:
                     transform=lambda state: state.with_fork(fact.session_id, origin),
                 )
             return
-        if isinstance(fact, ChildSpawnedFact):
-            _mutate_workspace_state(
-                services,
-                max_entries=self._config.max_entries,
-                transform=lambda state: replace(
-                    state,
-                    child_links={
-                        **state.child_links,
-                        fact.child_session_id: ChildSessionLink(
-                            parent_session_id=fact.session_id,
-                            parent_sequence=fact.event_sequence,
-                        ),
-                    },
-                ),
-            )
-            return
         if isinstance(fact, RunFinishedFact):
             self._clear_run_pending(fact.session_id, fact.run_id)
             return
         if isinstance(fact, InvocationFinishedFact):
             captured = self._pop_pending(fact.session_id, fact.run_id, fact.tool_call_id or "")
+            if services.session_info().parent_session_id is not None:
+                return
             self._record_invocation(fact, context.workspace.resolve(), services, captured)
 
     def _record_invocation(
@@ -166,7 +146,7 @@ class SnapshotsCoordinator:
     ) -> None:
         new_files = self._build_file_entries(fact, workspace_root, services, captured)
         external_entry: SnapshotExternalEntry | None = None
-        if ToolEffect.EXECUTE in fact.effects and not new_files:
+        if (ToolEffect.EXECUTE in fact.effects or ToolEffect.SPAWN in fact.effects) and not new_files:
             external_entry = SnapshotExternalEntry(
                 session_id=fact.session_id,
                 run_id=fact.run_id,
@@ -337,23 +317,17 @@ def _mutate_workspace_state(
     *,
     max_entries: int,
     transform: Callable[[SnapshotsState], SnapshotsState],
-) -> SnapshotsState:
-    for _attempt in range(3):
-        current, version = load_workspace_state(services)
-        updated = transform(current)
-        if updated is current:
-            return current
-        try:
-            save_workspace_state(services, updated, expected_version=version, max_entries=max_entries)
-            return updated
-        except StateConflict:
-            continue
-    raise RuntimeError("snapshots state conflicted repeatedly across concurrent updates")
+) -> None:
+    store = workspace_store(services, max_entries=max_entries)
+    try:
+        store.update(lambda state: (transform(state), None))
+    except StateConflict as exc:
+        raise StateConflict("snapshots state conflicted repeatedly across concurrent updates") from exc
 
 
 def _load_with_fork_backfill(services: PluginServices, target_session_id: str) -> tuple[SnapshotsState, SessionForkOrigin | None]:
     """Commands can run on a new branch before its first run observer has recorded the fork."""
-    state, _ = load_workspace_state(services)
+    state, _ = workspace_store(services).load()
     info = services.session_info()
     if info.fork_origin is None or info.session_id in state.fork_links:
         return state, None
@@ -488,7 +462,6 @@ class _SnapshotsPreviewCommand(PydanticCommand[SnapshotPreviewArgs]):
             session_id=target_sid,
             through_sequence=args.through_sequence,
             include_conflicts=args.include_conflicts,
-            child_cuts=args.child_cuts or None,
         )
         preview_ui = build_preview_ui(plan)
         return CommandResult(
@@ -531,7 +504,6 @@ class _SnapshotsRestoreCommand(PydanticCommand[SnapshotRestoreArgs]):
             session_id=target_sid,
             through_sequence=args.through_sequence,
             include_conflicts=args.include_conflicts,
-            child_cuts=args.child_cuts or None,
         )
         if invocation.context.actor != "user" and plan.restorable_count > 0:
             request_id = uuid4().hex
@@ -612,7 +584,7 @@ def create_snapshots_plugin(config: Mapping[str, object] | None = None) -> tuple
         pre_tool_effects=(ToolEffect.WRITE,),
         pre_tool_mutating=False,
         observer=coord.observe,
-        observed_facts=("run_requested", "invocation_finished", "child_spawned", "run_finished"),
+        observed_facts=("run_requested", "invocation_finished", "run_finished"),
         state=StateSchema(version=SCHEMA_VERSION, schema=STATE_SCHEMA),
         prepare_deactivate=prepare_snapshots_deactivation,
         close=coord.close,

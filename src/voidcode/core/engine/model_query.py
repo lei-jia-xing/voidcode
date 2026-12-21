@@ -8,17 +8,12 @@ prompt nor the response extends conversation history.
 
 from __future__ import annotations
 
-import json
 import time
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from typing import Protocol
 from uuid import uuid4
 
-import jsonschema
-from referencing import Registry
-
-from ...sdk.json_values import json_wire_object, own_json_object
 from ...sdk.provider import (
     ProviderAbortSignal,
     ProviderExecutionError,
@@ -27,6 +22,7 @@ from ...sdk.provider import (
     ProviderTurnRequest,
     ProviderTurnResult,
 )
+from ...sdk.result_schema import canonical_result_schema, parse_structured_output
 from ...sdk.services import (
     ContextContributionFailed,
     ModelQueryBudgetExhausted,
@@ -132,16 +128,7 @@ class ModelQueryRuntime:
         exhaustion, and provider errors propagate exactly as the bare query —
         never as data.
         """
-        if not isinstance(result_schema, Mapping):
-            raise ValueError("result_schema must be an object")
-        try:
-            schema_json = json_wire_object(own_json_object(result_schema))
-        except ValueError as exc:
-            raise ValueError(f"result_schema must be a JSON object: {exc}") from exc
-        try:
-            jsonschema.Draft202012Validator.check_schema(schema_json)
-        except jsonschema.exceptions.SchemaError as err:
-            raise ValueError(f"result_schema is not a valid JSON schema: {err.message}") from err
+        schema = canonical_result_schema(result_schema)
         turn = self._turn(
             session_id,
             f"{prompt}\n\nReply with exactly one JSON object and nothing else.",
@@ -155,44 +142,10 @@ class ModelQueryRuntime:
             raise ModelQueryCancelled("model query cancelled")
         _reject_tool_calls(turn)
         raw_text = turn.output or ""
-        stripped = raw_text.strip()
-        if not stripped:
-            return StructuredModelResult(
-                raw_text=raw_text,
-                parse_error=StructuredQueryParseError(kind="invalid_json", message="model reply is empty"),
-                done_reason=turn.done_reason,
-            )
-        try:
-            parsed = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            return StructuredModelResult(
-                raw_text=raw_text,
-                parse_error=StructuredQueryParseError(kind="invalid_json", message=f"model reply is not JSON: {exc.msg}"),
-                done_reason=turn.done_reason,
-            )
-        if not isinstance(parsed, dict):
-            return StructuredModelResult(
-                raw_text=raw_text,
-                parse_error=StructuredQueryParseError(kind="schema_violation", message="top-level JSON value must be an object"),
-                done_reason=turn.done_reason,
-            )
-        try:
-            owned = own_json_object(parsed)
-        except ValueError as exc:
-            return StructuredModelResult(
-                raw_text=raw_text,
-                parse_error=StructuredQueryParseError(kind="invalid_json", message=f"model reply is not JSON: {exc}"),
-                done_reason=turn.done_reason,
-            )
-        try:
-            jsonschema.Draft202012Validator(schema_json, registry=Registry()).validate(json_wire_object(owned))
-        except jsonschema.ValidationError as exc:
-            return StructuredModelResult(
-                raw_text=raw_text,
-                parse_error=StructuredQueryParseError(kind="schema_violation", message=exc.message, path=exc.json_path),
-                done_reason=turn.done_reason,
-            )
-        return StructuredModelResult(raw_text=raw_text, data=owned, done_reason=turn.done_reason)
+        result = parse_structured_output(schema, raw_text, source="model reply")
+        if isinstance(result, StructuredQueryParseError):
+            return StructuredModelResult(raw_text=raw_text, parse_error=result, done_reason=turn.done_reason)
+        return StructuredModelResult(raw_text=raw_text, data=result, done_reason=turn.done_reason)
 
     def _turn(
         self,

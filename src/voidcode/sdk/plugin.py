@@ -10,15 +10,11 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal, get_args
-
-if TYPE_CHECKING:
-    from ._client_rewind_models import IrreversibleEffectSummary
+from typing import Final, Literal, get_args
 
 import jsonschema
 from jsonschema.protocols import Validator
 from pydantic import BaseModel
-from referencing import Registry
 
 from .commands import Command
 from .foreground import ForegroundContext
@@ -41,6 +37,7 @@ from .invocation import ToolContext
 from .json_values import json_wire_object, own_json_object
 from .provider import TurnProvider
 from .resources import ResourceReader
+from .result_schema import schema_validator
 from .services import PluginServices
 from .tools import Tool, ToolEffect, ToolSource
 from .views import PluginView
@@ -100,7 +97,8 @@ def parse_plugin_config[ModelT: BaseModel](
         allowed=tuple(model_cls.model_fields),
         keep_injected=keep_injected,
     )
-    return model_cls.model_validate(filtered)
+    # Admission freezes JSON containers. Strict config models expect the original arrays and objects.
+    return model_cls.model_validate(json_wire_object(filtered))
 
 
 def _validated_effects(effects: tuple[ToolEffect, ...] | None, *, field_name: str) -> tuple[ToolEffect, ...] | None:
@@ -130,7 +128,7 @@ class StateSchema:
         owned = own_json_object(self.schema)
         schema = json_wire_object(owned)
         object.__setattr__(self, "schema", owned)
-        object.__setattr__(self, "_validator", jsonschema.Draft202012Validator(schema, registry=Registry()))
+        object.__setattr__(self, "_validator", schema_validator(schema))
 
     def validate(self, payload: Mapping[str, object]) -> None:
         """Check a state snapshot against this declaration."""
@@ -158,34 +156,12 @@ class PluginQuery:
 
 
 @dataclass(frozen=True, slots=True)
-class ForkChildContext:
-    """Lineage descriptor of one surviving child session forked alongside its parent."""
-
-    logical_child_id: str
-    physical_child_id: str
-    source_child_id: str
-    through_sequence: int
-
-
-@dataclass(frozen=True, slots=True)
-class ForkPrunedChildContext:
-    """Lineage descriptor of one child session dropped past a rewind cut."""
-
-    logical_child_id: str
-    source_child_id: str
-
-
-@dataclass(frozen=True, slots=True)
 class SessionForkContext:
-    """Metadata handed to ``Plugin.prepare_fork`` and fork effect hooks at a rewind cut."""
+    """Metadata handed to ``Plugin.prepare_fork`` at a rewind cut."""
 
     source_session_id: str
     target_session_id: str
     through_sequence: int
-    forked_children: Mapping[str, ForkChildContext] = field(default_factory=dict)
-    pruned_children: Mapping[str, ForkPrunedChildContext] = field(default_factory=dict)
-    cancelled_children: tuple[str, ...] = ()
-    is_child: bool = False
     workspace: Path | None = None
 
 
@@ -256,10 +232,6 @@ class Plugin:
     prepare_deactivate: Callable[[Mapping[str, object], StateScope, str, int | None], Mapping[str, object]] | None = None
     #: Pure rewind/fork transform, converting a session's cutoff state snapshot for the derived fork (or None to omit).
     prepare_fork: Callable[[Mapping[str, object], SessionForkContext], Mapping[str, object] | None] | None = None
-    #: Read-only inspector reporting external/un-rewound plugin effects past a rewind cut.
-    inspect_fork_effects: Callable[[SessionForkContext], Sequence[IrreversibleEffectSummary]] | None = None
-    #: Post-commit cleanup settler freeing reversible plugin resources after a fork commits.
-    settle_fork_effects: Callable[[SessionForkContext], Sequence[IrreversibleEffectSummary]] | None = None
     close: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:

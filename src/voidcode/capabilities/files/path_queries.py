@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from voidcode.capabilities._query import TypedQuery
 from voidcode.capabilities.files.gitignore import GitIgnoreMatcher
 from voidcode.capabilities.files.paths import DEFAULT_IGNORE_PATTERNS, is_default_ignored
+from voidcode.sdk._text import fuzzy_rank
 from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller
 from voidcode.sdk.services import QueryContractError
 
@@ -36,12 +37,8 @@ MAX_PATH_COMPLETION_RESULT_BYTES = 64 * 1024
 _MAX_ENTRY_WIRE_OVERHEAD = 48
 
 
-def _is_int(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
-
-
-def _reject_reason(name: str) -> QueryContractError:
-    return QueryContractError(f"query {name!r} answered outside its request/answer contract")
+def _reject_reason() -> QueryContractError:
+    return QueryContractError(f"query {PATH_COMPLETION_QUERY!r} answered outside its request/answer contract")
 
 
 class PathCompletionRequest(BaseModel):
@@ -137,28 +134,28 @@ class PathCompletionResult:
         entries_value = value.get("entries")
         truncated = value.get("truncated")
         if query != request.query:
-            raise _reject_reason(PATH_COMPLETION_QUERY)
+            raise _reject_reason()
         if not isinstance(entries_value, Sequence) or isinstance(entries_value, (str, bytes, bytearray)) or not isinstance(truncated, bool):
-            raise _reject_reason(PATH_COMPLETION_QUERY)
+            raise _reject_reason()
         if len(entries_value) > request.limit:
-            raise _reject_reason(PATH_COMPLETION_QUERY)
+            raise _reject_reason()
         entries: list[PathCompletionEntry] = []
         total = 64 + len(request.query.encode("utf-8"))
         for raw in entries_value:
             if not isinstance(raw, Mapping):
-                raise _reject_reason(PATH_COMPLETION_QUERY)
+                raise _reject_reason()
             path = raw.get("path")
             kind = raw.get("kind")
             if kind not in ("file", "directory") or not isinstance(path, str):
-                raise _reject_reason(PATH_COMPLETION_QUERY)
+                raise _reject_reason()
             try:
                 entry = PathCompletionEntry(path=path, kind=kind)
             except ValueError as exc:
-                raise _reject_reason(PATH_COMPLETION_QUERY) from exc
+                raise _reject_reason() from exc
             entries.append(entry)
             total += len(entry.path.encode("utf-8")) + _MAX_ENTRY_WIRE_OVERHEAD
         if total > MAX_PATH_COMPLETION_RESULT_BYTES:
-            raise _reject_reason(PATH_COMPLETION_QUERY)
+            raise _reject_reason()
         return cls(query=request.query, entries=tuple(entries), truncated=truncated)
 
     def as_payload(self) -> dict[str, object]:
@@ -199,33 +196,9 @@ def _hidden_requested(query: str, directory_parts: tuple[str, ...], fragment: st
     return fragment.startswith(".") or any(part.startswith(".") for part in directory_parts) or query.startswith(".")
 
 
-def _fuzzy_rank(name: str, fragment: str) -> tuple[int, int, int] | None:
-    """Ordered-subsequence match with a deterministic, preference-preserving rank."""
-    haystack = name.casefold()
-    needle = fragment.casefold()
-    if not needle:
-        return (0, 0, len(haystack))
-    start: int | None = None
-    gaps = 0
-    cursor = 0
-    previous = -1
-    for character in needle:
-        position = haystack.find(character, cursor)
-        if position < 0:
-            return None
-        if start is None:
-            start = position
-        elif previous >= 0:
-            gaps += position - previous - 1
-        previous = position
-        cursor = position + 1
-    assert start is not None
-    return (start, gaps, len(haystack))
-
-
 def _match_rank(name: str, fragment: str, mode: PathMatchMode) -> tuple[int, int, int] | None:
     if mode == "fuzzy":
-        return _fuzzy_rank(name, fragment)
+        return fuzzy_rank(name, fragment)
     if not name.casefold().startswith(fragment.casefold()):
         return None
     return (0, 0, 0)

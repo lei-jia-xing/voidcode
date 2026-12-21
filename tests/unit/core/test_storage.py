@@ -36,8 +36,8 @@ from voidcode.core.storage.store import (
     StoreConflict,
     StoredEvent,
     StoredValueError,
-    canonical_json,
 )
+from voidcode.sdk.json_values import canonical_json
 
 
 def _file_sha256(path: Path) -> str:

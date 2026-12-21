@@ -7,8 +7,7 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
-from voidcode.core.storage.store import canonical_json
-from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.json_values import canonical_json, json_wire_object
 
 PRIVATE_DIR_NAME = "private"
 

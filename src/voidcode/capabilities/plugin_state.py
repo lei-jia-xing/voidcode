@@ -1,20 +1,18 @@
-"""One plugin's session-state mechanics: strict key checks plus versioned CAS load/save.
-
-Every state-owning plugin stores a single JSON object per session and repeats the
-same shape: fetch the payload and its CAS version, reject unknown (and usually
-missing) top-level keys with a plugin-specific message, parse the typed state,
-then replace the payload under the version it read. The plugin supplies its key
-set, empty value, parse/serialize functions, and message formats; all
-``get_state`` / ``replace_state`` / version mechanics live here exactly once.
-"""
+"""Typed plugin state with optimistic writes in a session or workspace."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from voidcode.sdk.services import StateConflict
+
 if TYPE_CHECKING:
+    from voidcode.sdk.plugin import StateScope
     from voidcode.sdk.services import StateServices
+
+MAX_STATE_WRITE_ATTEMPTS = 3
 
 
 def require_keys(
@@ -24,11 +22,7 @@ def require_keys(
     unknown: Callable[[list[str]], str],
     missing: Callable[[list[str]], str] | None = None,
 ) -> None:
-    """Reject unknown keys, then (when asked) missing required keys.
-
-    Unknown keys fail on the first of the sorted extras. Each plugin formats its
-    own message, so long-pinned error strings stay byte-identical.
-    """
+    """Reject unknown keys, then missing required keys when requested."""
     extra = sorted(str(key) for key in data if key not in keys)
     if extra:
         raise ValueError(unknown(extra))
@@ -38,36 +32,33 @@ def require_keys(
             raise ValueError(missing(absent))
 
 
+@dataclass(frozen=True, slots=True)
 class PluginStateStore[T]:
-    """Strict session-state load/save for one plugin over ``StateServices``."""
-
-    def __init__(
-        self,
-        services: StateServices,
-        *,
-        keys: frozenset[str],
-        parse: Callable[[Mapping[str, object]], T],
-        serialize: Callable[[T], dict[str, object]],
-        empty: Callable[[], T],
-        unknown: Callable[[list[str]], str],
-        missing: Callable[[list[str]], str] | None = None,
-    ) -> None:
-        self._services = services
-        self._keys = keys
-        self._parse = parse
-        self._serialize = serialize
-        self._empty = empty
-        self._unknown = unknown
-        self._missing = missing
+    services: StateServices
+    parse: Callable[[Mapping[str, object]], T]
+    serialize: Callable[[T], dict[str, object]]
+    empty: Callable[[], T]
+    scope: StateScope = "session"
 
     def load(self) -> tuple[T, int]:
-        """Current typed state plus its CAS version; absent state yields the empty value."""
-        data, version = self._services.get_state("session")
-        if data is None:
-            return self._empty(), version
-        require_keys(data, self._keys, unknown=self._unknown, missing=self._missing)
-        return self._parse(data), version
+        data, version = self.services.get_state(self.scope)
+        return (self.empty() if data is None else self.parse(data)), version
 
     def save(self, state: T, expected_version: int) -> int:
-        """CAS-replace the stored payload; returns the new version."""
-        return self._services.replace_state(self._serialize(state), expected_version=expected_version)
+        return self.services.replace_state(self.serialize(state), expected_version=expected_version, scope=self.scope)
+
+    def update[R](self, transform: Callable[[T], tuple[T, R]]) -> R:
+        """Retry only pure state changes. Returning the current object skips the write."""
+        attempts = 0
+        while True:
+            current, version = self.load()
+            updated, result = transform(current)
+            if updated is current:
+                return result
+            attempts += 1
+            try:
+                self.save(updated, version)
+                return result
+            except StateConflict:
+                if attempts >= MAX_STATE_WRITE_ATTEMPTS:
+                    raise

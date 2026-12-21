@@ -6,17 +6,17 @@ import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from voidcode.capabilities.plugin_state import require_keys
+from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
 from voidcode.sdk.plugin import parse_plugin_config
 from voidcode.sdk.services import ArtifactReference, SessionForkOrigin, StateServices
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024
 DEFAULT_MAX_ENTRIES = 400
 
@@ -53,7 +53,7 @@ _MAP_KEY_PATH_KEYS: frozenset[str] = frozenset({"changes", "expected_hashes"})
 SnapshotOperation = Literal["create", "update", "delete", "move"]
 PlanStatus = Literal["restore", "delete", "clean", "conflict", "uncaptured"]
 
-_STATE_KEYS: frozenset[str] = frozenset({"schema_version", "file_entries", "external_entries", "fork_links", "child_links", "disk_baselines"})
+_STATE_KEYS: frozenset[str] = frozenset({"schema_version", "file_entries", "external_entries", "fork_links", "disk_baselines"})
 
 _ARTIFACT_SCHEMA: Mapping[str, object] = {
     "type": ["object", "null"],
@@ -127,18 +127,6 @@ STATE_SCHEMA: Mapping[str, object] = {
                 "additionalProperties": False,
             },
         },
-        "child_links": {
-            "type": "object",
-            "additionalProperties": {
-                "type": "object",
-                "properties": {
-                    "parent_session_id": {"type": "string", "minLength": 1},
-                    "parent_sequence": {"type": "integer", "minimum": 1},
-                },
-                "required": ["parent_session_id", "parent_sequence"],
-                "additionalProperties": False,
-            },
-        },
         "disk_baselines": {
             "type": "object",
             "additionalProperties": {
@@ -152,7 +140,7 @@ STATE_SCHEMA: Mapping[str, object] = {
             },
         },
     },
-    "required": ["schema_version", "file_entries", "external_entries", "fork_links", "child_links", "disk_baselines"],
+    "required": ["schema_version", "file_entries", "external_entries", "fork_links", "disk_baselines"],
     "additionalProperties": False,
 }
 
@@ -411,26 +399,6 @@ class SnapshotExternalEntry:
 
 
 @dataclass(frozen=True, slots=True)
-class ChildSessionLink:
-    parent_session_id: str
-    parent_sequence: int
-
-    def as_payload(self) -> dict[str, object]:
-        return {
-            "parent_session_id": self.parent_session_id,
-            "parent_sequence": self.parent_sequence,
-        }
-
-    @staticmethod
-    def from_payload(raw: Mapping[str, object]) -> ChildSessionLink:
-        parent_id = raw.get("parent_session_id")
-        seq = raw.get("parent_sequence")
-        if not isinstance(parent_id, str) or not parent_id or type(seq) is not int or seq < 1:
-            raise ValueError("invalid child session link in snapshots state")
-        return ChildSessionLink(parent_session_id=parent_id, parent_sequence=seq)
-
-
-@dataclass(frozen=True, slots=True)
 class DiskBaseline:
     """Last verified on-disk file state established by `snapshots.restore` until a tracked write supersedes it."""
 
@@ -457,7 +425,6 @@ class SnapshotsState:
     file_entries: tuple[SnapshotFileEntry, ...] = ()
     external_entries: tuple[SnapshotExternalEntry, ...] = ()
     fork_links: Mapping[str, SessionForkOrigin] = field(default_factory=dict)
-    child_links: Mapping[str, ChildSessionLink] = field(default_factory=dict)
     disk_baselines: Mapping[str, DiskBaseline] = field(default_factory=dict)
 
     def with_fork(self, session_id: str, origin: SessionForkOrigin | None) -> SnapshotsState:
@@ -473,7 +440,6 @@ class SnapshotsState:
             file_entries=trimmed_files,
             external_entries=trimmed_ext,
             fork_links=dict(self.fork_links),
-            child_links=dict(self.child_links),
             disk_baselines=dict(self.disk_baselines),
         )
 
@@ -483,7 +449,6 @@ class SnapshotsState:
             "file_entries": [entry.as_payload() for entry in self.file_entries],
             "external_entries": [entry.as_payload() for entry in self.external_entries],
             "fork_links": {sid: link.as_payload() for sid, link in self.fork_links.items()},
-            "child_links": {cid: link.as_payload() for cid, link in self.child_links.items()},
             "disk_baselines": {path: base.as_payload() for path, base in self.disk_baselines.items()},
         }
 
@@ -495,45 +460,40 @@ def parse_state(data: Mapping[str, object]) -> SnapshotsState:
         unknown=lambda extras: f"snapshots state contains unexpected key(s): {', '.join(extras)}",
         missing=lambda missing: f"snapshots state missing required key(s): {', '.join(missing)}",
     )
-    if data["schema_version"] != SCHEMA_VERSION:
+    if type(data["schema_version"]) is not int or data["schema_version"] != SCHEMA_VERSION:
         raise ValueError(f"unsupported snapshots state version: {data['schema_version']!r}")
     raw_files = data["file_entries"]
     raw_external = data["external_entries"]
     raw_forks = data["fork_links"]
-    raw_children = data["child_links"]
     raw_baselines = data["disk_baselines"]
     if not isinstance(raw_files, (list, tuple)) or not isinstance(raw_external, (list, tuple)):
         raise ValueError("snapshots entries must be lists")
-    if not isinstance(raw_forks, Mapping) or not isinstance(raw_children, Mapping) or not isinstance(raw_baselines, Mapping):
+    if not isinstance(raw_forks, Mapping) or not isinstance(raw_baselines, Mapping):
         raise ValueError("snapshots links and baselines must be objects")
     files = tuple(SnapshotFileEntry.from_payload(_req_map(item, "file entry")) for item in raw_files)
     external = tuple(SnapshotExternalEntry.from_payload(_req_map(item, "external entry")) for item in raw_external)
     forks = {str(k): SessionForkOrigin.from_payload(_req_map(v, "fork link")) for k, v in raw_forks.items()}
-    children = {str(k): ChildSessionLink.from_payload(_req_map(v, "child link")) for k, v in raw_children.items()}
     baselines = {str(k): DiskBaseline.from_payload(_req_map(v, "disk baseline")) for k, v in raw_baselines.items()}
     return SnapshotsState(
         schema_version=SCHEMA_VERSION,
         file_entries=files,
         external_entries=external,
         fork_links=forks,
-        child_links=children,
         disk_baselines=baselines,
     )
 
 
-def _req_map(raw: Any, label: str) -> Mapping[str, object]:
+def _req_map(raw: object, label: str) -> Mapping[str, object]:
     if not isinstance(raw, Mapping):
         raise ValueError(f"snapshots {label} must be an object")
     return raw
 
 
-def load_workspace_state(services: StateServices) -> tuple[SnapshotsState, int]:
-    raw, version = services.get_state("workspace")
-    if raw is None:
-        return SnapshotsState(), version
-    return parse_state(raw), version
-
-
-def save_workspace_state(services: StateServices, state: SnapshotsState, *, expected_version: int, max_entries: int) -> int:
-    bounded = state.with_bounded(max_entries=max_entries)
-    return services.replace_state(bounded.as_payload(), expected_version=expected_version, scope="workspace")
+def workspace_store(services: StateServices, *, max_entries: int = DEFAULT_MAX_ENTRIES) -> PluginStateStore[SnapshotsState]:
+    return PluginStateStore(
+        services,
+        scope="workspace",
+        parse=parse_state,
+        serialize=lambda state: state.with_bounded(max_entries=max_entries).as_payload(),
+        empty=SnapshotsState,
+    )

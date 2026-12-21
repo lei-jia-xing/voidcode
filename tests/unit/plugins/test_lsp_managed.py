@@ -25,9 +25,12 @@ import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_mapping, at_path
-from voidcode.plugins.lsp import create_plugin
-from voidcode.plugins.lsp.lsp_manager import LspRequestResult, ManagedLspManager, ResolvedLspServerConfig, build_lsp_manager
+from voidcode.plugins.lsp import create_plugin, documents, protocol
+from voidcode.plugins.lsp.contracts import ResolvedLspServerConfig
+from voidcode.plugins.lsp.lsp_manager import LspRequest, LspRequestResult, ManagedLspManager, build_lsp_manager
 from voidcode.plugins.lsp.lsp_types import RuntimeLspConfig, lsp_config_from_mapping
+from voidcode.plugins.lsp.protocol import LspProtocolError
+from voidcode.plugins.lsp.server_registry import LspRegistryKey, RunningLspServer, SessionScopedLspRegistry, SharedLspServer
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import PluginQueryCaller
 from voidcode.sdk.services import ProcessHandle, ProcessOutput, ProcessStream
@@ -244,9 +247,6 @@ def test_request_drives_real_stdio_and_opens_the_document(harness: tuple[_Servic
     record = tmp_path / "record.jsonl"
     manager = build_lsp_manager(_config(record))
     assert isinstance(manager, ManagedLspManager)
-    from voidcode.plugins.lsp.lsp_manager import LspRequest
-
-    assert isinstance(manager, ManagedLspManager)
     result = manager.request(
         LspRequest(
             server_name="echo",
@@ -280,7 +280,6 @@ def test_second_request_reuses_service_and_sends_did_change(harness: tuple[_Serv
     target = workspace / "note.txt"
     target.write_text("v1\n", encoding="utf-8")
     record = tmp_path / "record.jsonl"
-    from voidcode.plugins.lsp.lsp_manager import LspRequest
 
     manager = build_lsp_manager(_config(record))
     assert isinstance(manager, ManagedLspManager)
@@ -317,7 +316,6 @@ def test_document_version_query_answers_strict_shape_or_none(harness: tuple[_Ser
     target = workspace / "note.txt"
     target.write_text("abc\n", encoding="utf-8")
     record = tmp_path / "record.jsonl"
-    from voidcode.plugins.lsp.lsp_manager import LspRequest
 
     manager = build_lsp_manager(_config(record))
     assert isinstance(manager, ManagedLspManager)
@@ -367,7 +365,6 @@ def test_cancelled_second_use_preserves_reason_and_stop_confirmation(
     grandchild_cmd = (
         f'{sys.executable} -c "import os,pathlib,time;pathlib.Path({str(grandchild_pid)!r}).write_text(str(os.getpid()));time.sleep(120)"'
     )
-    from voidcode.plugins.lsp.lsp_manager import LspRequest
 
     manager = build_lsp_manager(_config(record, grandchild=grandchild_cmd))
     assert isinstance(manager, ManagedLspManager)
@@ -451,7 +448,6 @@ def test_each_session_gets_its_own_server(harness: tuple[_Services, Path]) -> No
     target = workspace / "note.txt"
     target.write_text("s\n", encoding="utf-8")
     record = tmp_path / "record.jsonl"
-    from voidcode.plugins.lsp.lsp_manager import LspRequest
 
     manager = build_lsp_manager(_config(record))
     assert isinstance(manager, ManagedLspManager)
@@ -485,7 +481,6 @@ def test_disabled_inventory_uses_the_same_configuration_contract(tmp_path: Path)
 
 
 def test_server_eof_is_recorded_as_protocol_failure(harness: tuple[_Services, Path], monkeypatch: pytest.MonkeyPatch) -> None:
-    from voidcode.plugins.lsp.lsp_manager import LspProtocolError, LspRequest
 
     services, tmp_path = harness
     workspace = tmp_path / "ws"
@@ -518,28 +513,26 @@ def test_server_eof_is_recorded_as_protocol_failure(harness: tuple[_Services, Pa
 
 
 def test_partial_stdin_write_is_a_protocol_failure(tmp_path: Path) -> None:
-    from voidcode.plugins.lsp.lsp_manager import LspProtocolError, _encode_lsp_message, _RunningLspServer
 
     message: dict[str, object] = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
-    requested = len(_encode_lsp_message(message))
+    requested = len(protocol.encode_lsp_message(message))
 
     class PartialWrites(FakeServices):
         def write_process(self, process_id: str, data: bytes | str) -> int:
             assert process_id == "partial-write"
             return requested - 1
 
-    server = _RunningLspServer(
+    server = RunningLspServer(
         config=build_lsp_manager(_config(tmp_path / "unused")).configuration.servers["echo"],
         process_id="partial-write",
         workspace_root=tmp_path,
     )
     with pytest.raises(LspProtocolError, match=rf"accepted only {requested - 1} of {requested} stdin bytes"):
-        ManagedLspManager._write_message(PartialWrites(), server, message=message)
+        protocol.write_message(PartialWrites(), server, message=message)
 
 
 @pytest.mark.parametrize("result", [None, {}, {"capabilities": None}, {"capabilities": []}])
 def test_malformed_initialize_stops_server_and_preserves_failure(harness: tuple[_Services, Path], result: object) -> None:
-    from voidcode.plugins.lsp.lsp_manager import LspProtocolError, LspRequest
 
     services, tmp_path = harness
     config = lsp_config_from_mapping(
@@ -564,7 +557,6 @@ def test_malformed_initialize_stops_server_and_preserves_failure(harness: tuple[
 
 @pytest.mark.parametrize("header", [b"Content-Length: 2\xff", b"Content-Length: -1", b"Content-Length: invalid", b"Other: value"])
 def test_invalid_lsp_headers_are_explicit_protocol_failures(tmp_path: Path, header: bytes) -> None:
-    from voidcode.plugins.lsp.lsp_manager import LspProtocolError, ManagedLspManager, _RunningLspServer
 
     frame = header + b"\r\n\r\n{}"
 
@@ -581,15 +573,14 @@ def test_invalid_lsp_headers_are_explicit_protocol_failures(tmp_path: Path, head
                 running=False,
             )
 
-    server = _RunningLspServer(
+    server = RunningLspServer(
         config=build_lsp_manager(_config(tmp_path / "unused")).configuration.servers["echo"], process_id="bad-frame", workspace_root=tmp_path
     )
     with pytest.raises(LspProtocolError):
-        ManagedLspManager._read_message(Framed(), server, server_name="echo", abort_signal=None)
+        protocol.read_lsp_frame(Framed(), server, server_name="echo", abort_signal=None)
 
 
 def test_missing_server_binary_reports_current_configuration_path(harness: tuple[_Services, Path]) -> None:
-    from voidcode.plugins.lsp.lsp_manager import LspRequest
 
     services, tmp_path = harness
     manager = build_lsp_manager(lsp_config_from_mapping({"servers": {"missing": {"command": [str(tmp_path / "absent-server")]}}}))
@@ -606,7 +597,6 @@ def test_missing_server_binary_reports_current_configuration_path(harness: tuple
 
 @pytest.mark.parametrize("id_kind", ["same", "different", "string"])
 def test_server_requests_receive_errors_without_confusing_client_responses(harness: tuple[_Services, Path], id_kind: str) -> None:
-    from voidcode.plugins.lsp.lsp_manager import LspRequest
 
     services, tmp_path = harness
     record = tmp_path / "record.jsonl"
@@ -630,21 +620,17 @@ def test_server_requests_receive_errors_without_confusing_client_responses(harne
     assert replies == [{"jsonrpc": "2.0", "id": expected_id, "error": {"code": -32601, "message": "Method not found"}}]
 
 
-def test_concurrent_first_use_owns_one_registry_lease(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_concurrent_first_use_owns_one_registry_lease(harness: tuple[_Services, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
-    from types import SimpleNamespace
 
     from voidcode.plugins.lsp import lsp_manager as module
 
-    registry = module._SessionScopedLspRegistry()
+    services, tmp_path = harness
+    registry = SessionScopedLspRegistry()
     monkeypatch.setattr(module, "_SESSION_SCOPED_LSP_REGISTRY", registry)
     manager = build_lsp_manager(_config(tmp_path / "record.jsonl"))
     assert isinstance(manager, ManagedLspManager)
-    server_config = _resolved(manager, "echo")
-    server = SimpleNamespace(workspace_root=tmp_path, process_id="test-process", config=server_config)
-    monkeypatch.setattr(manager, "_start_running_server", lambda *args, **kwargs: server)
-    monkeypatch.setattr(manager, "_service_answers", lambda *args: True)
     acquired = Event()
     release_first = Event()
     second_acquire = Event()
@@ -663,20 +649,16 @@ def test_concurrent_first_use_owns_one_registry_lease(tmp_path: Path, monkeypatc
 
     monkeypatch.setattr(registry, "acquire", held_acquire)
 
-    def ensure():
-        return manager._ensure_running(
-            FakeServices(), server_name="echo", server_config=server_config, workspace_root=tmp_path, session_id="session", abort_signal=None
-        )
-
+    request = LspRequest(server_name="echo", method="test/echo", params={"n": 42}, workspace=tmp_path, session_id="session", services=services)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(ensure)
+        first = pool.submit(manager.request, request)
         assert acquired.wait(5)
-        second = pool.submit(ensure)
-        # Hold the first lease before its local handoff. A registry-only lock
-        # permits a second acquire here, leaking one ref when the local map wins.
+        second = pool.submit(manager.request, request)
+        # Hold the first lease before the owner records it locally.
         second_acquire.wait(0.2)
         release_first.set()
-        assert first.result(5)[0] is second.result(5)[0]
+        assert first.result(5).response["result"] == second.result(5).response["result"] == {"echo": {"n": 42}}
+    assert services.names().count("spawn_query_service_process") == 1
     assert len(calls) == 1
     assert next(iter(registry._entries.values())).ref_count == 1
     manager.shutdown()
@@ -685,13 +667,13 @@ def test_concurrent_first_use_owns_one_registry_lease(tmp_path: Path, monkeypatc
 
 def test_late_server_failure_preserves_new_local_entry(tmp_path: Path) -> None:
 
-    from voidcode.plugins.lsp.lsp_manager import _LspRegistryKey, _RunningLspServer
-
     manager = build_lsp_manager(_config(tmp_path / "record.jsonl"))
     assert isinstance(manager, ManagedLspManager)
-    old = _RunningLspServer(config=_resolved(manager, "echo"), process_id="old", workspace_root=tmp_path, initialized=True)
-    new = _RunningLspServer(config=_resolved(manager, "echo"), process_id="new", workspace_root=tmp_path)
-    manager._running_servers[("session", "echo", tmp_path)] = new
+    old = RunningLspServer(config=_resolved(manager, "echo"), process_id="old", workspace_root=tmp_path, initialized=True)
+    new = RunningLspServer(config=_resolved(manager, "echo"), process_id="new", workspace_root=tmp_path)
+    key = LspRegistryKey("session", "echo", tmp_path)
+    current = SharedLspServer(key, new)
+    manager._lifecycle.running_servers[key] = current
     before = manager.current_state()
 
     class CancelOnly(FakeServices):
@@ -700,8 +682,8 @@ def test_late_server_failure_preserves_new_local_entry(tmp_path: Path) -> None:
             return process_id == "old"
 
     services = CancelOnly()
-    assert manager._cancel_own_server(services, _LspRegistryKey("session", "echo", tmp_path), old, error="old failure")
-    assert manager._running_servers[("session", "echo", tmp_path)] is new
+    assert manager._lifecycle.cancel_own_server_owned(services, SharedLspServer(key, old), error="old failure")
+    assert manager._lifecycle.running_servers[key] is current
     assert manager.current_state() == before
     manager.shutdown()
 
@@ -713,7 +695,6 @@ def test_shutdown_stops_owner_thread_and_next_manager_works(harness: tuple[_Serv
     target = workspace / "note.txt"
     target.write_text("owner\n", encoding="utf-8")
     record = tmp_path / "record.jsonl"
-    from voidcode.plugins.lsp.lsp_manager import LspRequest
 
     baseline = {thread for thread in threading.enumerate() if thread.name == "lsp-owner"}
     manager = build_lsp_manager(_config(record))
@@ -751,12 +732,10 @@ def test_shutdown_stops_owner_thread_and_next_manager_works(harness: tuple[_Serv
 
 
 def test_interleaved_notifications_share_one_request_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from voidcode.plugins.lsp import lsp_manager as module
-    from voidcode.plugins.lsp.lsp_manager import _RunningLspServer
 
     manager = build_lsp_manager(_config(tmp_path / "record.jsonl"))
     assert isinstance(manager, ManagedLspManager)
-    server = _RunningLspServer(
+    server = RunningLspServer(
         config=_resolved(manager, "echo"),
         process_id="notification-flood",
         workspace_root=tmp_path,
@@ -779,11 +758,11 @@ def test_interleaved_notifications_share_one_request_deadline(tmp_path: Path, mo
         remaining_timeouts.append(float(timeout))
         return {"jsonrpc": "2.0", "method": "window/logMessage", "params": {"type": 3, "message": "busy"}}
 
-    monkeypatch.setattr(module, "LSP_REQUEST_TIMEOUT_SECONDS", 10.0)
-    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
-    monkeypatch.setattr(manager, "_read_message", _read_message)
+    monkeypatch.setattr(protocol, "LSP_REQUEST_TIMEOUT_SECONDS", 10.0)
+    monkeypatch.setattr(protocol.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(protocol, "read_lsp_frame", _read_message)
     with pytest.raises(TimeoutError, match="did not respond within 10.0s"):
-        manager._send_request_owned(
+        protocol.send_request(
             Writes(),  # type: ignore[arg-type]
             server,
             method="textDocument/hover",
@@ -803,7 +782,6 @@ def test_crashed_server_is_replaced_between_requests(harness: tuple[_Services, P
     target = workspace / "note.txt"
     target.write_text("crash\n", encoding="utf-8")
     record = tmp_path / "record.jsonl"
-    from voidcode.plugins.lsp.lsp_manager import LspRequest
 
     manager = build_lsp_manager(_config(record))
     assert isinstance(manager, ManagedLspManager)
@@ -832,47 +810,23 @@ def test_crashed_server_is_replaced_between_requests(harness: tuple[_Services, P
 
 
 @pytest.mark.parametrize("cancel_result", [False, ValueError("unknown process")], ids=["false", "value-error"])
-def test_abandoned_server_stop_reports_unconfirmed(
-    tmp_path: Path,
-    cancel_result: bool | ValueError,
-) -> None:
-
-    from voidcode.plugins.lsp.lsp_manager import _LspRegistryKey, _RunningLspServer
-
+def test_failed_server_stop_reports_unconfirmed(tmp_path: Path, cancel_result: bool | ValueError) -> None:
     manager = build_lsp_manager(_config(tmp_path / "record.jsonl"))
     assert isinstance(manager, ManagedLspManager)
-    old_root = tmp_path / "old"
-    new_root = tmp_path / "new"
-    old_root.mkdir()
-    new_root.mkdir()
-    server = _RunningLspServer(
-        config=_resolved(manager, "echo"),
-        process_id="old-abandoned",
-        workspace_root=old_root,
-    )
-    local_key = ("session", "echo", old_root)
-    manager._running_servers[local_key] = server
-
-    def _cancel_process(process_id: str) -> bool:
-        assert process_id == "old-abandoned"
-        if isinstance(cancel_result, ValueError):
-            raise cancel_result
-        return cancel_result
+    key = LspRegistryKey("session", "echo", tmp_path)
+    server = RunningLspServer(config=_resolved(manager, "echo"), process_id="unresponsive", workspace_root=tmp_path)
+    entry = SharedLspServer(key, server)
+    manager._lifecycle.running_servers[key] = entry
 
     class CancelOnly(FakeServices):
         def cancel_process(self, process_id: str, reason: str = "owner cancellation") -> bool:
-            _ = reason
-            return _cancel_process(process_id)
+            assert process_id == server.process_id
+            if isinstance(cancel_result, ValueError):
+                raise cancel_result
+            return cancel_result
 
-    assert (
-        manager._stop_abandoned_server(
-            CancelOnly(),
-            local_key,
-            _LspRegistryKey("session", "echo", new_root),
-            server,
-        )
-        is False
-    )
+    assert not manager._lifecycle.cancel_own_server_owned(CancelOnly(), entry, error="timeout")
+    assert key not in manager._lifecycle.running_servers
     state = manager.current_state().servers["echo"]
     assert state.status == "failed"
     assert state.last_error is not None and "could not be confirmed stopped" in state.last_error
@@ -904,7 +858,6 @@ def test_alternating_roots_keep_separate_servers(harness: tuple[_Services, Path]
             }
         }
     )
-    from voidcode.plugins.lsp.lsp_manager import LspRequest
 
     manager = build_lsp_manager(config)
     assert isinstance(manager, ManagedLspManager)
@@ -933,7 +886,6 @@ def test_alternating_roots_keep_separate_servers(harness: tuple[_Services, Path]
 
 @pytest.mark.parametrize(("name", "expected"), [("note.js", "javascript"), ("note.tsx", "typescript")])
 def test_language_id_uses_document_extension(tmp_path: Path, name: str, expected: str) -> None:
-    from voidcode.plugins.lsp.lsp_manager import _RunningLspServer
 
     config = lsp_config_from_mapping(
         {
@@ -950,7 +902,7 @@ def test_language_id_uses_document_extension(tmp_path: Path, name: str, expected
     assert isinstance(manager, ManagedLspManager)
     target = tmp_path / name
     target.write_text("const value = 1;\n", encoding="utf-8")
-    server = _RunningLspServer(
+    server = RunningLspServer(
         config=_resolved(manager, "tsserver"),
         process_id="language-id",
         workspace_root=tmp_path,
@@ -965,7 +917,7 @@ def test_language_id_uses_document_extension(tmp_path: Path, name: str, expected
             writes.append(payload)
             return len(payload)
 
-    state = manager._synchronize_document_owned(Writes(), server, target)  # type: ignore[arg-type]
+    state = documents.synchronize_document(Writes(), server, target)
     assert state is not None and state.version == 1
     message = json.loads(writes[0].split(b"\r\n\r\n", 1)[1])
     assert message["method"] == "textDocument/didOpen"

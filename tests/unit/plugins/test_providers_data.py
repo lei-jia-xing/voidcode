@@ -125,3 +125,35 @@ def test_packaged_catalog_rejects_malformed_rows(payload) -> None:
 
     with pytest.raises(ValueError, match="must .*object"):
         _static_catalog_from_payload(payload)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {" Demo ": {}, "demo": {}},
+        {"provider": {"MODEL": {}, " model ": {}}},
+    ],
+)
+def test_catalog_rejects_duplicate_normalized_names(payload: object) -> None:
+    from voidcode.capabilities.providers.native.model_catalog import _static_catalog_from_payload
+
+    with pytest.raises(ValueError, match="duplicate normalized"):
+        _static_catalog_from_payload(payload)
+
+
+def test_runtime_and_generation_share_catalog_validation_without_eager_decoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    from voidcode.capabilities.providers.native import model_catalog
+
+    payload = {" A ": {" M ": {"context_window": 42}}, "B": {"bad": {"context_window": False}}}
+    monkeypatch.setattr(model_catalog, "_load_raw_static_catalog", lambda: model_catalog._normalize_catalog(payload))
+    model_catalog._load_provider_catalog.cache_clear()
+    try:
+        assert model_catalog.static_catalog_model_ids("a") == ("m",)
+        assert model_catalog.static_catalog_model_count(" B ") == 1
+        assert model_catalog.static_catalog_metadata("A", "m") == ProviderModelMetadata(context_window=42)
+        with pytest.raises(ValueError, match="invalid model catalog entry b/bad"):
+            model_catalog.static_catalog_metadata("b", "bad")
+        with pytest.raises(ValueError, match="invalid model catalog entry b/bad"):
+            model_catalog._static_catalog_from_payload(payload)
+    finally:
+        model_catalog._load_provider_catalog.cache_clear()

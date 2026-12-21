@@ -8,6 +8,8 @@ from functools import lru_cache
 
 import jsonschema
 
+from .json_values import canonical_json
+
 
 @lru_cache(maxsize=512)
 def _check_canonical_schema(encoded: str) -> None:
@@ -16,5 +18,4 @@ def _check_canonical_schema(encoded: str) -> None:
 
 def check_draft202012_schema(schema: Mapping[str, object]) -> None:
     """Validate ``schema`` against Draft 2020-12 once per canonical JSON representation."""
-    encoded = json.dumps(schema, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    _check_canonical_schema(encoded)
+    _check_canonical_schema(canonical_json(schema))

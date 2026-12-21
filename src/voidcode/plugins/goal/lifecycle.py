@@ -5,14 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 
-from voidcode.capabilities.plugin_state import require_keys
 from voidcode.sdk.plugin import SessionForkContext, StateScope
 
 from .state import (
     DEACTIVATABLE_GOAL_STATUSES,
-    KNOWN_GOAL_STATE_FIELDS,
     GoalState,
-    _unknown_state_field,
     close_open_windows,
 )
 
@@ -38,7 +35,6 @@ def prepare_goal_deactivation(
     else:
         raise ValueError(f"Unknown goal state scope: {scope!r}")
 
-    require_keys(state, KNOWN_GOAL_STATE_FIELDS, unknown=_unknown_state_field)
     goal = GoalState.from_dict(state)
     if goal is None:
         return state

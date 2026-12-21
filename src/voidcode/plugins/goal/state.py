@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from voidcode.capabilities.plugin_state import PluginStateStore
+from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
 from voidcode.sdk.services import StateServices
 
 SCHEMA_VERSION = 2
@@ -323,6 +323,7 @@ class GoalState:
         if not data:
             # The cleared owner row is an explicit empty object, never a generic falsey value.
             return None
+        require_keys(data, KNOWN_GOAL_STATE_FIELDS, unknown=lambda extra: f"GoalState contains unknown extra fields: {extra}")
         if "schema_version" not in data:
             raise ValueError("GoalState requires schema_version")
         schema_ver = data["schema_version"]
@@ -424,17 +425,10 @@ class GoalState:
         )
 
 
-def _unknown_state_field(extra: list[str]) -> str:
-    return f"GoalState contains unknown extra fields: {extra}"
-
-
 def _store(services: StateServices) -> PluginStateStore[GoalState | None]:
-    """This plugin's session-state store: strict keys, typed parse, CAS save."""
     return PluginStateStore(
         services,
-        keys=KNOWN_GOAL_STATE_FIELDS,
         parse=GoalState.from_dict,
         serialize=lambda goal: goal.to_dict() if goal is not None else {},
         empty=lambda: None,
-        unknown=_unknown_state_field,
     )

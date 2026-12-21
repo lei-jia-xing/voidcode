@@ -9,7 +9,6 @@ from enum import Enum
 
 from voidcode.sdk.services import PluginServices, StateConflict
 
-from . import limits
 from .models import TodoPhase
 from .operations import RESETTING_OPS, _TodoArgs, apply
 from .state import TodoState, _store, todo_event_payload
@@ -47,36 +46,30 @@ type TodoMutationResult = TodoChange | TodoMutationConflict
 
 def _commit_state(
     services: PluginServices,
-    mutate: Callable[[TodoState], tuple[TodoState, list[TodoPhase], bool]],
+    mutate: Callable[[TodoState], TodoState],
     *,
     expected_revision: int | None,
 ) -> TodoMutationResult:
-    """One CAS loop for every todo mutation, including explicit clear."""
-    for attempt in range(limits.MAX_TODO_STATE_CONFLICT_ATTEMPTS):
-        state, version = _store(services).load()
+    def change(state: TodoState) -> tuple[TodoState, TodoMutationResult]:
         if expected_revision is not None and state.revision != expected_revision:
-            return TodoMutationConflict(TodoMutationConflictReason.STALE_REVISION)
-        updated, original, mutated = mutate(state)
-        if mutated:
-            try:
-                _store(services).save(updated, version)
-            except StateConflict:
-                if attempt + 1 >= limits.MAX_TODO_STATE_CONFLICT_ATTEMPTS:
-                    return TodoMutationConflict(TodoMutationConflictReason.CAS_EXHAUSTED)
-                continue
-        return TodoChange(state=updated, original=original, mutated=mutated)
-    raise AssertionError("todo state-conflict retry exhausted without a result")
+            return state, TodoMutationConflict(TodoMutationConflictReason.STALE_REVISION)
+        updated = mutate(state)
+        return updated, TodoChange(state=updated, original=list(state.phases), mutated=updated is not state)
+
+    try:
+        return _store(services).update(change)
+    except StateConflict:
+        return TodoMutationConflict(TodoMutationConflictReason.CAS_EXHAUSTED)
 
 
 def apply_and_store(args: _TodoArgs, services: PluginServices, *, expected_revision: int | None = None) -> TodoMutationResult:
     """One mutation path for model tools and interactive user commands."""
 
-    def mutate(state: TodoState) -> tuple[TodoState, list[TodoPhase], bool]:
-        phases = [deepcopy(phase) for phase in state.phases]
-        original = deepcopy(phases)
+    def mutate(state: TodoState) -> TodoState:
+        phases = deepcopy(list(state.phases))
         apply(args, phases)
-        mutated = phases != original
-        return replace(state, revision=state.revision + int(mutated), phases=tuple(phases)), original, mutated
+        updated = tuple(phases)
+        return state if updated == state.phases else replace(state, revision=state.revision + 1, phases=updated)
 
     change = _commit_state(services, mutate, expected_revision=expected_revision)
     if isinstance(change, TodoMutationConflict):
@@ -91,10 +84,7 @@ def apply_and_store(args: _TodoArgs, services: PluginServices, *, expected_revis
 def clear_and_store(services: PluginServices) -> TodoMutationResult:
     """Clear through the same CAS path while preserving explicit idempotence."""
 
-    def mutate(state: TodoState) -> tuple[TodoState, list[TodoPhase], bool]:
-        original = [deepcopy(phase) for phase in state.phases]
-        if not original:
-            return state, original, False
-        return TodoState(revision=state.revision + 1), original, True
+    def mutate(state: TodoState) -> TodoState:
+        return TodoState(revision=state.revision + 1) if state.phases else state
 
     return _commit_state(services, mutate, expected_revision=None)

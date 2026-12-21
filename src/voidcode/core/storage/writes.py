@@ -12,6 +12,7 @@ import sqlite3
 from collections.abc import Mapping, Sequence
 from typing import Literal
 
+from ...sdk.json_values import canonical_json
 from ...sdk.services import StateConflict
 from ..events import EventType
 from ._rows import _checkpoint_index_values
@@ -22,7 +23,6 @@ from ._values import (
     StagedStateUpdate,
     StoreConflict,
     StoredEvent,
-    canonical_json,
 )
 
 

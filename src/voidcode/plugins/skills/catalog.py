@@ -5,11 +5,12 @@ from __future__ import annotations
 import html
 from pathlib import Path
 
+from voidcode.sdk._text import truncate_utf8
+
 from .limits import (
     MAX_SKILL_CATALOG_BYTES,
     MAX_SKILL_DIAGNOSTIC_BYTES,
     MAX_SKILL_DIAGNOSTICS,
-    truncate_utf8,
 )
 from .manifest import SKILL_URI_PREFIX, SkillMetadata
 from .registry import SkillRegistry
@@ -93,7 +94,7 @@ def catalog_skill_context(skill_registry: SkillRegistry, *, read_tool_available:
     suffix = ""
     if diagnostics:
         block = "<skill_diagnostics>\n" + "\n".join(diagnostics) + "\n</skill_diagnostics>"
-        suffix += "\n" + truncate_utf8(block, limit=MAX_SKILL_DIAGNOSTIC_BYTES, marker="\n[... diagnostics truncated]")
+        suffix += "\n" + truncate_utf8(block, limit=MAX_SKILL_DIAGNOSTIC_BYTES, suffix="\n[... diagnostics truncated]")
 
     budget = MAX_SKILL_CATALOG_BYTES - len(header.encode("utf-8")) - len(closing.encode("utf-8")) - len(suffix.encode("utf-8")) - 2
     entries: list[str] = []
@@ -115,4 +116,4 @@ def catalog_skill_context(skill_registry: SkillRegistry, *, read_tool_available:
             suffix += f"\n{omitted} enabled skill(s) omitted: catalog byte cap reached."
     body = "\n".join(entries)
     document = f"{header}\n{body}\n{closing}{suffix}" if body else f"{header}\n{closing}{suffix}"
-    return truncate_utf8(document, limit=MAX_SKILL_CATALOG_BYTES, marker="\n[... skills catalog truncated]")
+    return truncate_utf8(document, limit=MAX_SKILL_CATALOG_BYTES, suffix="\n[... skills catalog truncated]")

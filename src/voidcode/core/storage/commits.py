@@ -13,6 +13,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Mapping, Sequence
 
+from voidcode.sdk.json_values import canonical_json
 from voidcode.sdk.services.common import SQLITE_INT_MAX
 
 from ..events import EventType
@@ -46,7 +47,6 @@ from ._values import (
     StoreConflict,
     UnknownSession,
     _int_value,
-    canonical_json,
 )
 from .writes import apply_state_updates_locked, insert_session_event_locked, set_window_projection_locked, write_checkpoint_locked
 

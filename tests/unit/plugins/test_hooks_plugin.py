@@ -17,8 +17,8 @@ import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.hooks import create_plugin
-from voidcode.plugins.hooks.hook_config import MAX_TIMEOUT_SECONDS
-from voidcode.plugins.hooks.hooks_plugin import MAX_NOTE_CHARACTERS, ToolHooks, parse_hooks_config
+from voidcode.plugins.hooks.hook_config import MAX_TIMEOUT_SECONDS, HookToolRule, parse_hooks_config
+from voidcode.plugins.hooks.hooks_plugin import MAX_NOTE_CHARACTERS, ToolHooks
 from voidcode.sdk.hooks import RunLifecycle, ToolIntent, ToolOutcome
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import EventView
@@ -118,11 +118,11 @@ def _context(workspace: Path) -> ToolContext:
     )
 
 
-def test_config_parses_the_legacy_argv_shape_and_rejects_the_rest() -> None:
+def test_config_normalizes_argv_commands_to_rules() -> None:
     default = parse_hooks_config(None)
     assert default.enabled is True
     assert default.timeout_seconds == 30.0
-    assert default.pre_tool == () and default.post_tool == ()
+    assert default.pre_tool_rules == () and default.post_tool_rules == ()
 
     parsed = parse_hooks_config(
         {
@@ -134,34 +134,35 @@ def test_config_parses_the_legacy_argv_shape_and_rejects_the_rest() -> None:
         }
     )
     assert parsed.timeout_seconds == 2.5
-    assert parsed.pre_tool == (("gate", "--strict"), ("gate",))
-    assert parsed.pre_tool_match == ("write*", "edit")
-    assert parsed.post_tool == (("note",),)
-    assert parsed.post_tool_match == ("write",)
+    assert parsed.pre_tool_rules == (HookToolRule(commands=(("gate", "--strict"), ("gate",)), tools=("write*", "edit")),)
+    assert parsed.post_tool_rules == (HookToolRule(commands=(("note",),), tools=("write",)),)
+    assert parse_hooks_config({"pre_tool": [], "post_tool_match": []}).pre_tool_rules == ()
 
-    with pytest.raises(ValueError, match="plugin hooks config has unsupported keys"):
-        parse_hooks_config({"failure_mode": "fail"})
-    with pytest.raises(ValueError, match="'enabled'.*boolean"):
-        parse_hooks_config({"enabled": "yes"})
-    with pytest.raises(ValueError, match="'timeout_seconds'.*positive"):
-        parse_hooks_config({"timeout_seconds": 0})
-    with pytest.raises(ValueError, match="'timeout_seconds'.*positive"):
-        parse_hooks_config({"timeout_seconds": float("nan")})
-    with pytest.raises(ValueError, match="'timeout_seconds'.*at most 600"):
-        parse_hooks_config({"timeout_seconds": MAX_TIMEOUT_SECONDS + 1})
-    with pytest.raises(ValueError, match="'pre_tool'.*array of commands"):
-        parse_hooks_config({"pre_tool": "gate --strict"})
-    with pytest.raises(ValueError, match="'pre_tool'.*non-empty"):
-        parse_hooks_config({"pre_tool": [[]]})
-    with pytest.raises(ValueError, match="'pre_tool'.*non-empty"):
-        parse_hooks_config({"pre_tool": [[""]]})
-    with pytest.raises(ValueError, match="'post_tool_match'.*array of strings"):
-        parse_hooks_config({"post_tool_match": "write"})
-    with pytest.raises(ValueError, match="'post_tool_match'.*non-empty"):
-        parse_hooks_config({"post_tool_match": [" "]})
 
-    # The empty list is the documented "no commands" form, not an error.
-    assert parse_hooks_config({"pre_tool": [], "post_tool_match": []}).pre_tool == ()
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("failure_mode", "fail"),
+        ("enabled", "yes"),
+        ("timeout_seconds", 0),
+        ("timeout_seconds", True),
+        ("timeout_seconds", float("nan")),
+        ("timeout_seconds", MAX_TIMEOUT_SECONDS + 1),
+        ("pre_tool", "gate --strict"),
+        ("pre_tool", [[]]),
+        ("pre_tool", [[""]]),
+        ("post_tool_match", "write"),
+        ("post_tool_match", [" "]),
+        ("pre_tool_rules", [{"tools": ["write"]}]),
+        ("pre_tool_rules", [{"commands": [["true"]], "unknown": 1}]),
+        ("pre_tool_rules", [{"commands": [["true"]], "paths": ["./"]}]),
+        ("post_tool_rules", [{"commands": [["true"]], "arguments": {"command": []}}]),
+        ("session_end", [[""]]),
+    ],
+)
+def test_invalid_hook_config_names_the_field(field: str, value: object) -> None:
+    with pytest.raises(ValueError, match=field):
+        parse_hooks_config({field: value})
 
 
 def test_config_parses_the_session_lifecycle_commands() -> None:
@@ -171,9 +172,6 @@ def test_config_parses_the_session_lifecycle_commands() -> None:
     parsed = parse_hooks_config({"session_start": [["welcome"]], "session_end": [["farewell"], ["farewell", "--strict"]]})
     assert parsed.on_session_start == (("welcome",),)
     assert parsed.on_session_end == (("farewell",), ("farewell", "--strict"))
-
-    with pytest.raises(ValueError, match="'session_end'.*non-empty"):
-        parse_hooks_config({"session_end": [[""]]})
 
 
 def test_lifecycle_runs_the_configured_surface_with_the_legacy_environment(tmp_path: Path) -> None:
@@ -322,6 +320,16 @@ def test_post_failure_keeps_earlier_guidance_in_the_same_surface(tmp_path: Path)
     assert "second exploded" in note
 
 
+def test_oversized_guidance_cannot_hide_a_later_hook_failure(tmp_path: Path) -> None:
+    commands = [_action_command({"guidance": "x" * MAX_NOTE_CHARACTERS}), _fail_command("format failed")]
+    hooks = ToolHooks(parse_hooks_config({"post_tool": commands}))
+
+    note = hooks.post_tool(_outcome("write"), _context(tmp_path), _NoServices())
+    assert note is not None and len(note) <= MAX_NOTE_CHARACTERS + len("[truncated]")
+    assert note.startswith("x") and "[truncated]" in note
+    assert note.endswith("stderr:\nformat failed")
+
+
 def test_pre_denial_uses_only_the_cancelling_event_and_is_bounded(tmp_path: Path) -> None:
     earlier = _action_command({"action": "continue", "diagnostic": "earlier info", "guidance": "earlier guidance"})
     cancel_without_text = _action_command({"action": "cancel"})
@@ -425,13 +433,6 @@ def test_tool_rule_groups_config_validation() -> None:
     assert parsed.pre_tool_rules[0].arguments == (("mode", ("replace", "create")),)
     assert len(parsed.post_tool_rules) == 1
 
-    with pytest.raises(ValueError, match="pre_tool_rules.commands"):
-        parse_hooks_config({"pre_tool_rules": [{"tools": ["write"]}]})
-    with pytest.raises(ValueError, match="pre_tool_rules.unknown"):
-        parse_hooks_config({"pre_tool_rules": [{"commands": [["true"]], "unknown": 1}]})
-    with pytest.raises(ValueError, match="post_tool_rules.arguments.command"):
-        parse_hooks_config({"post_tool_rules": [{"commands": [["true"]], "arguments": {"command": []}}]})
-
 
 def test_tool_rule_groups_match_paths_arguments_and_exclude_non_matching(tmp_path: Path) -> None:
     py_marker = tmp_path / "py-hook.txt"
@@ -481,7 +482,7 @@ def test_tool_rule_groups_match_paths_arguments_and_exclude_non_matching(tmp_pat
     assert bash_marker.read_text(encoding="utf-8") == "ran"
 
 
-def test_post_tool_rules_append_guidance_and_combine_with_legacy(tmp_path: Path) -> None:
+def test_flat_hook_commands_run_before_matching_rule_groups(tmp_path: Path) -> None:
     legacy_marker = tmp_path / "legacy.txt"
     rule_marker = tmp_path / "rule.txt"
     hooks = ToolHooks(
@@ -500,8 +501,7 @@ def test_post_tool_rules_append_guidance_and_combine_with_legacy(tmp_path: Path)
     )
     ctx = _context(tmp_path)
     out = hooks.post_tool(ToolOutcome("write", "c1", "ok", "done", {"path": "src/app.py"}), ctx, _NoServices())
-    assert out is not None
-    assert "legacy-note" in out and "py-note" in out
+    assert out == "legacy-note\npy-note"
     assert legacy_marker.exists() and rule_marker.exists()
 
     legacy_marker.unlink()

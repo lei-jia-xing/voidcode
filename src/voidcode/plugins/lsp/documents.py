@@ -3,20 +3,16 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Protocol
-from urllib.parse import unquote, urlparse
-from urllib.request import url2pathname
 
-from voidcode.sdk.provider import ProviderAbortSignal
 from voidcode.sdk.services import ProcessServices
 
 from .contracts import ResolvedLspServerConfig
 from .lsp_types import LspDocumentState
+from .protocol import path_from_file_uri, send_notification
 from .roots import discover_workspace_root
-from .server_registry import LocalServerKey, OpenedLspDocument, RunningLspServer
+from .server_registry import LspRegistryKey, OpenedLspDocument, RunningLspServer, SharedLspServer
 
 #: Preferred LSP language ids per document extension. A server's configured
 #: languages decide which candidate wins; the first configured language is only
@@ -84,18 +80,6 @@ _LANGUAGE_IDS_BY_EXTENSION: dict[str, tuple[str, ...]] = {
 }
 
 
-class NotificationSender(Protocol):
-    def __call__(
-        self,
-        services: ProcessServices,
-        running_server: RunningLspServer,
-        *,
-        method: str,
-        params: dict[str, object],
-        abort_signal: ProviderAbortSignal | None,
-    ) -> None: ...
-
-
 def language_id_for_path(path: Path, config: ResolvedLspServerConfig) -> str:
     suffix = path.suffix.lower()
     candidates = _LANGUAGE_IDS_BY_EXTENSION.get(suffix, ())
@@ -113,7 +97,7 @@ def language_id_for_path(path: Path, config: ResolvedLspServerConfig) -> str:
 
 
 def document_state(
-    running_servers: Mapping[LocalServerKey, RunningLspServer],
+    running_servers: Mapping[LspRegistryKey, SharedLspServer],
     *,
     session_id: str,
     file_path: Path,
@@ -123,9 +107,10 @@ def document_state(
     uri = path.as_uri()
     expected_workspace = workspace.resolve()
     matches: list[LspDocumentState] = []
-    for key, running_server in tuple(running_servers.items()):
-        if key[0] != session_id:
+    for key, entry in running_servers.items():
+        if key.session_id != session_id:
             continue
+        running_server = entry.server
         if not running_server.config.matches_path(path):
             continue
         resolved_root = discover_workspace_root(
@@ -158,8 +143,6 @@ def synchronize_document(
     services: ProcessServices,
     running_server: RunningLspServer,
     file_path: Path,
-    *,
-    notify: NotificationSender,
 ) -> LspDocumentState | None:
     if not running_server.document_sync_enabled:
         return None
@@ -185,7 +168,7 @@ def synchronize_document(
     version = opened.version + 1 if opened is not None else 1
     if opened is None:
         language_id = language_id_for_path(path, running_server.config)
-        notify(
+        send_notification(
             services,
             running_server,
             method="textDocument/didOpen",
@@ -197,10 +180,9 @@ def synchronize_document(
                     "text": content,
                 }
             },
-            abort_signal=None,
         )
     else:
-        notify(
+        send_notification(
             services,
             running_server,
             method="textDocument/didChange",
@@ -208,7 +190,6 @@ def synchronize_document(
                 "textDocument": {"uri": uri, "version": version},
                 "contentChanges": [{"text": content}],
             },
-            abort_signal=None,
         )
     running_server.documents[uri] = OpenedLspDocument(version, content_hash)
     return LspDocumentState(
@@ -245,34 +226,10 @@ def request_file_path(params: dict[str, object]) -> Path | None:
     return None
 
 
-def path_from_file_uri(uri: str) -> Path | None:
-    parsed = urlparse(uri)
-    if parsed.scheme != "file":
-        return None
-    raw_path = parsed.path
-    if parsed.netloc and parsed.netloc != "localhost":
-        raw_path = f"//{parsed.netloc}{parsed.path}"
-        # Python 3.14 rejects remote file authorities on POSIX. Preserve the
-        # UNC-style path expected by LSP clients while still decoding escapes.
-        if os.name != "nt":
-            return Path(unquote(raw_path))
-    return Path(url2pathname(raw_path))
-
-
-def canonical_file_uri(uri: str) -> str:
-    """Normalize a ``file://`` URI via resolved path so comparisons match across encodings."""
-    parsed_path = path_from_file_uri(uri)
-    if parsed_path is None:
-        return uri
-    return parsed_path.resolve().as_uri()
-
-
 def reconcile_open_document(
     services: ProcessServices,
     running_server: RunningLspServer,
     file_path: Path,
-    *,
-    notify: NotificationSender,
 ) -> LspDocumentState | None:
     """Sync an already-opened document after external disk changes (``didChange`` or ``didClose``)."""
     if not running_server.document_sync_enabled:
@@ -283,18 +240,17 @@ def reconcile_open_document(
     if opened is None:
         return None
     if not path.is_file():
-        notify(
+        send_notification(
             services,
             running_server,
             method="textDocument/didClose",
             params={"textDocument": {"uri": uri}},
-            abort_signal=None,
         )
         running_server.documents.pop(uri, None)
         running_server.diagnostics.pop(uri, None)
         running_server.diagnostics_versions.pop(uri, None)
         return None
-    return synchronize_document(services, running_server, path, notify=notify)
+    return synchronize_document(services, running_server, path)
 
 
 _SEVERITY_NAMES: dict[int, str] = {1: "error", 2: "warning", 3: "info", 4: "hint"}

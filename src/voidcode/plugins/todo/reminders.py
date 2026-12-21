@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Literal
 
-from voidcode.sdk.plugin import strict_plugin_config
+from pydantic import BaseModel, ConfigDict, Field
+
+from voidcode.sdk.plugin import parse_plugin_config
 
 from . import limits, text
 from .models import (
@@ -133,42 +135,30 @@ def reminder_text(
     return "\n".join(lines)
 
 
-@dataclass(frozen=True, slots=True)
-class TodoRemindersConfig:
-    """Reminder policy from the plugin config."""
+_CONFIG = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+
+class _TodoPolicy(BaseModel):
+    model_config = _CONFIG
+
+    max_per_cycle: int = Field(default=DEFAULT_TODO_REMINDER_MAX_PER_CYCLE, ge=0)
+
+
+class TodoRemindersConfig(BaseModel):
+    model_config = _CONFIG
 
     enabled: bool = True
-    max_per_cycle: int = DEFAULT_TODO_REMINDER_MAX_PER_CYCLE
+    todo: _TodoPolicy = _TodoPolicy()
+
+
+class _TodoConfig(BaseModel):
+    model_config = _CONFIG
+
+    reminders: TodoRemindersConfig = TodoRemindersConfig()
 
 
 def parse_todo_config(config: Mapping[str, object] | None) -> TodoRemindersConfig:
-    config = strict_plugin_config(config, "todo", allowed=("reminders",))
-    if not config:
-        return TodoRemindersConfig()
-    raw_reminders = config.get("reminders")
-    if raw_reminders is None:
-        return TodoRemindersConfig()
-    if not isinstance(raw_reminders, Mapping):
-        raise ValueError("todo config 'reminders' must be an object")
-    unknown_reminders = sorted(str(key) for key in raw_reminders if key not in {"enabled", "todo"})
-    if unknown_reminders:
-        raise ValueError(f"todo config reminders field '{unknown_reminders[0]}' is not supported")
-    enabled = raw_reminders.get("enabled", True)
-    if not isinstance(enabled, bool):
-        raise ValueError("todo config reminders.enabled must be a boolean")
-    max_per_cycle = DEFAULT_TODO_REMINDER_MAX_PER_CYCLE
-    raw_todo = raw_reminders.get("todo")
-    if raw_todo is not None:
-        if not isinstance(raw_todo, Mapping):
-            raise ValueError("todo config reminders.todo must be an object")
-        unknown_todo = sorted(str(key) for key in raw_todo if key != "max_per_cycle")
-        if unknown_todo:
-            raise ValueError(f"todo config reminders.todo field '{unknown_todo[0]}' is not supported")
-        candidate = raw_todo.get("max_per_cycle", DEFAULT_TODO_REMINDER_MAX_PER_CYCLE)
-        if not isinstance(candidate, int) or isinstance(candidate, bool) or candidate < 0:
-            raise ValueError("todo config reminders.todo.max_per_cycle must be a non-negative integer")
-        max_per_cycle = candidate
-    return TodoRemindersConfig(enabled=enabled, max_per_cycle=max_per_cycle)
+    return parse_plugin_config(config, "todo", _TodoConfig).reminders
 
 
 __all__ = [

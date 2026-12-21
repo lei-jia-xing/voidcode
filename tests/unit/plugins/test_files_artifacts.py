@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Mapping
 from io import BytesIO
 from pathlib import Path
-from typing import Literal
 
 import pytest
 from PIL import Image
@@ -14,11 +12,13 @@ from PIL import Image
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import at_path
 from tests.fixtures.png import rgb_png
+from voidcode.capabilities.files.resource_readers import create_resource_readers
 from voidcode.plugins.files import create_plugin
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.resources import ResourcePage, ResourceProcessStatus, ResourceReadCaller, ResourceReadRequest
-from voidcode.sdk.services import ArtifactPage, ArtifactReference, ChildSessionSnapshot, EvictedJob, HistoryPageView, ProcessOutput
-from voidcode.sdk.tools import AttachmentOutput, OpaqueToolBody, TextOutput, ToolCall, ToolDefinition, ToolFailure, ToolSuccess
+from voidcode.sdk.resources import ResourcePage, ResourceReadRequest
+from voidcode.sdk.services import ArtifactPage, ArtifactReference
+from voidcode.sdk.testing import MemoryArtifactStore
+from voidcode.sdk.tools import AttachmentOutput, OpaqueToolBody, TextOutput, ToolCall, ToolFailure, ToolSuccess
 
 
 def _minimal_jpeg_bytes() -> bytes:
@@ -31,87 +31,22 @@ _JPEG_BYTES = _minimal_jpeg_bytes()
 
 
 class FakeArtifactStore(FakeServices):
-    """Minimal stand-in for the core store: content-addressed bytes, bounded pages."""
+    """Record which media types the files plugin spills."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.blobs: dict[str, bytes] = {}
-        self.media_types: dict[str, str] = {}
+        self.store = MemoryArtifactStore(owner="files", readers=create_resource_readers())
         self.spills: list[str] = []
 
     def spill_artifact(self, data: bytes | str, *, media_type: str = "text/plain; charset=utf-8") -> ArtifactReference:
-        raw = data.encode("utf-8") if isinstance(data, str) else data
-        sha256 = hashlib.sha256(raw).hexdigest()
-        self.blobs[sha256] = raw
-        self.media_types[sha256] = media_type
         self.spills.append(media_type)
-        return ArtifactReference(sha256=sha256, bytes=len(raw), media_type=media_type)
-
-    def spill_artifact_stream(self, chunks: Iterable[bytes], *, media_type: str = "application/octet-stream") -> ArtifactReference:
-        return self.spill_artifact(b"".join(chunks), media_type=media_type)
+        return self.store.spill_artifact(data, media_type=media_type)
 
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
-        try:
-            raw = self.blobs[sha256]
-        except KeyError:
-            raise FileNotFoundError(f"artifact is not stored: {sha256}") from None
-        start = min(max(0, offset), len(raw))
-        page = raw[start : start + limit]
-        return ArtifactPage(
-            artifact=ArtifactReference(sha256, len(raw), self.media_types.get(sha256, "")),
-            offset=start,
-            data=page,
-            eof=start + len(page) >= len(raw),
-        )
+        return self.store.read_artifact(sha256, offset=offset, limit=limit)
 
     def read_resource(self, request: ResourceReadRequest) -> ResourcePage | None:
-        from voidcode.capabilities.files.resource_readers import read_artifact_resource
-
-        assert request.scheme == "artifact"
-        caller = ResourceReadCaller(session_id="session-artifacts", workspace=Path("."), revision_id="rev-test", run_id="run-test")
-        return read_artifact_resource(request, caller, _ReaderServices(self))
-
-
-class _ReaderServices:
-    """The narrow ``ResourceReaderServices`` surface an ``artifact://`` reader may use, over the fake store."""
-
-    owner = "files"
-
-    def __init__(self, store: FakeArtifactStore) -> None:
-        self._store = store
-
-    def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
-        _ = scope
-        return None, 0
-
-    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
-        return self._store.read_artifact(sha256, offset=offset, limit=limit)
-
-    def tool_definition(self, name: str) -> ToolDefinition | None:
-        _ = name
-        return None
-
-    def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
-        raise NotImplementedError(f"history for {session_id!r} is not driven ({after_sequence=}, {offset=}, {limit=})")
-
-    def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
-        raise NotImplementedError(f"snapshot for {child_session_id!r} is not driven")
-
-    def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
-        return ()
-
-    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
-        return ()
-
-    def read_process_output(
-        self,
-        process_id: str,
-        *,
-        stream: Literal["stdout", "stderr"] = "stdout",
-        offset: int = 0,
-        limit: int = 65536,
-    ) -> ProcessOutput:
-        raise NotImplementedError(f"process output for {process_id!r} is not driven ({stream=}, {offset=}, {limit=})")
+        return self.store.read_resource(request)
 
 
 def _context(tmp_path: Path) -> ToolContext:

@@ -10,19 +10,15 @@ from .child_tools import subagents_tool_source
 from .conflict_reader import CONFLICT_READER
 from .constants import SCHEMA_VERSION
 from .lifecycle import (
-    inspect_subagents_fork_effects,
     prepare_subagents_deactivation,
     prepare_subagents_fork,
-    settle_subagents_fork_effects,
 )
 from .monitor import MonitorCancelCommand, MonitorCommand, SubagentStatusView
 from .profiles.resolution import agent_definition
 from .state import SUBAGENTS_STATE_SCHEMA
-from .tools import (
-    TaskBatchTool,
-    TaskTool,
-    WaitTool,
-)
+from .task_batch_tool import TaskBatchTool
+from .task_tool import TaskTool
+from .wait_tool import WaitTool
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
@@ -37,6 +33,4 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         state=StateSchema(version=SCHEMA_VERSION, schema=SUBAGENTS_STATE_SCHEMA),
         prepare_deactivate=prepare_subagents_deactivation,
         prepare_fork=prepare_subagents_fork,
-        inspect_fork_effects=inspect_subagents_fork_effects,
-        settle_fork_effects=settle_subagents_fork_effects,
     )

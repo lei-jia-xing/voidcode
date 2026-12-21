@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import voidcode.plugins.mcp._session as session_module
 import voidcode.plugins.mcp.mcp_manager as mcp_manager_module
 from voidcode.plugins.mcp import _mcp_config
 from voidcode.plugins.mcp._runtime import _CallAttempt, _RunningMcpServer, _ServerKey
@@ -206,7 +207,7 @@ def test_old_discovery_response_cannot_replace_new_connection_inventory(monkeypa
             return ListToolsResult(tools=[Tool.model_validate({"name": "old", "inputSchema": {"type": "object"}})])
 
         monkeypatch.setattr(manager, "_ensure_running_owned", _old_server)
-        monkeypatch.setattr(manager, "_call_sdk_owned", old_response)
+        old.session.list_tools = old_response
         with pytest.raises(McpCallError, match="connection was replaced"):
             manager._submit(
                 manager._list_tools_for_server_owned(
@@ -343,8 +344,29 @@ def test_repeated_discovery_cursor_fails_visibly(monkeypatch, tmp_path):
         manager.shutdown()
 
 
+@pytest.mark.parametrize(("cap", "reason"), [("_MAX_DISCOVERY_METADATA_BYTES", "metadata exceeds"), ("_MAX_CURSOR_CHARS", "cursor exceeds")])
+def test_invalid_first_tool_page_does_not_fetch_or_publish_more(monkeypatch, tmp_path, cap, reason):
+    monkeypatch.setattr(session_module, cap, 1)
+    cursors = []
+
+    class Session:
+        async def list_tools(self, *, params=None):
+            cursors.append(params)
+            return SimpleNamespace(tools=[_tool("first", {"type": "object"})], next_cursor="page-2")
+
+    manager = _paged_manager(monkeypatch, Session())
+    try:
+        with pytest.raises(McpCallError, match=reason) as caught:
+            manager.list_tools(server_name="demo", workspace=tmp_path, session_id=_KEY[0])
+        assert caught.value.boundary == "in_flight"
+        assert cursors == [None]
+        assert manager.cached_surface(workspace=tmp_path, session_id=_KEY[0]).servers == {}
+    finally:
+        manager.shutdown()
+
+
 def test_discovery_page_cap_fails_visibly(monkeypatch, tmp_path):
-    monkeypatch.setattr(mcp_manager_module, "_MAX_DISCOVERY_PAGES", 2)
+    monkeypatch.setattr(session_module, "_MAX_DISCOVERY_PAGES", 2)
 
     class Session:
         def __init__(self):

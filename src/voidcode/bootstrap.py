@@ -35,14 +35,13 @@ from .core.storage.store import (
     DATABASE_FILENAME,
     Adoption,
     SqliteStore,
-    canonical_json,
     inspect_existing_workspace,
 )
 from .core.workspace_lock import workspace_lease as _workspace_lease
 from .private_snapshots import PRIVATE_DIR_NAME, FilePrivateSnapshotStore
 from .projections.trace import TraceProjector
 from .projections.usage import UsageProjector
-from .sdk.json_values import json_wire_object
+from .sdk.json_values import canonical_json, json_wire_object
 
 if TYPE_CHECKING:
     from .sdk._client_protocol import SessionClient

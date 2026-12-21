@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 
 from ...sdk.codec import decode_provider_result, encode_tool_call, encode_tool_result
+from ...sdk.json_values import canonical_json_size
 from ...sdk.resources import documented_tool_name
 from ...sdk.services import BudgetExhaustion
 from ...sdk.tools import ToolCall, ToolEffect, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
@@ -17,7 +18,6 @@ from ..storage.store import (
     EventDraft,
     SessionStatus,
     StoredEvent,
-    canonical_json,
 )
 from ._tool_contracts import (
     ToolExecutionHost,
@@ -85,7 +85,7 @@ def report_tool_result(
     metadata: dict[str, object] = {
         "semantics": declaration["semantics"] if intent is not None else [],
         "model": model_event.payload.get("model") if model_event is not None else None,
-        "argument_bytes": len(canonical_json(dict(call.arguments)).encode("utf-8")),
+        "argument_bytes": canonical_json_size(call.arguments),
         "result_bytes": result_bytes,
         "truncated": result.output.bounds.truncated or (projection_content_clipped and not requester_only),
         "partial": result.output.bounds.partial,

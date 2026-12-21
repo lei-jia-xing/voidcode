@@ -37,21 +37,18 @@ from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import ProviderAbortSignal
 from voidcode.sdk.resources import ResourceProcessStatus, ResourceReadCaller, ResourceReadRequest
 from voidcode.sdk.services import (
-    ArtifactPage,
-    ChildSessionSnapshot,
     EvictedJob,
-    HistoryPageView,
     ProcessAlreadyRunningError,
     ProcessHandle,
     ProcessOutput,
     ProcessStream,
 )
+from voidcode.sdk.testing import MemoryResourceReaderServices
 from voidcode.sdk.tools import (
     TOOL_OUTPUT_BYTES,
     ConfirmedStop,
     TextOutput,
     ToolCall,
-    ToolDefinition,
     ToolEffect,
     ToolFailure,
     ToolSuccess,
@@ -209,39 +206,21 @@ class _FakeServices:
         return ()
 
 
-class _ReaderServices:
+class _ReaderServices(MemoryResourceReaderServices):
     """The narrow ``ResourceReaderServices`` surface a ``proc://`` reader may use, over the scripted fake."""
 
-    owner = "exec"
-
     def __init__(self, inner: _FakeServices) -> None:
+        super().__init__(owner="exec")
         self._inner = inner
 
     def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
         return self._inner.get_state(scope)
-
-    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
-        _ = offset, limit
-        raise FileNotFoundError(sha256)
-
-    def tool_definition(self, name: str) -> ToolDefinition | None:
-        _ = name
-        return None
-
-    def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
-        raise NotImplementedError(f"history for {session_id!r} is not driven ({after_sequence=}, {offset=}, {limit=})")
-
-    def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
-        raise NotImplementedError(f"snapshot for {child_session_id!r} is not driven")
 
     def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
         return tuple(
             ResourceProcessStatus(process_id=handle.process_id, running=handle.running, exit_code=handle.exit_code)
             for handle in self._inner.list_processes()
         )
-
-    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
-        return ()
 
     def read_process_output(
         self,

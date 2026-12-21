@@ -3,26 +3,24 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-import jsonschema
 from jsonschema.protocols import Validator
-from referencing import Registry
 
 from voidcode.sdk._ask_validation import SuspendAsk
 from voidcode.sdk.codec import encode_tool_definition
 from voidcode.sdk.commands import CommandDescriptor, CommandResult
 from voidcode.sdk.foreground import SuspendComposition
-from voidcode.sdk.json_values import json_wire_object, own_json_object
+from voidcode.sdk.json_values import canonical_json, json_wire_object, own_json_object
 from voidcode.sdk.plugin import StateScope
 from voidcode.sdk.provider import (
     ProviderAbortSignal,
 )
+from voidcode.sdk.result_schema import schema_validator
 from voidcode.sdk.services import (
     ChildPublicationDraft,
     PluginBudget,
@@ -44,7 +42,6 @@ from ..storage.store import (
     StagedCancellation,
     StagedContinuationDraft,
     StagedStateUpdate,
-    canonical_json,
 )
 
 
@@ -168,7 +165,7 @@ class EffectiveTool:
         schema = json_wire_object(definition.input_schema)
         if isinstance(self.tool, PydanticTool) and schema != json_wire_object(self.tool.argument_schema()):
             raise ValueError(f"Plugin {self.owner} tool {definition.name} argument schema must match its Pydantic declaration")
-        validator = jsonschema.Draft202012Validator(schema, registry=Registry()) if schema else None
+        validator = schema_validator(schema) if schema else None
         encoded = encode_tool_definition(definition)
         payload = {"owner": self.owner, "target_id": self.target_id, "definition": encoded}
         object.__setattr__(self, "definition_characters", len(canonical_json(encoded)))
@@ -200,7 +197,7 @@ class CatalogSnapshot:
     @property
     def digest(self) -> str:
         payload = [{"name": name, "digest": tool.digest} for name, tool in self.visible.items()]
-        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        encoded = canonical_json(payload)
         return hashlib.sha256(encoded.encode()).hexdigest()
 
 

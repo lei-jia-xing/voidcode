@@ -19,13 +19,9 @@ from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.plugins.files import create_plugin as create_files_plugin
 from voidcode.plugins.find import create_plugin
-from voidcode.plugins.find.find_tool import (
-    _MAX_MODEL_QUERY_PROMPT_BYTES,
-    _STRUCTURED_QUERY_SUFFIX,
-    FindArgs,
-    FindResultBody,
-    FindTool,
-)
+from voidcode.plugins.find.judge import _STRUCTURED_QUERY_SUFFIX
+from voidcode.plugins.find.models import _MAX_MODEL_QUERY_PROMPT_BYTES, FindArgs, FindResultBody
+from voidcode.plugins.find.tool import FindTool
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import PluginQueryCaller
 from voidcode.sdk.provider import ProviderAbortSignal, ProviderErrorKind, ProviderExecutionError

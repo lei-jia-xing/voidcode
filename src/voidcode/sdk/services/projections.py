@@ -205,7 +205,6 @@ class DescendantNode:
     turn: int = 0
     last_event_sequence: int = 0
     has_queued_followup: bool = False
-    awaiting_approval: bool = False
     waiting_kind: ChildWaitingKind | None = None
     pending_request_id: str | None = None
     pending_title: str | None = None
@@ -226,7 +225,6 @@ class DescendantNode:
             "turn": self.turn,
             "last_event_sequence": self.last_event_sequence,
             "has_queued_followup": self.has_queued_followup,
-            "awaiting_approval": self.awaiting_approval,
         }
         if self.waiting_kind is not None:
             payload["waiting_kind"] = self.waiting_kind

@@ -99,20 +99,50 @@ Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 
 ### N1 · 去“各写各的”与架构收紧（零向后兼容）
 
 - [ ] **收口重复基础工具函数**：
-  - 模糊匹配 3→1：合并 [`core/engine/_resources.py`](core/engine/_resources.py#L117-L137) 与 [`path_queries.py`](capabilities/files/path_queries.py#L202-L223) 的逐字符克隆实现（并评估统一 [`tui/picker.py`](tui/picker.py#L30-L57)）至 `sdk/`。
-  - 截断/校验/序列化统一：`truncate_utf8`（`todo/text.py` vs `skills/limits.py`）、`_bounded_text`（`mcp/_prompts.py` vs `mcp/_resources.py`）、`_non_negative_int`/`optional_text`（`todo/state.py`、`compaction_plugin.py`、`context_stats.py`、`plan/_storage.py`、`goal/state.py`）、`canonical_json`（收口 12+ 处内联 `json.dumps(..., allow_nan=False)`）、URI 解析统一用 `urlsplit`（取代混用的 `urlparse` 与 15+ 处 `.partition("://")[2]`）。
+  - [x] 模糊匹配与 UTF-8 截断收口至 [`sdk/_text.py`](sdk/_text.py)（合并 `core/engine/_resources.py` 与 `capabilities/files/path_queries.py` 的逐字符克隆 `fuzzy_rank`，以及 `todo/text.py` 与 `skills/limits.py` 的 `truncate_utf8`）；待评估统一 `tui/picker.py`。
+  - [ ] 其余校验/序列化统一：`_bounded_text`（`mcp/_prompts.py` vs `mcp/_resources.py`）、`_non_negative_int`/`optional_text`（`todo/state.py`、`compaction_plugin.py`、`context_stats.py`、`plan/_storage.py`、`goal/state.py`）、`canonical_json`（收口 12+ 处内联 `json.dumps(..., allow_nan=False)`）、URI 解析统一用 `urlsplit`（取代混用的 `urlparse` 与 15+ 处 `.partition("://")[2]`）。
   - 编解码去重：合并 [`model_query.py`](core/engine/model_query.py#L134-L194) 与 [`sdk/child_schema.py`](sdk/child_schema.py#L24-L88) 的结构化查询校验（统一返回形态）；清理 [`sdk/codec.py`](sdk/codec.py#L43-L56) 与 [`sdk/json_values.py`](sdk/json_values.py#L68-L82) 的重叠容器转换及 [`json_values.py`](sdk/json_values.py#L47-L48) 的死重复判断；评估 `decode_payload`（`:98-104`）直验 Python 对象而非重新 `json.dumps` 再 `validate_json`。
   - CAS 重试循环 2→1：统一 [`snapshots_plugin.py`](plugins/snapshots/snapshots_plugin.py#L335-L351) 与 [`todo/mutations.py`](plugins/todo/mutations.py#L52-L68) 至共享 helper（扩展 [`capabilities/plugin_state.py`](capabilities/plugin_state.py) 支持 `scope="workspace"`）。
 - [ ] **合并两套 `@` 补全通道**：将 `workspace.complete_paths` 与 `resource.complete` 收敛为统一补全契约与单一 `CompletionController` 状态机（消除 `_PathCompletionRound` / `_ResourceCompletionRound`、`apply()` / `apply_resource()` 镜像代码），支持裸 `@` 分类面板与更多 `scheme://`（见 [`tui/TODO.md`](tui/TODO.md#batch-n-真实缺陷与交互收紧)）。
 - [ ] **清理无兼容包袱的遗留路径**：
-  - 删除 `awaiting_approval`（统一保留 `waiting_kind`，涉 `sdk/services/projections.py`、`core/delegation/_controls.py`、`plugins/subagents/` 共 5 处）。
-  - 删除兼容重导出门面：`plugins/find/find_tool.py`（90L）、`plugins/ast_grep/ast_grep_tool.py`（75L）、单用途 `plugins/subagents/tools.py`（16L）。
+  - [x] 删除 `awaiting_approval`（统一保留 `waiting_kind`，涉 `sdk/services/projections.py`、`core/delegation/_controls.py`、`plugins/subagents/` 共 5 处）。
+  - [x] 删除兼容重导出门面：`plugins/find/find_tool.py`（90L）、`plugins/ast_grep/ast_grep_tool.py`（75L）、单用途 `plugins/subagents/tools.py`（16L）。
   - 删除 `hooks` 的 `"backcompat"` 与 `legacy_commands`（`hook_config.py:33,48`、`hook_executor.py:165-170`）。
   - 评估清理 `compaction` 无校验意义的 `continuity:<sha256-16>` 标签、`core/storage/continuations.py:193` 旧兜底、`goal` 旧 `user`-role 提示注入。
 - [ ] **收口分层泄漏与评估巨型门面**：
   - 理清 `tui/`（`stream_handlers.py`、`local_client.py`、`operations.py`、`events.py`、`completion.py`、`shell_completion.py`、`artifact_viewer.py`、`artifact_actions.py`）对 `core/` 与 `capabilities/` 的直接依赖，以及 `transport/`（`rpc.py:15`、`projection.py:105-107`）对 `capabilities/` 的直接引用。
   - 评估 `Core`（887L 中 73/86 方法为单行转发）与多层 mixin 链（`core/delegation/` 7 层 3,344L、`core/plugins/` 6 层 2,721L、`core/services/` 9-mixin 2,062L、`plugins/mcp/` 4-mixin）。
 - [ ] **插件状态/配置单源化与默认集瘦身**：详见 [`plugins/TODO.md`](plugins/TODO.md#batch-n-契约统一与人体工学收紧)（Pydantic 单源 `StateSchema` + `parse_plugin_config`、`skills` 双重 `enabled` 开关、`skills` `cache_scope` 拆段、`loop_guard` 去轮询、默认工具 `deferred=True` 扩充、评估 `find`/`goal`/`todo`/`plan` 边界与 `BUNDLED_PLUGIN_IDS` 默认集合）。
+
+#### N1 · 插件加载、子 Agent 与进程生命周期收敛
+
+**`/rewind` 简化为方案 B：仅根会话前缀分叉 + 旧子会话只读隔离（不再做整树级联 rewind）。** 副作用治理（停止运行中任务/进程、清理 worktree、恢复磁盘文件）与 `/rewind` 解耦为显式独立操作；原分支保持完整不可变。允许破坏性变更（涉及 SQLite schema 与 SDK 契约收缩）。以全仓库减少重复逻辑为目标，避免把同一套管理机制复制到 SDK 和插件。
+
+##### 第一阶段 · 简化 rewind 为方案 B（删除整树级联）
+
+- [x] **核心分叉收敛为根会话前缀复制**。[`session_rewind.py`](core/engine/session_rewind.py)、[`_rewind_plan.py`](core/engine/_rewind_plan.py) 与 [`sessions.py`](core/storage/sessions.py) 只复制根会话 `1..cut` 及其根级 `session_state_history`；已删除 `fork_session_tree`（由 `fork_session_prefix` 直调 `_fork_single_session_locked`）、`_fork_single_session_locked` 的子会话分支（`birth_root_id` / overlay / 合成 `TERMINAL` 检查点）、`_child_causal_cut`、`max_child_cuts` 与多轮重算重试循环。`copy_session_local_dir` 仅复制根会话。保留 [`_rewind.py`](core/engine/_rewind.py) 的根会话工具批次边界校验。
+- [x] **删除逻辑/物理子会话映射双轨制并修正 schema 注释漂移**。已移除 [`schema.sql`](core/storage/schema.sql) 的 `session_child_bindings` 表并修正头注释与版本为 schema v14（[`SCHEMA_VERSION = 14`](core/storage/_database.py)）；已清理 [`state.py`](core/storage/state.py)、[`delegation/`](core/delegation/)、[`_children.py`](core/services/_children.py)、[`_reads.py`](core/services/_reads.py)、[`continuations.py`](core/storage/continuations.py)、[`trace.py`](projections/trace.py) 与 [`maintenance/`](maintenance/) 的映射分支；已更新 [`test_causal_subagent_rewind.py`](../../tests/integration/test_causal_subagent_rewind.py) 与 [`test_causal_rewind_effects.py`](../../tests/unit/core/test_causal_rewind_effects.py)。
+- [x] **复用 `parent_session_id` 做旧子会话隔离并堵住跨分支泄漏**。不新增 `detached` 标记字段：[`_owned_child`](core/delegation/_records.py) 与 [`_owned_child_record`](core/services/_children.py) 复用 `child.parent_session_id == parent_session_id` 并通过 `child_ownership_error` 明确提示旧子会话来自 rewind 前分支、只读不可续聊。`prepare_subagents_fork` 直接返回 `None`。[`unanswered_child_questions`](core/storage/continuations.py) 已过滤 `child.parent_session_id == session_id`；`read_child_history` / `read_session_history` 严格按 `is_descendant` 拒绝旧分支子会话（方案 3A）。已验证原分支迟到问题/连续两次 rewind 与重启恢复隔离。
+- [x] **副作用治理与 rewind 解耦，并清理外层泄漏参数**。`/rewind` 不再隐式取消原分支运行中子任务/后台进程（已移除 `_settle_rewind_active_effects` / `cancel_active`），仅通过只读 `source_active_children` / `source_active_processes` 提示原分支活跃工作（方案 2B）；不在提交后删除 worktree，也不新增清理命令（方案 4A）。已收窄 [`SessionForkContext`](sdk/plugin.py)（移除 `inspect_fork_effects` / `settle_fork_effects` 与子会话上下文类型），精简 [`subagents/lifecycle.py`](plugins/subagents/lifecycle.py)。同步删除 [`_client_rewind_models.py`](sdk/_client_rewind_models.py) 的 `ForkedChildReceipt` 与 `RewindEffectSummary` 旧字段，以及 [`_rewind_restore.py`](_rewind_restore.py)、[`_cli_commands.py`](_cli_commands.py)、`transport/`、`tui/` 中的 `child_cuts` 与 `cancel_active`/`--no-cancel-active`。
+- [x] **精简快照跨分支因果合并（方案 1B）**。[`snapshots`](plugins/snapshots/planner.py) 已移除 `child_cuts`、`child_links`、`_descendant_sessions` 与跨会话 `chronological` 回退（仅追踪当前会话 + `fork_links`，状态 schema 升至 v2，子任务写入作为外部边界）。仅回退历史时保留磁盘内容，恢复文件走显式预览/应用并默认保护冲突文件。同步收敛 [`test_snapshots_rewind_plugin.py`](../../tests/integration/test_snapshots_rewind_plugin.py)。
+
+##### 第二阶段 · 合并重复的执行路径
+
+- [ ] **P0 简化插件加载与整批热更新**。梳理 [启动与恢复](bootstrap.py)、[插件加载](core/plugins/_catalog.py)和 [reload](core/engine/reload.py) 的重复装配步骤。保留源码热更新，明确首次启动、重启恢复和已审批 reload 各自的配置来源。评估将线程、进程和远程连接推迟到首次使用，确保 `close` 可重复调用。
+  - 验收时覆盖源码修改后生效、审批后配置再次变化、候选加载失败仍可使用旧版本、移除插件时执行停用处理，以及连续重载后没有重复注册或遗留服务。遇到无法安全切换的在途调用，明确报告阻塞原因。保留 SDK 和运行镜像变更必须重启的限制。
+- [ ] **P0 合并子 Agent 等待循环**。由 [Core](core/delegation/_wait.py) 统一处理唤醒、超时和父任务取消，评估删除 [插件分片轮询](plugins/subagents/child.py)及批量任务的重复探测。插件保留进度展示。
+  - 验证 `join_child` 只返回当前运行的结果，`wait_children` 不漏交或重复交付完成事件。覆盖零超时、父任务取消、等待审批或提问、重启恢复和回退后旧子会话只读拒绝。
+- [ ] **P1 合并进程操作的重复实现**。对照 [ProcessHost](core/processes/_host.py) 和 [ProcessRegistry](core/processes/_registry.py) 的读写、取消与回收路径，删除多余转发。保留一次性命令、插件服务和后台任务各自的存活期限。
+  - 验证 reload 后后台任务及日志仍可访问，旧插件服务随旧运行时关闭，Core 关闭时回收后台进程树。覆盖跨会话访问拒绝、只读限制、显式取消与取消未确认的错误。
+
+##### 第三阶段 · 缩小 Core 的职责
+
+- [ ] **整理子会话的创建和恢复**。核对 [spawn](core/delegation/_spawn.py) 中幂等键查找、参数一致性检查和中断恢复，复用已有存储约束。测试同键并发、同键不同参数、创建后启动前中断以及新分支隔离（不复用旧子会话）。保留根授权、预算和工作区隔离。
+- [ ] **统一子任务完成结果的读取**。梳理[结果查询](core/delegation/_outcomes.py)、[交付](core/delegation/_delivery.py)与[恢复](core/delegation/_recovery.py)。由已提交的事实确定结果，内存通知只负责及时唤醒。验证父会话空闲时可被唤醒，提交后通知前崩溃仍能恢复，重复通知不重复交付。
+- [ ] **清理只做转发的接口和继承层**。逐个核对 [delegation](core/delegation/)、[plugins](core/plugins/) 和 [services](core/services/) 的调用方。将并发策略、进度心跳和结果展示留在插件，保留 Core 中有事务、权限、租约或回退约束的入口。用调用路径和实际删除的重复逻辑验证收益。
+- [ ] **评估服务进程职责下放**。以 LSP、MCP 各选一条真实路径，对照插件管理协议与关闭、Core 管理启动授权与兜底回收的方案。验证只读和沙箱限制、跨会话隔离、重载后旧服务退出、后台任务存活及显式取消清理。若需要增加同等复杂的转发层，保留现有边界。
+
+设计参考见 [Neovim 原生包加载](https://github.com/neovim/neovim/blob/master/runtime/doc/pack.txt)、[Pi 扩展工厂](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/extensions/loader.ts)与 [Pi 重载流程](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/agent-session.ts)。
 
 ### N2 · 高价值体验补齐
 
@@ -124,7 +154,7 @@ Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 
 
 ## 架构保留边界（暂不动）
 
-- **Core 暂不拆出的强耦合不变量**包括 `processes/` 的租约、`/rewind` 与只读约束，`delegation/` 的 `root_budgets`、`session_child_bindings` 与级联 `/rewind` 事务保护，以及 `foreground_composition`、`interactive_ask`、`coverage.py`、`history_renderer.py`。
+- **Core 暂不拆出的强耦合不变量**包括 `processes/` 的租约与只读约束、`delegation/` 的 `root_budgets` 与旧子会话跨分支只读隔离（已完成方案 B 收缩，不再保留 `session_child_bindings` 与级联 `/rewind` 事务保护），以及 `foreground_composition`、`interactive_ask`、`coverage.py`、`history_renderer.py`。
 
 ## 暂缓事项
 

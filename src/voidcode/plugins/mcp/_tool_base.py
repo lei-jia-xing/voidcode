@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from typing import ClassVar
 
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.json_values import canonical_json
 from voidcode.sdk.services import ArtifactReference, PluginServices
 from voidcode.sdk.tools import (
     CompositeOutput,
@@ -89,7 +88,7 @@ class McpProductTool[Args: Arguments](PydanticTool[Args]):
 
     @staticmethod
     def _json_artifact(services: PluginServices, payload: Mapping[str, object]) -> ArtifactReference:
-        result_json = json.dumps(json_wire_object(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        result_json = canonical_json(payload)
         return services.spill_artifact(result_json, media_type="application/json")
 
     def _finish_result(

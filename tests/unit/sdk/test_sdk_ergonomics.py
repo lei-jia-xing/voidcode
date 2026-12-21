@@ -36,6 +36,7 @@ from voidcode.sdk import (
     bounded_text_output,
     clip_utf8_bytes,
     enumeration_page,
+    own_json_object,
     parse_plugin_config,
     raise_if_cancelled,
     render_text_resource_page,
@@ -44,6 +45,7 @@ from voidcode.sdk import (
     subscribe_abort,
     wait_for_abort,
 )
+from voidcode.sdk._text import fuzzy_rank, truncate_utf8
 from voidcode.sdk.testing import (
     MemoryArtifactStore,
     MemoryResourceReaderServices,
@@ -219,6 +221,18 @@ def test_resource_page_window_and_enum_pattern_helpers() -> None:
         raise_if_cancelled(cancelled_caller)
 
 
+def test_strict_plugin_config_accepts_frozen_json_containers() -> None:
+    class Config(BaseModel):
+        model_config = ConfigDict(extra="forbid", strict=True)
+        rules: list[dict[str, list[int]]]
+
+    rules = [{"limits": [1, 2]}]
+    assert parse_plugin_config(own_json_object({"rules": rules}), "demo", Config).rules == rules
+    assert parse_plugin_config({"rules": [own_json_object(rules[0])]}, "demo", Config).rules == rules
+    with pytest.raises(ValidationError):
+        parse_plugin_config({"rules": [{"limits": ["1"]}]}, "demo", Config)
+
+
 def test_parse_plugin_config_and_pydantic_tool_auto_schema() -> None:
     class _Cfg(BaseModel):
         model_config = ConfigDict(extra="forbid", strict=True)
@@ -352,3 +366,20 @@ def test_matching_lines_streams_a_window_and_rejects_oversized_matches() -> None
     assert next(matches) == ResourceSearchMatch("demo://doc", "x", line=9)
     with pytest.raises(ResourceUnsupported, match="line 10"):
         next(matches)
+
+
+def test_utf8_budget_includes_marker_and_never_splits_a_character() -> None:
+    assert clip_utf8_bytes("é" * 10, 5) == ("éé", True)
+    assert truncate_utf8("中文", 6, suffix="…") == "中文"
+    assert truncate_utf8("中文!", 6, suffix="…") == "中…"
+    assert truncate_utf8("中文", 4, suffix="省略") == "省"
+    assert truncate_utf8("中文", 2, suffix="…") == ""
+    assert truncate_utf8("中文", 0) == ""
+
+
+def test_fuzzy_rank_counts_start_and_skipped_characters_after_casefolding() -> None:
+    assert fuzzy_rank("A_B-c", "BC") == (2, 1, 5)
+    assert fuzzy_rank("Straße", "Se") == (0, 5, 7)
+    assert fuzzy_rank("ß", "ss") == (0, 0, 2)
+    assert fuzzy_rank("ABC", "") == (0, 0, 3)
+    assert fuzzy_rank("ABC", "ba") is None

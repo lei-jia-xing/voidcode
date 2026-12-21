@@ -1,12 +1,13 @@
-"""End-to-end integration test for causal subagent cascade rewind, logical identity bindings, plugins, and snapshots."""
+"""End-to-end integration test for Option B root-only rewind with strict subagent isolation."""
 
 from __future__ import annotations
 
 import json
 import time
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from tests.fixtures.core_factory import loopback_server, register_core
 from tests.fixtures.tui_stubs import StubTerminal, plain_rows
@@ -69,9 +70,6 @@ def _extract_task_id(messages: list[dict[str, object]]) -> str | None:
         if msg.get("role") != "tool":
             continue
         content = str(msg.get("content", ""))
-        for line in content.splitlines():
-            if "session_id:" in line or "task_id:" in line:
-                continue
         if "agent://" in content:
             start = content.index("agent://") + len("agent://")
             end = start
@@ -82,11 +80,10 @@ def _extract_task_id(messages: list[dict[str, object]]) -> str | None:
     return None
 
 
-def test_causal_subagent_cascade_rewind_restores_context_plugins_and_workspace(tmp_path: Path) -> None:
+def test_root_only_rewind_isolates_old_subagents_and_keeps_source_immutable(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     state_dir = tmp_path / "state"
-    observed_child_prompts: list[list[str]] = []
 
     def handler(payload: dict[str, object], _idx: int) -> dict[str, object]:
         msgs = payload.get("messages", [])
@@ -94,21 +91,12 @@ def test_causal_subagent_cascade_rewind_restores_context_plugins_and_workspace(t
         blob = json.dumps(msgs)
         user_texts = [str(m.get("content", "")) for m in msgs if isinstance(m, dict) and m.get("role") == "user"]
 
-        # Branch B (spawned only in mistaken turn 2)
         if any("worker-B-marker" in t for t in user_texts):
             if "call-b-write" not in blob:
                 return _turn(_call("call-b-write", "write", {"path": "extra_b.txt", "content": "bogus-b\n"}))
             return _turn(text="worker B done")
 
-        # Branch A (spawned in turn 1, misled in turn 2, corrected in turn 2')
         if any("worker-A-turn1" in t for t in user_texts):
-            observed_child_prompts.append(user_texts)
-            if any("apply clean fix" in t for t in user_texts):
-                # Crucial causal invariant: forked child A must NEVER see mistaken turn 2 prompt!
-                assert all("WRONG-DIRECTIVE" not in t for t in user_texts)
-                if "call-a-v3" not in blob:
-                    return _turn(_call("call-a-v3", "write", {"path": "worker_a.txt", "content": "v3-corrected\n"}))
-                return _turn(text="worker A applied clean fix while keeping turn1 context")
             if any("WRONG-DIRECTIVE" in t for t in user_texts):
                 if "call-a-v2" not in blob:
                     return _turn(_call("call-a-v2", "write", {"path": "worker_a.txt", "content": "v2-mistaken\n"}))
@@ -117,7 +105,11 @@ def test_causal_subagent_cascade_rewind_restores_context_plugins_and_workspace(t
                 return _turn(_call("call-a-v1", "write", {"path": "worker_a.txt", "content": "v1-clean\n"}))
             return _turn(text="worker A gathered turn 1 facts")
 
-        # Parent Turn 1
+        if any("worker-A-replacement" in t for t in user_texts):
+            if "call-a-repl" not in blob:
+                return _turn(_call("call-a-repl", "write", {"path": "worker_a.txt", "content": "v3-fresh\n"}))
+            return _turn(text="fresh child completed")
+
         if "parent turn 1" in blob and "parent turn 2 WRONG" not in blob and "parent turn 2 CORRECTED" not in blob:
             if "call-p1-note" not in blob:
                 return _turn(_call("call-p1-note", "write", {"path": "notes.txt", "content": "turn1-parent\n"}))
@@ -133,30 +125,27 @@ def test_causal_subagent_cascade_rewind_restores_context_plugins_and_workspace(t
                 )
             return _turn(text="parent turn 1 complete")
 
-        # Parent Turn 2 (Mistaken prompt -> send wrong directive to A + spawn B + wrong todo + shell_exec)
         if "parent turn 2 WRONG" in blob:
+            if "call-p2-note" not in blob:
+                return _turn(_call("call-p2-note", "write", {"path": "notes.txt", "content": "turn2-parent\n"}))
             if "call-p2-todo" not in blob:
                 return _turn(_call("call-p2-todo", "todo", {"op": "append", "phase": "Tasks", "items": ["Mistaken task 2"]}))
             if "call-p2-shell" not in blob:
                 return _turn(_call("call-p2-shell", "shell_exec", {"command": "echo external-side-effect"}))
             if "call-p2-send-a" not in blob:
-                logical_a = _extract_task_id(msgs)
-                assert logical_a is not None
+                old_a = _extract_task_id(msgs)
+                assert old_a is not None
                 return _turn(
                     _call(
                         "call-p2-send-a",
                         "task",
-                        {
-                            "operation": "send",
-                            "task_id": logical_a,
-                            "prompt": "WRONG-DIRECTIVE: overwrite with v2-mistaken",
-                        },
+                        {"operation": "send", "task_id": old_a, "prompt": "WRONG-DIRECTIVE: overwrite with v2-mistaken"},
                     )
                 )
             if "call-p2-wait-a" not in blob:
-                logical_a = _extract_task_id(msgs)
-                assert logical_a is not None
-                return _turn(_call("call-p2-wait-a", "task", {"operation": "output", "task_id": logical_a, "timeout": 10}))
+                old_a = _extract_task_id(msgs)
+                assert old_a is not None
+                return _turn(_call("call-p2-wait-a", "task", {"operation": "output", "task_id": old_a, "timeout": 10}))
             if "call-p2-spawn-b" not in blob:
                 return _turn(
                     _call(
@@ -167,27 +156,16 @@ def test_causal_subagent_cascade_rewind_restores_context_plugins_and_workspace(t
                 )
             return _turn(text="parent turn 2 wrong complete")
 
-        # Parent Turn 2' on rewound fork (follow-up using preserved logical task_id!)
         if "parent turn 2 CORRECTED" in blob:
             assert "parent turn 2 WRONG" not in blob
-            if "call-p2-fixed-send-a" not in blob:
-                logical_a = _extract_task_id(msgs)
-                assert logical_a is not None
+            if "call-p2-spawn-repl" not in blob:
                 return _turn(
                     _call(
-                        "call-p2-fixed-send-a",
+                        "call-p2-spawn-repl",
                         "task",
-                        {
-                            "operation": "send",
-                            "task_id": logical_a,
-                            "prompt": "apply clean fix using turn1 context",
-                        },
+                        {"prompt": "worker-A-replacement: apply fresh fix", "label": "worker-a-fresh", "run_in_background": False},
                     )
                 )
-            if "call-p2-fixed-wait-a" not in blob:
-                logical_a = _extract_task_id(msgs)
-                assert logical_a is not None
-                return _turn(_call("call-p2-fixed-wait-a", "task", {"operation": "output", "task_id": logical_a, "timeout": 10}))
             return _turn(text="parent turn 2 corrected complete")
 
         return _turn(text="ok")
@@ -198,16 +176,16 @@ def test_causal_subagent_cascade_rewind_restores_context_plugins_and_workspace(t
         core = register_core(open_core(workspace, state_dir=state_dir))
         parent_id = core.create_session("parent-main").session_id
 
-        # Execute Turn 1 and Mistaken Turn 2
         assert core.run("parent turn 1", session_id=parent_id).status == "completed"
         assert (workspace / "notes.txt").read_text(encoding="utf-8") == "turn1-parent\n"
         assert (workspace / "worker_a.txt").read_text(encoding="utf-8") == "v1-clean\n"
 
         spawns_t1 = core.store.events_by_types(parent_id, (EventType.CHILD_SPAWNED,))
         assert len(spawns_t1) == 1
-        logical_a = str(spawns_t1[0].payload["child_session_id"])
+        old_child_a = str(spawns_t1[0].payload["child_session_id"])
 
         assert core.run("parent turn 2 WRONG", session_id=parent_id).status == "completed"
+        assert (workspace / "notes.txt").read_text(encoding="utf-8") == "turn2-parent\n"
         assert (workspace / "worker_a.txt").read_text(encoding="utf-8") == "v2-mistaken\n"
         assert (workspace / "extra_b.txt").read_text(encoding="utf-8") == "bogus-b\n"
 
@@ -215,13 +193,11 @@ def test_causal_subagent_cascade_rewind_restores_context_plugins_and_workspace(t
         assert len(points) == 2
         turn2_seq = points[1].sequence
 
-        # Verify read-only rewind plan detects cascade child fork, pruned child B, plugin transforms, and shell_exec
         plan = core.rewind_plan(parent_id, before_sequence=turn2_seq)
-        assert [c.logical_child_id for c in plan.effects.forked_children] == [logical_a]
-        assert len(plan.effects.pruned_children) == 1
         assert any(e.tool_name == "shell_exec" and "execute" in e.effects for e in plan.effects.irreversible_effects)
+        assert not hasattr(plan.effects, "forked_children")
 
-        # Drive real TUI /rewind confirm overlay to validate unified side-effect + snapshot restore UX
+        # TUI /rewind safe restore undoes parent-tracked notes.txt; subagent files remain outside snapshot boundary (1B).
         terminal: Any = StubTerminal(width=110, height=32)
         app = CoreTuiApp(CoreLocalClient(core, workspace=workspace), session_id=parent_id, terminal=terminal)
         try:
@@ -236,68 +212,37 @@ def test_causal_subagent_cascade_rewind_restores_context_plugins_and_workspace(t
         finally:
             _stop_tui(app)
 
-        # 1. Workspace files: worker_a.txt reverted to Turn 1's v1-clean, extra_b.txt deleted, notes.txt kept!
         assert (workspace / "notes.txt").read_text(encoding="utf-8") == "turn1-parent\n"
-        assert (workspace / "worker_a.txt").read_text(encoding="utf-8") == "v1-clean\n"
-        assert not (workspace / "extra_b.txt").exists()
+        # Subagent writes are outside the tracked snapshot boundary (1B).
+        assert (workspace / "worker_a.txt").read_text(encoding="utf-8") == "v2-mistaken\n"
+        assert (workspace / "extra_b.txt").read_text(encoding="utf-8") == "bogus-b\n"
 
-        # 2. TUI stream recorded managed cascade summary lines
         committed_text = plain_rows(terminal.committed)
-        assert "Cascaded child forks (1)" in committed_text
-        assert "Pruned post-cut children: 1" in committed_text
+        assert "Cascaded child forks" not in committed_text
+        assert "Pruned post-cut children" not in committed_text
 
-        # 3. Logical child binding routes fork_parent + logical_a -> forked child A
-        fork_child_a = core.store.resolve_child_binding(fork_parent_id, logical_a)
-        assert fork_child_a != logical_a
-        child_fork_events = core.store.events(fork_child_a)
-        assert all("WRONG-DIRECTIVE" not in json.dumps(json_wire_object(ev.payload)) for ev in child_fork_events)
-        assert any("worker-A-turn1" in json.dumps(json_wire_object(ev.payload)) for ev in child_fork_events)
+        # Source parent & source child A remain strictly immutable with Turn 2 history intact.
+        assert any("WRONG-DIRECTIVE" in json.dumps(json_wire_object(ev.payload)) for ev in core.store.events(old_child_a))
 
-        # 4. Source parent & source child A remain strictly immutable with Turn 2 history intact
-        assert any("WRONG-DIRECTIVE" in json.dumps(json_wire_object(ev.payload)) for ev in core.store.events(logical_a))
-
-        # 5. Restored plugin states on fork_parent: only Task 1 in todo, only logical_a in subagents
+        # Todo state is restored to Turn 1; subagents state is omitted cleanly on the fork.
         todo_state, _ = core.store.plugin_state("todo", "session", fork_parent_id)
         assert todo_state is not None
         todo_wire = json.dumps(json_wire_object(todo_state))
         assert "Mistaken task 2" not in todo_wire
         assert "Keep task 1" in todo_wire
         sub_state, _ = core.store.plugin_state("subagents", "session", fork_parent_id)
-        assert sub_state is not None
-        sub_children = sub_state["children"]
-        assert isinstance(sub_children, Mapping)
-        assert list(sub_children) == [logical_a]
+        assert sub_state is None
 
-        # 6. Continue work on fork_parent using OLD logical_a -> executes cleanly on fork_child_a!
+        # Pre-rewind child is completely isolated from fork_parent_id.
+        assert core.delegation.list_descendants(fork_parent_id) == ()  # noqa: SLF001
+        assert core.delegation.read_child_snapshot(fork_parent_id, old_child_a) is None  # noqa: SLF001
+        with pytest.raises(PermissionError, match="pre-rewind branch"):
+            core.send_child(fork_parent_id, old_child_a, "must be rejected")
+
+        # Fork spawns a fresh child cleanly without touching old_child_a.
         res_corrected = core.run("parent turn 2 CORRECTED", session_id=fork_parent_id)
         assert res_corrected.status == "completed"
-        assert (workspace / "worker_a.txt").read_text(encoding="utf-8") == "v3-corrected\n"
-
-        # Core delegation snapshot + logical binding resolve transparently to fork_child_a's new outcome
-        snap = core.delegation.read_child_snapshot(fork_parent_id, logical_a)  # noqa: SLF001
-        assert snap is not None and snap.latest_outcome is not None
-        assert "clean fix" in (snap.latest_outcome.output or "")
-
-        # 7. Multi-hop rewind from fork_parent back before Turn 2' cleanly restores v1-clean again!
-        pts_hop2 = core.rewind_points(fork_parent_id)
-        hop2_turn2 = next(pt for pt in pts_hop2 if pt.prompt == "parent turn 2 CORRECTED")
-        hop2_receipt = core.rewind_session(fork_parent_id, before_sequence=hop2_turn2.sequence)
-        assert hop2_receipt.effects is not None
-        assert len(hop2_receipt.effects.forked_children) == 1
-        hop2_cuts = {c.source_child_id: c.through_sequence for c in hop2_receipt.effects.forked_children}
-        rev = core.command_catalog().revision_id
-        restore2 = core.invoke_command(
-            hop2_receipt.session.session_id,
-            "snapshots.restore",
-            {"source_session_id": fork_parent_id, "through_sequence": hop2_receipt.through_sequence, "child_cuts": hop2_cuts},
-            expected_revision=rev,
-        )
-        if restore2.status == "pending_confirmation" and restore2.confirmation is not None:
-            restore2 = core.confirm_action(
-                hop2_receipt.session.session_id,
-                restore2.confirmation.request_id,
-                "allow",
-                expected_revision=rev,
-            )
-        assert restore2.status == "ok"
-        assert (workspace / "worker_a.txt").read_text(encoding="utf-8") == "v1-clean\n"
+        assert (workspace / "worker_a.txt").read_text(encoding="utf-8") == "v3-fresh\n"
+        fork_desc = core.delegation.list_descendants(fork_parent_id)  # noqa: SLF001
+        assert len(fork_desc) == 1
+        assert fork_desc[0].session_id != old_child_a

@@ -96,6 +96,22 @@ def test_list_prompts_reads_all_pages_and_caches_for_get(monkeypatch: pytest.Mon
         manager.shutdown()
 
 
+@pytest.mark.parametrize("name", ["a" * 257, "line\nbreak"])
+def test_discovery_rejects_prompt_argument_names_that_cannot_be_sent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
+    class Session:
+        async def list_prompts(self, *, params=None):
+            return ListPromptsResult(prompts=[_prompt("review", arguments=[{"name": name, "required": True}])])
+
+    manager = _manager(monkeypatch, Session())
+    try:
+        with pytest.raises(McpCallError, match="prompt argument name") as caught:
+            manager.list_prompts(server_name="demo", workspace=tmp_path, session_id=_KEY[0])
+        assert caught.value.boundary == "in_flight"
+        assert manager.cached_surface(workspace=tmp_path, session_id=_KEY[0]).servers == {}
+    finally:
+        manager.shutdown()
+
+
 @pytest.mark.parametrize("arguments", [{}, {"unknown": "x"}, {"path": 1}, {"path": None}])
 def test_get_prompt_validates_required_unknown_and_string_arguments(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, arguments: dict[str, object]

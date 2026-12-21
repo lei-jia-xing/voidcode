@@ -12,7 +12,6 @@ from voidcode.core.storage.store import (
     BackgroundAction,
     CheckpointKind,
     EventDraft,
-    ForkChildSpec,
     SessionStatus,
     SqliteStore,
     StagedConfirmation,
@@ -30,7 +29,7 @@ def test_prune_plan_reports_preserved_branches_and_pending_work(tmp_path: Path, 
         revision = store.put_revision({})
         store.record_workspace_revision(str(workspace), revision)
         store.create_session("source", str(workspace), revision)
-        child = store.create_child_session(
+        store.create_child_session(
             "child",
             str(workspace),
             revision,
@@ -39,7 +38,7 @@ def test_prune_plan_reports_preserved_branches_and_pending_work(tmp_path: Path, 
             depth=1,
             birth={"root_id": "action", "root_action_budget": None},
         )
-        store.fork_session_tree(
+        store.fork_session_prefix(
             source_session_id="source",
             new_session_id="derived",
             workspace=str(workspace),
@@ -48,20 +47,6 @@ def test_prune_plan_reports_preserved_branches_and_pending_work(tmp_path: Path, 
             rewound_user_sequence=None,
             turn_count=0,
             expected_last_event_sequence=0,
-            children=(
-                ForkChildSpec(
-                    logical_child_id="child",
-                    physical_child_id="forked-child",
-                    source_child_id="child",
-                    parent_session_id="derived",
-                    root_session_id="derived",
-                    depth=1,
-                    through_sequence=child.last_event_sequence,
-                    turn_count=0,
-                    status=SessionStatus.IDLE,
-                    expected_last_event_sequence=child.last_event_sequence,
-                ),
-            ),
         )
         store.commit_staged(
             "source",
@@ -102,11 +87,9 @@ def test_prune_plan_reports_preserved_branches_and_pending_work(tmp_path: Path, 
         assert {(row["kind"], row["session_id"], row["reference_id"]) for row in plan["known_blockers"]} == {
             ("background_action", "child", "action-id"),
             ("checkpoint", "source", "unfinished"),
-            ("child_binding", "derived", "child"),
             ("confirmation", "source", "confirm"),
             ("continuation", "child", "later"),
             ("rewind_source", "derived", "source"),
-            ("rewind_source", "forked-child", "child"),
         }
         assert store.session("source") == archived
         assert store.events("source") == events

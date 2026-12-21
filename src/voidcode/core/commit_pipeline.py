@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from ..sdk.hooks import ObservedFactKind
 from ..sdk.invocation import ToolProgress
-from ..sdk.json_values import json_wire_object
+from ..sdk.json_values import canonical_json_size, json_wire_object
 from .events import EventType
 from .execution import _Cursor, _Execution, bound_session_events, is_parked_intervening
 from .facts import FACT_EVENT_TYPES
@@ -34,7 +34,6 @@ from .storage.store import (
     StagedStateUpdate,
     StoreConflict,
     StoredEvent,
-    canonical_json,
 )
 
 
@@ -499,7 +498,7 @@ class CommitPipeline:
             "channel": channel,
             "text_delta": text_delta,
         }
-        if len(canonical_json(payload).encode("utf-8")) > 16 * 1024:
+        if canonical_json_size(payload) > 16 * 1024:
             return
         self.commit_control_event(
             session_id,
@@ -541,7 +540,7 @@ class CommitPipeline:
 
     def report_progress(self, lease: LeaseContext, payload: ToolProgress | Mapping[str, object]) -> None:
         raw_payload = payload.as_payload() if isinstance(payload, ToolProgress) else payload
-        if len(canonical_json(raw_payload).encode("utf-8")) > 16 * 1024:
+        if canonical_json_size(raw_payload) > 16 * 1024:
             raise ValueError("progress report exceeds the 16 KiB bound")
         self.commit_control_event(
             lease.identity.session_id,

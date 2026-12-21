@@ -16,9 +16,8 @@ if TYPE_CHECKING:
 class StructuredQueryParseError:
     """Why one structured model reply produced no valid data.
 
-    ``invalid_json`` covers empty, unparseable, and non-object top-level JSON
-    (a refusal is unparseable text, not data). ``schema_violation`` covers
-    well-formed JSON the result schema rejects. ``path`` is the failing JSON
+    ``invalid_json`` covers empty, malformed or non-finite JSON.
+    ``schema_violation`` covers non-object values and objects the schema rejects. ``path`` is the failing JSON
     path of a schema violation, or ``None`` when nothing parsed.
     """
 

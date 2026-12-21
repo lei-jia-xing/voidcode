@@ -584,12 +584,55 @@ def render_session_mutation_human(action: str, payload: Mapping[str, object], *,
 
     sid = _as_str(payload.get("session_id") or payload.get("forked_session_id") or payload.get("source_session_id"))
     status = _as_str(payload.get("status"), "ok")
+
+    def _active_work_warning(effects: Mapping[str, object], source_id: str, *, note: str) -> str | None:
+        active_children = _as_seq(effects.get("source_active_children"))
+        active_procs = _as_seq(effects.get("source_active_processes"))
+        if not active_children and not active_procs:
+            return None
+        return (
+            f"  {_badge('warn', color=color, label='Warning')} "
+            f"Source branch {source_id[:8]} still has active work{note}: "
+            f"{len(active_children)} subagent(s), {len(active_procs)} process(es) — "
+            f"switch back to {source_id[:8]} to stop them if needed."
+        )
+
+    if action == "rewind_plan":
+        through = _as_int(payload.get("through_sequence"))
+        seq_note = f" @seq {through}" if through is not None else ""
+        lines = [f"{_bold('Rewind Plan', color=color)} {_cyan(sid, color=color)}{seq_note}"]
+        effects = _as_mapping(payload.get("effects")) or {}
+        warning = _active_work_warning(effects, sid, note=" (unaffected by rewind)")
+        if warning is not None:
+            lines.append(warning)
+        state_actions = _as_seq(effects.get("state_actions"))
+        if state_actions:
+            owners = ", ".join(dict.fromkeys(_as_str(m.get("owner")) for a in state_actions if (m := _as_mapping(a)) is not None))
+            if owners:
+                lines.append(f"  Plugin states: {owners}")
+        ext_effects = _as_seq(effects.get("irreversible_effects"))
+        if ext_effects:
+            names = ", ".join(dict.fromkeys(_as_str(m.get("tool_name")) for e in ext_effects if (m := _as_mapping(e)) is not None))
+            if names:
+                lines.append(f"  External side-effect boundary: {names}")
+        ext_reads = _as_seq(effects.get("external_reads"))
+        if ext_reads:
+            read_names = ", ".join(dict.fromkeys(_as_str(m.get("tool_name")) for e in ext_reads if (m := _as_mapping(e)) is not None))
+            if read_names:
+                lines.append(f"  Read-only external lookups: {read_names}")
+        return "\n".join(lines)
+
     if action == "rewind":
         fork = _as_mapping(payload.get("session")) or {}
         new_id = _as_str(fork.get("session_id"), sid)
+        src_id = _as_str(payload.get("source_session_id"), sid)
         through = _as_int(payload.get("through_sequence"))
         seq_note = f" @seq {through}" if through is not None else ""
         lines = [f"{_badge('ok', color=color, label='Rewound')} → session {_cyan(new_id, color=color)}{seq_note}"]
+        effects = _as_mapping(payload.get("effects")) or {}
+        warning = _active_work_warning(effects, src_id, note="")
+        if warning is not None:
+            lines.append(warning)
         file_restore = _as_mapping(payload.get("file_restore"))
         if file_restore is not None:
             lines.append(f"  File restore: {_as_str(file_restore.get('status'), 'ok')}")

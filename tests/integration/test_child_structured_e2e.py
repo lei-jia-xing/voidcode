@@ -15,7 +15,7 @@ from voidcode.plugins.subagents.state import (
     ChildRecord,
     DelegationState,
 )
-from voidcode.plugins.subagents.tools import TaskTool
+from voidcode.plugins.subagents.task_tool import TaskTool
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.tools import ToolCall
 

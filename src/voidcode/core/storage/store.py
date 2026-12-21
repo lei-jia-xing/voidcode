@@ -43,7 +43,6 @@ from ._values import (
     ContinuationStatus,
     EventDraft,
     FencedSubtree,
-    ForkChildSpec,
     ForkPreparedStateSpec,
     InvalidRevision,
     ObserverReceiptRecord,
@@ -54,7 +53,6 @@ from ._values import (
     RootBudgetGrant,
     SequenceConflict,
     SessionArchived,
-    SessionChildBinding,
     SessionOverlayRecord,
     SessionRecord,
     SessionStateSnapshotRow,
@@ -74,7 +72,6 @@ from ._values import (
     UnknownWorkspace,
     WaitingAskPark,
     WindowProjectionRecord,
-    canonical_json,
 )
 from .background_actions import _BackgroundActionsMixin
 from .commits import _CommitsMixin
@@ -106,7 +103,6 @@ __all__ = [
     "EventDraft",
     "FencedSubtree",
     "ForeignDatabaseError",
-    "ForkChildSpec",
     "ForkPreparedStateSpec",
     "InvalidRevision",
     "MAX_CHILD_LABEL_BYTES",
@@ -121,7 +117,6 @@ __all__ = [
     "SCHEMA_VERSION",
     "SequenceConflict",
     "SessionArchived",
-    "SessionChildBinding",
     "SessionOverlayRecord",
     "SessionRecord",
     "SessionStateSnapshotRow",
@@ -143,7 +138,6 @@ __all__ = [
     "UnknownWorkspace",
     "WaitingAskPark",
     "WindowProjectionRecord",
-    "canonical_json",
     "inspect_existing_workspace",
     "open_read_only",
 ]

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import json
 from enum import StrEnum
 from typing import Final
 
-from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.json_values import canonical_json_size
+from voidcode.sdk.tools import clip_utf8_bytes
 
 DEFAULT_TIMEOUT_SECONDS: Final[int] = 600
 MAX_TIMEOUT_SECONDS: Final[int] = 600
@@ -75,33 +75,15 @@ def error_guidance(code: ShellErrorCode) -> str:
     return _ERROR_GUIDANCE[code]
 
 
-def clip_text(text: str, limit: int = PREVIEW_BYTES) -> tuple[str, bool]:
-    """Return at most ``limit`` UTF-8 bytes without splitting a code point."""
-    encoded = text.encode("utf-8")
-    if len(encoded) <= limit:
-        return text, False
-    return encoded[:limit].decode("utf-8", errors="ignore"), True
-
-
-def bounded_command(command: str, limit: int = MAX_EVENT_COMMAND_BYTES) -> tuple[str, bool]:
-    """Bound command metadata independently from the command the shell actually ran."""
-    return clip_text(command, limit)
-
-
-def event_payload_size(payload: dict[str, object]) -> int:
-    """Canonical-ish size of one event/result payload, matching the storage accounting intent."""
-    return len(json.dumps(json_wire_object(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8"))
-
-
 def bounded_event_payload(payload: dict[str, object]) -> dict[str, object]:
     """Drop optional prose before an event can approach the core's committed-event bound."""
-    if event_payload_size(payload) <= MAX_SHELL_EVENT_BYTES:
+    if canonical_json_size(payload) <= MAX_SHELL_EVENT_BYTES:
         return payload
     compact = dict(payload)
     compact["command"] = ""
     compact["command_truncated"] = True
     compact.pop("detail", None)
-    if event_payload_size(compact) <= MAX_SHELL_EVENT_BYTES:
+    if canonical_json_size(compact) <= MAX_SHELL_EVENT_BYTES:
         return compact
     fallback: dict[str, object] = {
         "command": "",
@@ -116,14 +98,14 @@ def bounded_event_payload(payload: dict[str, object]) -> dict[str, object]:
         "stderr_artifact": payload.get("stderr_artifact"),
         "error": payload.get("error", ShellErrorCode.EVENT_TOO_LARGE.value),
     }
-    if event_payload_size(fallback) > MAX_SHELL_EVENT_BYTES:
+    if canonical_json_size(fallback) > MAX_SHELL_EVENT_BYTES:
         raise ValueError("shell event fallback exceeds the plugin event bound")
     return fallback
 
 
 def preview_text(stdout: str, stderr: str) -> tuple[str, bool]:
     """One bounded stdout+stderr preview; full streams are recoverable from artifacts."""
-    return clip_text(stdout + stderr, PREVIEW_BYTES)
+    return clip_utf8_bytes(stdout + stderr, PREVIEW_BYTES)
 
 
 __all__ = [
@@ -134,11 +116,8 @@ __all__ = [
     "MAX_TIMEOUT_SECONDS",
     "PREVIEW_BYTES",
     "ShellErrorCode",
-    "bounded_command",
     "bounded_event_payload",
-    "clip_text",
     "error_guidance",
     "error_message",
-    "event_payload_size",
     "preview_text",
 ]

@@ -55,4 +55,4 @@
   - 将 `background_process` 13 字段扁平 schema 与 `task` 16 字段扁平 schema 改为清晰的可辨识结构/动作参数；为 `task_batch` 补齐 `cancel`/`send`/`timeout`；解耦 `wait(process_ids=[...])` 对子会话的隐式阻塞（增加 `process_only` 或独立入口）。
   - 子 Agent 自定义配置增加 `.voidcode/agents` 发现（对齐 `.voidcode/skills`），对未知 frontmatter 键（如 Claude Code 的 `tools:`）改为告警而非直接拒绝加载。
 - [ ] **收口其余工具小瑕疵**：补齐 `ask` 工具字段 `description`、`manual` 与 `@expected_failures`；移除 `ast_grep_replace` 仪式性的 `apply: Literal[True]` 与空转的 `include_hidden`/`respect_gitignore` 参数并将 `targets` 简化为 `list[str]`；补齐 `lsp` 工具描述与结构化 `ToolDiagnosticError`；补齐 `todo` 的 `edit`/`move`/`rename` 并对齐 manual 与 schema；为 `/compact` 增加 focus/preserve 可选参数；修复 `lsp/rendering.py` 的 `file://` 双重 unquote。
-- [ ] **清理 `hooks` / `subagents` / `find` / `ast_grep` 遗留路径**：删除 `awaiting_approval` 兼容字段、`find_tool.py`/`ast_grep_tool.py`/`subagents/tools.py` 兼容门面、`hooks` 的 `"backcompat"` 与 `legacy_commands`。
+- [x] **清理 `subagents` / `find` / `ast_grep` 兼容路径**：已删除 `awaiting_approval` 兼容字段与 `find_tool.py`/`ast_grep_tool.py`/`subagents/tools.py` 三个纯转发门面。（`hooks` 的 `pre_tool`/`post_tool` 为现有配置面，删改前需先确认是否淘汰扁平配置。）

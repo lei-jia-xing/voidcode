@@ -32,10 +32,9 @@ class ChildServices(ServiceLease):
 
     @staticmethod
     def _owned_child_record(store: SqliteStore, parent_session_id: str, child_session_id: str) -> SessionRecord:
-        resolved_child_id = store.resolve_child_binding(parent_session_id, child_session_id)
-        child_record = store.session(resolved_child_id)
+        child_record = store.session(child_session_id)
         if child_record.parent_session_id != parent_session_id:
-            raise PermissionError("child session does not belong to this parent session")
+            raise store.child_ownership_error(parent_session_id, child_record)
         return child_record
 
     def spawn_child(

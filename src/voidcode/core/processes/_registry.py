@@ -353,8 +353,17 @@ class ProcessRegistry:
             return self._host.cancel(process_id, owner=owner, session_id=session_id)
         return _cancel_entry(service)
 
-    def running_session_processes(self, session_id: str, *, after_sequence: int | None = None) -> tuple[str, ...]:
+    def running_session_processes(
+        self,
+        session_id: str,
+        *,
+        after_sequence: int | None = None,
+        include_services: bool = True,
+    ) -> tuple[str, ...]:
         """Ids of active non-query processes bound to ``session_id`` (optionally past ``after_sequence``)."""
+        background = self._host.running_session_processes(session_id, after_sequence=after_sequence)
+        if not include_services:
+            return background
         with self._lock:
             svc_ids = tuple(
                 entry.process_id
@@ -364,7 +373,7 @@ class ProcessRegistry:
                 and entry.running()
                 and (after_sequence is None or entry.spawn_sequence is None or entry.spawn_sequence > after_sequence)
             )
-        return (*self._host.running_session_processes(session_id, after_sequence=after_sequence), *svc_ids)
+        return (*background, *svc_ids)
 
     def cancel_session_processes(self, session_id: str, *, after_sequence: int | None = None) -> tuple[str, ...]:
         """Stop active non-query processes bound to ``session_id`` started after ``after_sequence``."""

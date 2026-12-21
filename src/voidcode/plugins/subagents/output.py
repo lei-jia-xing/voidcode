@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from typing import Literal
 
 from voidcode.capabilities.resource_pages import render_stored_artifact_page
-from voidcode.sdk.child_schema import validate_child_text
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import ResourceReadCaller
+from voidcode.sdk.result_schema import parse_structured_output
 from voidcode.sdk.services import (
     ArtifactPageReader,
     ArtifactReadLimitExceeded,
@@ -173,11 +173,10 @@ def _structured_facts(
         return _StructuredFacts(unavailable=full.error)
     if full.text is None:
         return _StructuredFacts(unavailable=outcome.output_error or "no full output was captured")
-    data, error = validate_child_text(result_schema, full.text)
-    if error is not None:
-        return _StructuredFacts(parse_error=error)
-    assert data is not None
-    return _StructuredFacts(data=data)
+    result = parse_structured_output(result_schema, full.text, source="child output")
+    if isinstance(result, StructuredQueryParseError):
+        return _StructuredFacts(parse_error=result)
+    return _StructuredFacts(data=result)
 
 
 @dataclass(frozen=True, slots=True)

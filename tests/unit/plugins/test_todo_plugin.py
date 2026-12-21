@@ -13,6 +13,7 @@ from jsonschema import Draft202012Validator
 
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_dict, as_mapping, as_sequence, at_path
+from voidcode.capabilities.plugin_state import MAX_STATE_WRITE_ATTEMPTS
 from voidcode.plugins.todo import create_plugin
 from voidcode.plugins.todo import limits as todo_limits
 from voidcode.plugins.todo.commands import (
@@ -909,15 +910,19 @@ def _run_fact(*, status: RunStatus = "completed", stop_cause: StopCause | None =
 
 
 def test_todo_config_defaults_and_validation() -> None:
-    assert parse_todo_config(None) == TodoRemindersConfig(enabled=True, max_per_cycle=3)
+    defaults = parse_todo_config(None)
+    assert defaults.enabled and defaults.todo.max_per_cycle == 3
     parsed = parse_todo_config({"reminders": {"enabled": False, "todo": {"max_per_cycle": 5}}})
-    assert parsed == TodoRemindersConfig(enabled=False, max_per_cycle=5)
+    assert not parsed.enabled and parsed.todo.max_per_cycle == 5
     with pytest.raises(ValueError, match="plugin todo config has unsupported keys"):
         parse_todo_config({"other": 1})
-    with pytest.raises(ValueError, match="reminders.enabled must be a boolean"):
+    with pytest.raises(ValueError, match=r"reminders\.enabled"):
         parse_todo_config({"reminders": {"enabled": "yes"}})
-    with pytest.raises(ValueError, match="max_per_cycle.*non-negative"):
-        parse_todo_config({"reminders": {"todo": {"max_per_cycle": -1}}})
+    for invalid in (-1, True, "1"):
+        with pytest.raises(ValueError, match=r"reminders\.todo\.max_per_cycle"):
+            parse_todo_config({"reminders": {"todo": {"max_per_cycle": invalid}}})
+    with pytest.raises(ValueError, match=r"reminders\.todo\.typo"):
+        parse_todo_config({"reminders": {"todo": {"typo": 1}}})
 
 
 def test_state_v3_round_trip() -> None:
@@ -1055,7 +1060,7 @@ def test_new_user_prompt_starts_a_fresh_reminder_cycle(tmp_path: Path) -> None:
     services = FakeServices()
     _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
     todo_observer(_request(1, "run-1"), _context(tmp_path), services)
-    config = TodoRemindersConfig(max_per_cycle=1)
+    config = parse_todo_config({"reminders": {"todo": {"max_per_cycle": 1}}})
 
     todo_observer(_run_fact(), _context(tmp_path), services, config=config)
     assert len(services.staged_continuations) == 1
@@ -1117,7 +1122,7 @@ def test_todo_mutation_preserves_cycle_budget(tmp_path: Path) -> None:
     services = FakeServices()
     _invoke(services, tmp_path, {"op": "init", "items": ["one", "two"]})
     todo_observer(_request(1, "run-1"), _context(tmp_path), services)
-    config = TodoRemindersConfig(max_per_cycle=1)
+    config = parse_todo_config({"reminders": {"todo": {"max_per_cycle": 1}}})
     todo_observer(_run_fact(), _context(tmp_path), services, config=config)
     before = _stored(services)
     assert before.todo_reminder.attempts == 1
@@ -1245,7 +1250,7 @@ def test_clear_command_retries_and_reports_state_conflicts(tmp_path: Path, monke
     before = services.get_state()
     events = list(services.staged_events)
     cancellations = list(services.cancelled_continuations)
-    conflicts["remaining"] = todo_limits.MAX_TODO_STATE_CONFLICT_ATTEMPTS
+    conflicts["remaining"] = MAX_STATE_WRITE_ATTEMPTS
     failed = TodoClearCommand().invoke(CommandInvocation(_context(tmp_path), "todo.clear", {}), services)
     assert failed.status == "error"
     assert services.get_state()[0] == before[0]

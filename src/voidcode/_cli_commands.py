@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import getpass
-import json
 import os
 import sys
 import threading
@@ -962,7 +961,7 @@ def _dispatch_session(core: Core, args: argparse.Namespace, *, mode: CliOutputMo
                 through_sequence=args.through_sequence,
             )
             payload = plan.as_payload()
-            _emit_payload(payload, mode=mode, render_text=lambda p, _c: json.dumps(p, indent=2, ensure_ascii=False, allow_nan=False))
+            _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_mutation_human("rewind_plan", p, color=c))
             return 0
         if args.include_conflicts and not args.restore_files:
             raise ValueError("--include-conflicts requires --restore-files")
@@ -974,7 +973,6 @@ def _dispatch_session(core: Core, args: argparse.Namespace, *, mode: CliOutputMo
             before_sequence=args.before_sequence,
             through_sequence=args.through_sequence,
             new_session_id=args.new_session_id,
-            cancel_active=not args.no_cancel_active,
             carry_summary=bool(getattr(args, "carry_summary", False)),
             restore_files=args.restore_files,
             include_conflicts=args.include_conflicts,

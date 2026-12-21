@@ -18,7 +18,6 @@ from uuid import uuid4
 
 import jsonschema
 from pydantic import ValidationError
-from referencing import Registry
 
 from ...sdk._client_run_models import ResumeSpec
 from ...sdk.arguments import NoArguments
@@ -34,6 +33,7 @@ from ...sdk.commands import (
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object
 from ...sdk.observed_effects import MAX_OBSERVED_CHANGES
+from ...sdk.result_schema import schema_validator
 from ...sdk.services import ContinuationResult, StateConflict
 from ...sdk.tools import ToolEffect, denied_under_restriction
 from ...sdk.views import PluginViewDescriptor, ViewsSnapshot
@@ -438,7 +438,7 @@ class CommandRuntime:
             snapshot = self._host.snapshot
             validator = snapshot.plugin_runtime.command_validator(descriptor.name) if snapshot is not None else None
             if validator is None:
-                validator = jsonschema.Draft202012Validator(json_wire_object(descriptor.argument_schema), registry=Registry())
+                validator = schema_validator(json_wire_object(descriptor.argument_schema))
             try:
                 validator.validate(json_wire_object(plan.arguments))
             except jsonschema.ValidationError as val_err:

@@ -85,8 +85,8 @@ whether the model switch receipt or the event stream arrives first.
   removing its source. Offline adoption refuses to drop a still-active owner
   with stored state. Previously disabled owners can keep their historical rows.
 - Rewind validates the historical state at the cut and applies the owner's
-  optional `prepare_fork(payload, fork_context)`. The derived tree receives
-  the prepared snapshots atomically. See the [plugin contract](plugin.md).
+  optional `prepare_fork(payload, fork_context)`. The derived root session
+  receives the prepared snapshots atomically. See the [plugin contract](plugin.md).
 
 ## Restart and crash recovery
 

@@ -38,7 +38,7 @@ def _current_lines(snapshot: ChildSessionSnapshot) -> list[str]:
         detail = f" ({descendant.pending_title})" if descendant.pending_title else ""
         req = f" request_id={descendant.pending_request_id}" if descendant.pending_request_id else ""
         lines.append(f"The current session is waiting for an ask answer{detail}{req}.")
-    elif descendant.waiting_kind == "approval" or descendant.awaiting_approval:
+    elif descendant.waiting_kind == "approval":
         detail = f" ({descendant.pending_title})" if descendant.pending_title else ""
         req = f" request_id={descendant.pending_request_id}" if descendant.pending_request_id else ""
         lines.append(f"The current session is waiting for approval{detail}{req}.")

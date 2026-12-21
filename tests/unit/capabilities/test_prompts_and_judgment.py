@@ -9,7 +9,8 @@ from voidcode.plugins.compaction.projection import CONTINUITY_SUMMARY_SYSTEM_PRO
 from voidcode.plugins.find.judge import _JUDGE_PROMPT_PREFIX, _JUDGE_PROMPT_RULES
 from voidcode.plugins.plan.plan_plugin import PLAN_MODE_INSTRUCTION
 from voidcode.plugins.review.review_plugin import _UNTRUSTED_GUIDANCE
-from voidcode.plugins.subagents.tools import TASK_BATCH_DESCRIPTION, TASK_DESCRIPTION
+from voidcode.plugins.subagents.task_batch_tool import TASK_BATCH_DESCRIPTION
+from voidcode.plugins.subagents.task_tool import TASK_DESCRIPTION
 
 
 def test_load_prompt_reads_static_plugin_markdown_and_rejects_bad_paths() -> None:

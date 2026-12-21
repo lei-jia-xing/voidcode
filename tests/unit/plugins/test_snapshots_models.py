@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from tests.fixtures.fake_services import FakeServices
-from voidcode.plugins.snapshots.models import extract_candidate_paths, load_workspace_state, normalize_workspace_relative
+from voidcode.plugins.snapshots.models import extract_candidate_paths, normalize_workspace_relative, workspace_store
 from voidcode.plugins.snapshots.snapshots_plugin import create_snapshots_plugin
 from voidcode.sdk import RunRequestedFact, SessionForkOrigin
 from voidcode.sdk.testing import make_tool_context
@@ -26,7 +26,7 @@ def test_snapshots_record_fork_origin_once_without_replaying_events(tmp_path: Pa
     )
     coordinator.observe(fact, ctx, services)
     coordinator.observe(fact, ctx, services)
-    state, version = load_workspace_state(services)
+    state, version = workspace_store(services).load()
     assert version == 1
     assert state.fork_links == {"derived": SessionForkOrigin("source", 0)}
     assert state.as_payload()["fork_links"] == {"derived": {"source_session_id": "source", "through_sequence": 0}}
@@ -125,3 +125,62 @@ def test_extract_candidate_paths_bounds_depth_and_count(tmp_path: Path) -> None:
     many_args: dict[str, object] = {"targets": [{"path": f"f_{i:03d}.py"} for i in range(150)]}
     extracted_many = extract_candidate_paths(many_args, workspace)
     assert len(extracted_many) == 128
+
+
+def test_snapshots_v2_rejects_v1_state_with_child_links(tmp_path: Path) -> None:
+    import jsonschema
+    import pytest
+
+    from voidcode.plugins.snapshots.models import STATE_SCHEMA, parse_state
+    from voidcode.plugins.snapshots.snapshots_plugin import prepare_snapshots_deactivation
+    from voidcode.sdk.result_schema import schema_validator
+
+    legacy_v1 = {
+        "schema_version": 1,
+        "file_entries": [],
+        "external_entries": [],
+        "fork_links": {},
+        "child_links": {"child-1": {"parent_session_id": "parent-1", "spawn_sequence": 2}},
+        "disk_baselines": {},
+    }
+    with pytest.raises(jsonschema.ValidationError):
+        schema_validator(STATE_SCHEMA).validate(legacy_v1)
+    with pytest.raises(ValueError, match="child_links"):
+        parse_state(legacy_v1)
+    with pytest.raises(ValueError, match="child_links"):
+        prepare_snapshots_deactivation(legacy_v1, "workspace", str(tmp_path), None)
+
+
+def test_snapshots_skips_delegated_child_sessions(tmp_path: Path) -> None:
+    from voidcode.sdk import Change, InvocationFinishedFact, ToolEffect, ToolIntent
+
+    target = tmp_path / "child.txt"
+    target.write_text("before\n", encoding="utf-8")
+    services = FakeServices(session_id="child-1", owner="snapshots", parent_session_id="parent-1")
+    ctx = make_tool_context(workspace=tmp_path, session_id="child-1")
+    coordinator, _ = create_snapshots_plugin(None)
+    intent = ToolIntent(
+        tool_name="write",
+        tool_call_id="tc-1",
+        arguments={"path": "child.txt", "content": "after\n"},
+    )
+    assert coordinator.pre_tool(intent, ctx, services) is None
+    assert coordinator._pending == {}  # noqa: SLF001
+    target.write_text("after\n", encoding="utf-8")
+    fact = InvocationFinishedFact(
+        session_id="child-1",
+        run_id=ctx.run_id,
+        revision_id=ctx.revision_id,
+        logical_turn=ctx.logical_turn,
+        event_sequence=2,
+        tool_name="write",
+        tool_call_id="tc-1",
+        effects=frozenset({ToolEffect.WRITE}),
+        status="ok",
+        changes=(Change("child.txt", "update"),),
+    )
+    coordinator.observe(fact, ctx, services)
+    state, version = workspace_store(services).load()
+    assert version == 0
+    assert state.file_entries == ()
+    assert state.external_entries == ()

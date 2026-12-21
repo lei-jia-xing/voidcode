@@ -470,13 +470,7 @@ CLI_SPEC = CliCommand(
                             ("--plan",),
                             action="store_true",
                             value_kind="none",
-                            help="Preview causal subagent/process/state rewind effects instead of forking",
-                        ),
-                        CliOption(
-                            ("--no-cancel-active",),
-                            action="store_true",
-                            value_kind="none",
-                            help="Refuse rewinding instead of auto-cancelling active descendant subagents or processes",
+                            help="Preview rewind state actions, external effects, and active work remaining on the source branch",
                         ),
                         CliOption(
                             ("--restore-files",),

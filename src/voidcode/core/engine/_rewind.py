@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from itertools import islice
 
 from ...sdk._client_rewind_models import RewindPoint
 from ...sdk.codec import decode_provider_result, encode_tool_call
@@ -87,15 +86,6 @@ def validate_prefix_batch_boundary(events: Sequence[StoredEvent]) -> None:
     _, error = _scan_batches(events)
     if error is not None:
         raise ValueError(error)
-
-
-def safe_prefix_cut(events: Sequence[StoredEvent], target_through: int, *, minimum: int = 0) -> int:
-    """Retreat a child cut to the last complete batch, preserving its birth event."""
-    capped = min(target_through, len(events))
-    if capped <= minimum:
-        return min(minimum, len(events))
-    complete, _ = _scan_batches(islice(events, capped))
-    return max(minimum, complete)
 
 
 def resolve_rewind_target(

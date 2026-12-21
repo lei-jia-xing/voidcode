@@ -17,7 +17,7 @@ from voidcode.capabilities.files.range_edit import position_to_offset
 from voidcode.capabilities.workspace_queries import PositionEncoding
 from voidcode.sdk.tools import Change
 
-from .documents import path_from_file_uri
+from .protocol import path_from_file_uri
 
 _MAX_LEXICAL_SCAN_FILES = 500
 _MAX_LEXICAL_FILE_BYTES = 512 * 1024

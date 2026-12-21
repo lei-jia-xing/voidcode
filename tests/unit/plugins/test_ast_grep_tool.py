@@ -15,7 +15,9 @@ import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_mapping, as_sequence
-from voidcode.plugins.ast_grep.ast_grep_tool import AstGrepArgs, AstGrepReplaceArgs, AstGrepReplaceTool, AstGrepTool
+from voidcode.plugins.ast_grep.args import AstGrepArgs, AstGrepReplaceArgs
+from voidcode.plugins.ast_grep.replace_tool import AstGrepReplaceTool
+from voidcode.plugins.ast_grep.search_tool import AstGrepTool
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessResult
 from voidcode.sdk.tools import TOOL_OUTPUT_BYTES, ConfirmedStop, TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess

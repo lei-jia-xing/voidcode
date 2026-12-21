@@ -121,7 +121,6 @@ def _remove_branch(connection: sqlite3.Connection, workspace: str, plan: PrunePl
         "INSERT INTO pruned_sessions (session_id, root_session_id) SELECT session_id, root_session_id FROM sessions WHERE root_session_id = ?",
         args,
     )
-    connection.execute(f"DELETE FROM session_child_bindings WHERE parent_session_id IN ({_MEMBERS})", args)
     connection.execute(f"DELETE FROM plugin_state WHERE scope = 'session' AND scope_key IN ({_MEMBERS})", args)
     for name in _SESSION_OWNED:
         connection.execute(f"DELETE FROM {name} WHERE session_id IN ({_MEMBERS})", args)

@@ -542,21 +542,22 @@ class TraceProjector:
                 continue
 
             if et == EventType.CHILD_SPAWNED and include_children:
-                logical_child_id = _str_or_none(payload.get("child_session_id"))
-                if logical_child_id is None:
+                child_id = _str_or_none(payload.get("child_session_id"))
+                if child_id is None:
                     continue
-                child_id = self._store.resolve_child_binding(session_id, logical_child_id)
                 if child_id in visited:
                     continue
                 try:
                     child_session = self._store.session(child_id)
                 except Exception:
-                    # Unresolvable child binding: absent from this trace, not fatal,
+                    # Unresolvable child session: absent from this trace, not fatal,
                     # but never silent — a missing subtree must leave a log trace.
                     logger.warning("trace omits child %s of session %s: session lookup failed", child_id, session_id, exc_info=True)
                     continue
+                if child_session.parent_session_id != session_id:
+                    continue
                 visited.add(child_id)
-                label = _str_or_none(payload.get("label")) or logical_child_id[:8]
+                label = _str_or_none(payload.get("label")) or child_id[:8]
                 # Associate with the spawning tool span in the same run if still active/matching range.
                 parent_tool = next(
                     (

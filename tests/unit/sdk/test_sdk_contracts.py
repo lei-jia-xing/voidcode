@@ -4,7 +4,7 @@ from collections import UserDict
 
 import pytest
 
-from voidcode.sdk.json_values import json_wire_object, own_json_object
+from voidcode.sdk.json_values import canonical_json, canonical_json_size, iter_canonical_json, json_wire_object, own_json_object
 from voidcode.sdk.provider import ProviderMessage
 from voidcode.sdk.services import BudgetExhaustion, ChildSendReceipt, TerminalRunCapture
 from voidcode.sdk.tools import (
@@ -36,6 +36,19 @@ def test_json_snapshot_preserves_scalars_and_freezes_nested_mappings() -> None:
     for invalid in (float("nan"), float("inf"), object(), {"nested": [float("-inf")]}):
         with pytest.raises(ValueError):
             own_json_object({"value": invalid})
+
+
+def test_canonical_json_preserves_wire_bytes_for_nested_snapshots() -> None:
+    frozen = own_json_object({"z": [{"图": True}], "a": [None, 1.25]})
+    expected = '{"a":[null,1.25],"z":[{"图":true}]}'
+    assert canonical_json(frozen) == canonical_json(UserDict(frozen)) == expected
+    assert "".join(iter_canonical_json(frozen)) == expected
+    assert canonical_json_size(frozen) == len(expected.encode("utf-8"))
+    assert canonical_json([frozen]) == f"[{expected}]"
+    with pytest.raises(ValueError):
+        canonical_json({"bad": float("nan")})
+    with pytest.raises(TypeError):
+        canonical_json(object())
 
 
 @pytest.mark.parametrize(

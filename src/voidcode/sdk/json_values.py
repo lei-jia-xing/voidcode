@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from functools import lru_cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final
@@ -71,7 +71,7 @@ def json_wire_value(value: object) -> object:
         return value
     if isinstance(value, (MappingProxyType, dict)):
         return json_wire_object(value)
-    if type(value) is tuple:
+    if isinstance(value, (list, tuple)):
         return [json_wire_value(item) for item in value]
     if isinstance(value, Mapping):
         return json_wire_object(value)
@@ -80,6 +80,32 @@ def json_wire_value(value: object) -> object:
 
 def json_wire_object(value: Mapping[str, object]) -> dict[str, object]:
     return {key: json_wire_value(item) for key, item in value.items()}
+
+
+def _mapping_for_json(value: object) -> dict[str, object]:
+    if isinstance(value, MappingProxyType):
+        return value.copy()
+    if isinstance(value, Mapping):
+        return dict(value)
+    raise TypeError(f"Object of type {type(value).__name__} is not JSON serializable")
+
+
+_CANONICAL_ENCODER = json.JSONEncoder(ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False, default=_mapping_for_json)
+
+
+def canonical_json(value: object) -> str:
+    """Stable compact JSON for storage and digests."""
+    return _CANONICAL_ENCODER.encode(value)
+
+
+def canonical_json_size(value: object) -> int:
+    """UTF-8 byte length of the exact representation used for storage."""
+    return len(canonical_json(value).encode("utf-8"))
+
+
+def iter_canonical_json(value: object) -> Iterator[str]:
+    """Stream the same encoding to the artifact store without buffering the entire result."""
+    return _CANONICAL_ENCODER.iterencode(value)
 
 
 def _cache_adapters(factory: _AdapterFactory) -> _AdapterFactory:
@@ -101,4 +127,4 @@ def decode_payload[T](adapter: TypeAdapter[T] | type[T], payload: Mapping[str, o
         raise ValueError(f"{label} payload must be an object")
     if isinstance(adapter, type):
         adapter = model_adapter(adapter)
-    return adapter.validate_json(json.dumps(json_wire_object(payload), allow_nan=False), strict=True, extra="forbid")
+    return adapter.validate_json(json.dumps(payload, allow_nan=False, default=_mapping_for_json), strict=True, extra="forbid")

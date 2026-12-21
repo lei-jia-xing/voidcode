@@ -1,7 +1,7 @@
--- Core schema v12. Identity lives in the SQLite file header itself
+-- Core schema v14. Identity lives in the SQLite file header itself
 -- (PRAGMA application_id + user_version), checked on the single connection
 -- before any write pragma; foreign files are never changed.
--- This build opens exactly version 12; anything else is refused.
+-- This build opens exactly version 14; anything else is refused.
 -- This file is the whole schema: tables are added here together with the owner that uses them.
 
 CREATE TABLE revisions (
@@ -267,19 +267,6 @@ CREATE TABLE session_state_history (
 ) STRICT;
 CREATE INDEX session_state_history_lookup_idx
     ON session_state_history (session_id, at_sequence DESC, owner, version DESC);
-
--- Derived-session child lineage bindings created atomically when rewinding cascades to
--- surviving subagents: logical IDs in copied history stay immutable while execution forks.
-CREATE TABLE session_child_bindings (
-    parent_session_id TEXT NOT NULL REFERENCES sessions (session_id),
-    logical_child_id TEXT NOT NULL,
-    physical_child_id TEXT NOT NULL REFERENCES sessions (session_id),
-    source_child_id TEXT NOT NULL REFERENCES sessions (session_id),
-    through_sequence INTEGER NOT NULL CHECK (through_sequence >= 0),
-    created_at INTEGER NOT NULL,
-    PRIMARY KEY (parent_session_id, logical_child_id)
-) STRICT;
-CREATE INDEX session_child_bindings_physical_idx ON session_child_bindings (physical_child_id);
 
 CREATE TRIGGER revisions_no_update BEFORE UPDATE ON revisions
 BEGIN SELECT RAISE(ABORT, 'capability revisions are immutable'); END;

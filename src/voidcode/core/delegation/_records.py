@@ -17,10 +17,9 @@ class _DelegationRecords(DelegationBase):
 
     def _spawned_fact(self, parent_session_id: str, child_id: str) -> dict[str, object] | None:
         """The durable spawn fact for one child, if the crash window already committed it."""
-        logical_id = self.core.store.logical_child_id(parent_session_id, child_id)
         spawns = self.core.store.events_by_types(parent_session_id, (EventType.CHILD_SPAWNED,))
         for event in reversed(spawns):
-            if event.event_type == EventType.CHILD_SPAWNED and event.payload.get("child_session_id") in (child_id, logical_id):
+            if event.event_type == EventType.CHILD_SPAWNED and event.payload.get("child_session_id") == child_id:
                 return dict(event.payload)
         return None
 
@@ -63,19 +62,17 @@ class _DelegationRecords(DelegationBase):
         return root_id
 
     def _child_label(self, parent_session_id: str, child_id: str) -> str:
-        logical_id = self.core.store.logical_child_id(parent_session_id, child_id)
         spawns = self.core.store.events_by_types(parent_session_id, (EventType.CHILD_SPAWNED,))
         for event in reversed(spawns):
-            if event.event_type == EventType.CHILD_SPAWNED and event.payload.get("child_session_id") in (child_id, logical_id):
+            if event.event_type == EventType.CHILD_SPAWNED and event.payload.get("child_session_id") == child_id:
                 label = event.payload.get("label")
                 return label if isinstance(label, str) else ""
         return ""
 
     def _owned_child(self, parent_session_id: str, child_id: str) -> SessionRecord:
-        physical_id = self.core.store.resolve_child_binding(parent_session_id, child_id)
-        child = self.core.session(physical_id)
+        child = self.core.session(child_id)
         if child.parent_session_id != parent_session_id:
-            raise PermissionError("child session does not belong to this parent session")
+            raise self.core.store.child_ownership_error(parent_session_id, child)
         return child
 
     def _fence_holds(self, chain: frozenset[str], child_id: str | None = None) -> str | None:

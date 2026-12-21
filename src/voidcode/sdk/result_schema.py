@@ -1,18 +1,73 @@
-"""Consumer-side discovery and validation for declared tool-result body schemas."""
+"""Validation of declared JSON schemas, structured replies and tool results."""
 
 from __future__ import annotations
 
+import json
+import math
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import jsonschema
-from referencing import Registry
+from jsonschema.protocols import Validator
+from jsonschema.validators import SPECIFICATIONS
 
+from ._schema_cache import check_draft202012_schema
 from .json_values import json_wire_object, json_wire_value, own_json_object
+from .services.model_query import StructuredQueryParseError
 from .tools import ToolFailure
 
 if TYPE_CHECKING:
     from .tools import ToolDefinition, ToolResult
+
+
+def schema_validator(schema: dict[str, object]) -> Validator:
+    """Resolve local references and bundled specifications without fetching remote schemas."""
+    return jsonschema.Draft202012Validator(schema, registry=SPECIFICATIONS)
+
+
+def canonical_result_schema(schema: Mapping[str, object]) -> dict[str, object]:
+    """Check a dynamic result schema before dispatch and retain an owned JSON copy."""
+    if not isinstance(schema, Mapping):
+        raise ValueError("result_schema must be an object")
+    try:
+        wire = json_wire_object(own_json_object(schema))
+    except ValueError as exc:
+        raise ValueError(f"result_schema must be a JSON object: {exc}") from exc
+    try:
+        check_draft202012_schema(wire)
+    except jsonschema.exceptions.SchemaError as exc:
+        raise ValueError(f"result_schema is not a valid JSON schema: {exc.message}") from exc
+    return wire
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("JSON values must contain finite numbers")
+    return value
+
+
+def parse_structured_output(
+    schema: Mapping[str, object],
+    text: str,
+    *,
+    source: Literal["model reply", "child output"],
+) -> dict[str, object] | StructuredQueryParseError:
+    """Accept exactly one JSON object matching the declared schema."""
+    if not text.strip():
+        return StructuredQueryParseError(kind="invalid_json", message=f"{source} is empty")
+    try:
+        parsed = json.loads(text, parse_float=_finite_float, parse_constant=_finite_float)
+    except ValueError as exc:
+        reason = exc.msg if isinstance(exc, json.JSONDecodeError) else str(exc)
+        return StructuredQueryParseError(kind="invalid_json", message=f"{source} is not JSON: {reason}")
+    if not isinstance(parsed, dict):
+        return StructuredQueryParseError(kind="schema_violation", message="top-level JSON value must be an object")
+    try:
+        schema_validator(json_wire_object(schema)).validate(parsed)
+    except jsonschema.ValidationError as exc:
+        return StructuredQueryParseError(kind="schema_violation", message=exc.message, path=exc.json_path)
+    return parsed
 
 
 class ToolBodyValidationError(ValueError):
@@ -30,7 +85,7 @@ def validate_json_against_schema(schema: Mapping[str, object], payload: object) 
 
     Each side is wired exactly once; thin per-consumer wrappers map the error.
     """
-    jsonschema.Draft202012Validator(json_wire_object(schema), registry=Registry()).validate(json_wire_value(payload))
+    schema_validator(json_wire_object(schema)).validate(json_wire_value(payload))
 
 
 def validate_tool_body(schema: Mapping[str, object], result: ToolResult) -> dict[str, object]:

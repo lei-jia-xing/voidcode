@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from typing import Literal
 from uuid import uuid4
 
-from voidcode.sdk.json_values import own_json_object
+from voidcode.sdk.json_values import canonical_json_size, own_json_object
 from voidcode.sdk.plugin import StateScope
 from voidcode.sdk.services import (
     MAX_NOTICE_MESSAGE_CHARS,
@@ -155,7 +155,7 @@ class StateServices(ServiceLease):
         idempotency_key: str | None = None,
         role: Literal["system", "user"] = "system",
     ) -> str:
-        from ..storage.store import MAX_CONTINUATION_PAYLOAD_BYTES, StagedContinuationDraft, canonical_json
+        from ..storage.store import MAX_CONTINUATION_PAYLOAD_BYTES, StagedContinuationDraft
 
         lease = self._active_lease()
         identity = lease.identity
@@ -180,7 +180,7 @@ class StateServices(ServiceLease):
             if existing is not None:
                 return existing
             # After the dedupe return: a keyed retry names its existing row without staging anything new.
-            continuation_size = len(canonical_json(owned).encode("utf-8"))
+            continuation_size = canonical_json_size(owned)
             if continuation_size > MAX_CONTINUATION_PAYLOAD_BYTES:
                 raise ValueError(
                     f"continuation payload is {continuation_size} bytes, "

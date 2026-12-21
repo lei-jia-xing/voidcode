@@ -9,9 +9,10 @@ from tests.fixtures.core_factory import governance_host, tool_snapshot
 from voidcode.core.engine.governance import ToolGovernance, _deferred_stub
 from voidcode.core.execution import _Cursor, _Execution
 from voidcode.core.plugins import EffectiveTool, PluginRuntime
-from voidcode.core.storage.store import SessionRecord, SessionStatus, canonical_json
+from voidcode.core.storage.store import SessionRecord, SessionStatus
 from voidcode.sdk.codec import decode_tool_definition, encode_tool_definition
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.json_values import canonical_json
 from voidcode.sdk.tools import ToolDefinition, ToolEffect
 
 _DEFERRED = ToolDefinition(

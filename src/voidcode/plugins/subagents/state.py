@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from voidcode.capabilities.plugin_state import PluginStateStore
-from voidcode.sdk.child_schema import canonical_result_schema
+from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
+from voidcode.sdk.result_schema import canonical_result_schema
 from voidcode.sdk.services import StateServices
 
 from .constants import _CHILD_KEYS, SCHEMA_VERSION
@@ -103,7 +103,13 @@ class DelegationState:
 
     @classmethod
     def from_payload(cls, raw: Mapping[str, object]) -> DelegationState:
-        if raw["schema_version"] != SCHEMA_VERSION:
+        require_keys(
+            raw,
+            frozenset({"schema_version", "children", "groups"}),
+            unknown=lambda extra: f"delegation state field '{extra[0]}' is not supported",
+            missing=lambda absent: "delegation state is missing field(s): " + ", ".join(absent),
+        )
+        if type(raw["schema_version"]) is not int or raw["schema_version"] != SCHEMA_VERSION:
             raise ValueError(f"delegation state schema_version must be {SCHEMA_VERSION}, got {raw['schema_version']!r}")
         raw_children = raw["children"]
         if not isinstance(raw_children, Mapping):
@@ -148,16 +154,7 @@ class DelegationState:
 
 
 def _store(services: StateServices) -> PluginStateStore[DelegationState]:
-    """This plugin's session-state store: strict keys, typed parse, CAS save."""
-    return PluginStateStore(
-        services,
-        keys=frozenset({"schema_version", "children", "groups"}),
-        parse=DelegationState.from_payload,
-        serialize=DelegationState.to_payload,
-        empty=DelegationState,
-        unknown=lambda extra: f"delegation state field '{extra[0]}' is not supported",
-        missing=lambda absent: "delegation state is missing field(s): " + ", ".join(absent),
-    )
+    return PluginStateStore(services, parse=DelegationState.from_payload, serialize=DelegationState.to_payload, empty=DelegationState)
 
 
 def _with_children(state: DelegationState, created: Sequence[tuple[str, ChildRecord]], *, group_id: str | None) -> DelegationState:

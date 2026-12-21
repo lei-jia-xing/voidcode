@@ -117,7 +117,6 @@ class RewindRequest(SessionParams):
     before_sequence: int | None = Field(default=None, ge=1)
     through_sequence: int | None = Field(default=None, ge=0)
     new_session_id: SessionId | None = None
-    cancel_active: bool = True
     carry_summary: bool = False
     branch_summary: str | None = Field(default=None, min_length=1, max_length=4096)
 

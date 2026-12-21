@@ -209,6 +209,7 @@ class MemoryResourceReaderServices(ResourceReaderServices):
         session_id: str = "test-session",
         revision_id: str = "test-revision",
         capabilities: Sequence[ResourceSchemeCaps] = (),
+        child_snapshots: Sequence[ChildSessionSnapshot] = (),
     ) -> None:
         self._owner = owner
         self._session_state = session_state
@@ -231,6 +232,7 @@ class MemoryResourceReaderServices(ResourceReaderServices):
         self._session_id = session_id
         self._revision_id = revision_id
         self._capabilities = tuple(capabilities)
+        self._children = {snapshot.descendant.session_id: snapshot for snapshot in child_snapshots}
 
     @property
     def owner(self) -> str:
@@ -318,8 +320,7 @@ class MemoryResourceReaderServices(ResourceReaderServices):
         return _EmptyHistoryPage()
 
     def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
-        del child_session_id
-        return None
+        return self._children.get(child_session_id)
 
     def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
         return ()

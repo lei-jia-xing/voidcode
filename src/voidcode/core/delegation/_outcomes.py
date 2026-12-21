@@ -226,10 +226,7 @@ def _utf8_preview(text: str, limit: int) -> str:
     raw = text.encode("utf-8")
     if len(raw) <= limit:
         return text
-    cut = limit
-    while cut > 0 and cut < len(raw) and raw[cut] & 0xC0 == 0x80:
-        cut -= 1
-    return raw[:cut].decode("utf-8") + f"\n[preview clipped; {len(raw)} bytes total]"
+    return raw[:limit].decode("utf-8", errors="ignore") + f"\n[preview clipped; {len(raw)} bytes total]"
 
 
 def _child_run_status(

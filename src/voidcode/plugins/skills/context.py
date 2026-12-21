@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from voidcode.sdk._text import truncate_utf8
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 
 from .catalog import catalog_skill_context
 from .config import SkillsConfig
-from .limits import MAX_SKILL_CONTEXT_BYTES, truncate_utf8
+from .limits import MAX_SKILL_CONTEXT_BYTES
 from .registry import build_registry
 from .rules import build_rule_catalog, render_file_rules, render_rule_diagnostics, rulebook_prompt_context, runtime_file_rule_result
 from .state import load_rules_state
@@ -54,6 +55,6 @@ class SkillsContextProvider:
         content = truncate_utf8(
             "\n\n".join(parts),
             limit=MAX_SKILL_CONTEXT_BYTES,
-            marker="\n[skills context truncated by runtime context policy]",
+            suffix="\n[skills context truncated by runtime context policy]",
         )
         return ContextContribution(content=content, cache_scope="dynamic")

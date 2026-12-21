@@ -26,7 +26,7 @@ from voidcode.core.processes import ProcessHost
 from voidcode.core.processes._procfs import process_start_identity
 from voidcode.plugins.subagents.args import WaitArgsModel
 from voidcode.plugins.subagents.bodies import WaitBody
-from voidcode.plugins.subagents.tools import WaitTool
+from voidcode.plugins.subagents.wait_tool import WaitTool
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import (
@@ -37,17 +37,15 @@ from voidcode.sdk.resources import (
     ResourceUnavailable,
 )
 from voidcode.sdk.services import (
-    ArtifactPage,
     ChildOutcome,
-    ChildSessionSnapshot,
     DescendantNode,
     EvictedJob,
-    HistoryPageView,
     ProcessHandle,
     ProcessOutput,
     ProcessStream,
 )
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolFailure, ToolSuccess
+from voidcode.sdk.testing import MemoryResourceReaderServices
+from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolSuccess
 
 
 def _python(*lines: str) -> list[str]:
@@ -131,30 +129,15 @@ class _ScriptedExecServices(FakeServices):
         return False
 
 
-class _ReaderServices:
+class _ReaderServices(MemoryResourceReaderServices):
     """The narrow ``ResourceReaderServices`` surface a ``proc://`` reader may use, over the scripted fake."""
 
-    owner = "exec"
-
     def __init__(self, inner: _ScriptedExecServices) -> None:
+        super().__init__(owner="exec")
         self._inner = inner
 
     def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
         return self._inner.get_state(scope)
-
-    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
-        _ = offset, limit
-        raise FileNotFoundError(sha256)
-
-    def tool_definition(self, name: str) -> ToolDefinition | None:
-        _ = name
-        return None
-
-    def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
-        raise NotImplementedError(f"history for {session_id!r} is not driven ({after_sequence=}, {offset=}, {limit=})")
-
-    def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
-        raise NotImplementedError(f"snapshot for {child_session_id!r} is not driven")
 
     def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
         return tuple(

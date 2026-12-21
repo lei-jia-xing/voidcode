@@ -135,7 +135,7 @@ def test_single_oversized_label_and_parent_activity_are_readable_via_detail_page
         run_id="run-exact-id",
         label="child-start:" + '子🚀\n"\\\t' * 5000 + ":child-end",
         activity="activity-start:" + '忙碌🚀\n"\\\t' * 5000 + ":activity-end",
-        awaiting_approval=True,
+        waiting_kind="approval",
     )
     services = MonitorServices((parent, node))
     roster = ChoicesViewData.from_payload(_open(tmp_path, services, {}, invoke=invoke).data)
@@ -226,7 +226,7 @@ def test_subagent_status_view_projects_live_state_and_elapsed_time() -> None:
                     run_id="r-2",
                     label="Patcher",
                     activity="edit src/app.py",
-                    awaiting_approval=True,
+                    waiting_kind="approval",
                     elapsed_ms=3400,
                 ),
                 DescendantNode(

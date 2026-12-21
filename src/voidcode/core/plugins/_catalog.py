@@ -11,9 +11,7 @@ from collections.abc import Callable, Mapping, Sequence
 from types import MappingProxyType
 from typing import get_args
 
-import jsonschema
 from jsonschema.protocols import Validator
-from referencing import Registry
 
 from voidcode.sdk.commands import CommandDescriptor, CommandInput, PrefixEntry, PydanticCommand
 from voidcode.sdk.foreground import ForegroundContext
@@ -27,6 +25,7 @@ from voidcode.sdk.provider import (
     ModelLimitsProvider,
     StreamableTurnProvider,
 )
+from voidcode.sdk.result_schema import schema_validator
 from voidcode.sdk.tools import (
     ToolEffect,
 )
@@ -211,10 +210,6 @@ class PluginCatalog(PluginState):
             _check_arity(plugin_instance.prepare_deactivate, 4, f"Plugin {plugin_id} prepare_deactivate callback")
         if plugin_instance.prepare_fork is not None:
             _check_arity(plugin_instance.prepare_fork, 2, f"Plugin {plugin_id} prepare_fork callback")
-        if plugin_instance.inspect_fork_effects is not None:
-            _check_arity(plugin_instance.inspect_fork_effects, 1, f"Plugin {plugin_id} inspect_fork_effects callback")
-        if plugin_instance.settle_fork_effects is not None:
-            _check_arity(plugin_instance.settle_fork_effects, 1, f"Plugin {plugin_id} settle_fork_effects callback")
         for query in plugin_instance.queries:
             if query.name in self._queries:
                 raise ValueError(f"Duplicate query name registered across plugins: {query.name}")
@@ -271,12 +266,12 @@ class PluginCatalog(PluginState):
                     raise ValueError(f"Command {desc.name} entry argument must name a declared string property")
             if desc.argument_schema:
                 schema_json = json_wire_object(desc.argument_schema)
-                self._command_validators[desc.name] = jsonschema.Draft202012Validator(schema_json, registry=Registry())
+                self._command_validators[desc.name] = schema_validator(schema_json)
                 prep_schema = dict(schema_json)
                 # Preparation validates supplied keys/types only: invocation-required
                 # fields stay missing until the real submit, so bare forms keep opening.
                 prep_schema.pop("required", None)
-                self._command_prep_validators[desc.name] = jsonschema.Draft202012Validator(prep_schema, registry=Registry())
+                self._command_prep_validators[desc.name] = schema_validator(prep_schema)
             else:
                 self._command_validators[desc.name] = None
                 self._command_prep_validators[desc.name] = None

@@ -339,10 +339,6 @@ class ElicitationBridge:
             self._terminal_error = exc
             self._cond.notify_all()
 
-    def current_pending(self) -> PendingElicitation | None:
-        with self._cond:
-            return self._pending
-
     def has_pending_elicitation(self) -> bool:
         with self._cond:
             return self._pending is not None

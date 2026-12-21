@@ -17,7 +17,6 @@ from mcp.types import BlobResourceContents, ListResourcesResult, ReadResourceRes
 
 import voidcode.plugins.mcp._resources as resource_module
 import voidcode.plugins.mcp._session as session_module
-import voidcode.plugins.mcp.mcp_manager as manager_module
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.png import rgb_png
 from voidcode.plugins.mcp import _mcp_config
@@ -175,7 +174,7 @@ def test_repeated_resource_cursor_is_an_in_flight_failure(monkeypatch: pytest.Mo
 
 
 def test_resource_page_cap_is_an_in_flight_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(manager_module, "_MAX_DISCOVERY_PAGES", 2)
+    monkeypatch.setattr(session_module, "_MAX_DISCOVERY_PAGES", 2)
 
     class Session:
         def __init__(self) -> None:
@@ -213,7 +212,7 @@ def test_resource_list_failure_after_page_one_is_not_misclassified_as_pre_send(m
         manager.shutdown()
 
 
-@pytest.mark.parametrize("cap_name", ["MAX_DISCOVERY_RESOURCES", "MAX_RESOURCE_METADATA_BYTES"])
+@pytest.mark.parametrize("cap_name", ["_MAX_DISCOVERY_ITEMS", "_MAX_DISCOVERY_METADATA_BYTES"])
 def test_resource_count_and_metadata_caps_fail_visibly(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cap_name: str) -> None:
     monkeypatch.setattr(session_module, cap_name, 1)
 

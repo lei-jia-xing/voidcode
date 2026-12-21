@@ -157,6 +157,22 @@ def test_discovery_persists_tools_and_prompts_for_passive_restore(tmp_path: Path
     assert contributions[0].tool.definition.input_schema == {"type": "object"}
 
 
+def test_cached_prompt_cannot_silently_drop_invalid_argument_metadata(tmp_path: Path) -> None:
+    manager = Manager()
+    services = Services()
+    McpDiscoverTool(manager=manager).invoke(ToolCall("mcp_discover", {}), context=_context(tmp_path), services=services)
+    assert services.state is not None
+    reference = services.state["surface_artifact"]
+    assert isinstance(reference, dict)
+    document = json.loads(services.artifacts[reference["sha256"]])
+    document["servers"]["demo"]["prompts"][0]["arguments"] = [{"name": "path", "title": 7}]
+    artifact = services.spill_artifact(json.dumps(document), media_type="application/json")
+    services.replace_state({**services.state, "surface_artifact": artifact.as_payload()}, services.version)
+    manager.surface = McpCachedSurface()
+    with pytest.raises(ValueError, match="prompt argument title"):
+        mcp_tool_source(manager)(_context(tmp_path), services)
+
+
 def test_cached_safety_payload_preserves_tolerant_decode_and_source_error(tmp_path: Path) -> None:
     manager = Manager()
     services = Services()

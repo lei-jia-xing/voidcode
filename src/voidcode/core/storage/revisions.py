@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from ...sdk.hooks import ObservedFactKind
+from ...sdk.json_values import canonical_json
 from ..events import EventType
 from ._database import _ConnectionStore
 from ._values import (
@@ -15,7 +16,6 @@ from ._values import (
     SessionStatus,
     StagedStateUpdate,
     StoreConflict,
-    canonical_json,
 )
 from .recovery import recover_run_locked
 from .session_queries import read_session

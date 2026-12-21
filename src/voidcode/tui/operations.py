@@ -31,6 +31,8 @@ from voidcode.sdk.views import PluginViewDescriptor
 from .events import (
     AbortToken,
     CommandInputReadyEvent,
+    CompletionEvent,
+    CompletionFailure,
     CopySnippetsFailedEvent,
     CopySnippetsLoadedEvent,
     FollowupsLoadedEvent,
@@ -43,11 +45,9 @@ from .events import (
     ModelChoicesLoadedEvent,
     ModelSwitchDoneEvent,
     NoticeEvent,
-    PathCompletionEvent,
     PermissionRevokedEvent,
     PermissionsFailedEvent,
     PermissionsLoadedEvent,
-    ResourceCompletionEvent,
     ResourcePreviewEvent,
     RewindFilePreviewEvent,
     RewindPointsFailedEvent,
@@ -84,91 +84,36 @@ class _ClientQueryTransport:
         return self._client.complete_paths(self._session_id, dict(arguments or {}))
 
 
-def complete_paths(
+def complete(
     client: SessionClient,
     *,
     session_id: str,
     generation: int,
-    request_id: int,
-    request: PathCompletionRequest,
+    request: PathCompletionRequest | str,
     token: AbortToken,
-    target_range: tuple[int, int],
-    draft: str,
-    cursor: int,
-) -> PathCompletionEvent:
-    """Ask the server-side files query; never fall back to local directory reads."""
-    result: PathCompletionResult | None = None
-    failure: Literal["unavailable", "contract", "error"] | None = None
-    error: str | None = None
+) -> CompletionEvent:
+    """Ask for workspace paths or resource URIs using their respective wire contracts."""
+    result: PathCompletionResult | ResourceCompletionResult | CompletionFailure
     try:
-        transport = _ClientQueryTransport(client, session_id)
-        result = PATH_COMPLETION.ask(transport, request)
-        assert result is not None  # nullable=False contract: a None answer raises in ask
-        if not result.entries and request.mode == "prefix" and request.query:
-            # Fuzzy is an opt-in rescue, never a replacement: prefix matches
-            # always win, and only an empty prefix round searches by subsequence.
-            fuzzy = PATH_COMPLETION.ask(transport, request.model_copy(update={"mode": "fuzzy"}))
-            assert fuzzy is not None  # nullable=False contract: a None answer raises in ask
-            if fuzzy.entries:
-                result = fuzzy
-    except QueryUnavailable as exc:
-        failure, error = "unavailable", str(exc)
-    except QueryContractError as exc:
-        failure, error = "contract", str(exc)
+        if isinstance(request, str):
+            limit = 50
+            raw = client.complete_resources(session_id, request, limit=limit)
+            result = ResourceCompletionResult.from_payload(raw, expected_query=request, limit=limit)
+        else:
+            transport = _ClientQueryTransport(client, session_id)
+            paths = PATH_COMPLETION.ask(transport, request)
+            assert paths is not None  # The list query rejects null answers.
+            if not paths.entries and request.query and request.mode == "prefix" and not token.aborted:
+                paths = PATH_COMPLETION.ask(transport, request.model_copy(update={"mode": "fuzzy"}))
+                assert paths is not None
+            result = paths
+    except (QueryUnavailable, ResourceUnavailable, ResourceUnsupported) as exc:
+        result = CompletionFailure("unavailable", str(exc))
+    except (QueryContractError, ResourceContractError) as exc:
+        result = CompletionFailure("contract", str(exc))
     except Exception as exc:
-        failure, error = "error", str(exc)
-    return PathCompletionEvent(
-        token=token,
-        request_id=request_id,
-        target_range=target_range,
-        draft=draft,
-        cursor=cursor,
-        result=result,
-        failure=failure,
-        error=error,
-        session_id=session_id,
-        generation=generation,
-    )
-
-
-def complete_resources(
-    client: SessionClient,
-    *,
-    session_id: str,
-    generation: int,
-    request_id: int,
-    query: str,
-    limit: int,
-    token: AbortToken,
-    target_range: tuple[int, int],
-    draft: str,
-    cursor: int,
-) -> ResourceCompletionEvent:
-    """Ask the server-side resource completion surface for ``local://``, ``artifact://``, or ``skill://``."""
-    result: ResourceCompletionResult | None = None
-    failure: Literal["unavailable", "contract", "error"] | None = None
-    error: str | None = None
-    try:
-        raw = client.complete_resources(session_id, query, limit=limit)
-        result = ResourceCompletionResult.from_payload(raw, expected_query=query, limit=limit)
-    except (ResourceUnavailable, ResourceUnsupported) as exc:
-        failure, error = "unavailable", str(exc)
-    except ResourceContractError as exc:
-        failure, error = "contract", str(exc)
-    except Exception as exc:
-        failure, error = "error", str(exc)
-    return ResourceCompletionEvent(
-        token=token,
-        request_id=request_id,
-        target_range=target_range,
-        draft=draft,
-        cursor=cursor,
-        result=result,
-        failure=failure,
-        error=error,
-        session_id=session_id,
-        generation=generation,
-    )
+        result = CompletionFailure("error", str(exc))
+    return CompletionEvent(token=token, result=result, session_id=session_id, generation=generation)
 
 
 def preview_resource(
@@ -176,7 +121,6 @@ def preview_resource(
     *,
     session_id: str,
     generation: int,
-    request_id: int,
     uri: str,
     token: AbortToken,
 ) -> ResourcePreviewEvent:
@@ -191,7 +135,6 @@ def preview_resource(
         error = str(exc)
     return ResourcePreviewEvent(
         token=token,
-        request_id=request_id,
         uri=uri,
         preview=preview,
         error=error,
@@ -341,14 +284,13 @@ def prepare_rewind(
     expected_revision: str = "",
     carry_summary: bool = False,
 ) -> RewindFilePreviewEvent | SessionRewoundEvent | SessionRewindFailedEvent:
-    """Preview causal cascade effects and workspace file changes before forking when present."""
+    """Preview state actions, external effects, active source-branch work, and tracked file changes before forking."""
     try:
         plan = client.rewind_plan(session_id, before_sequence=before_sequence)
     except Exception as exc:
         return SessionRewindFailedEvent(error=str(exc), session_id=session_id, generation=generation)
 
     eff = plan.effects
-    child_cuts = {child.source_child_id: child.through_sequence for child in eff.forked_children}
     target_before = before_sequence if before_sequence is not None else plan.rewound_user_sequence
     target_through = plan.through_sequence
 
@@ -367,10 +309,7 @@ def prepare_rewind(
                 preview = client.invoke_command(
                     session_id,
                     "snapshots.preview",
-                    {
-                        "through_sequence": target_through,
-                        **({"child_cuts": child_cuts} if child_cuts else {}),
-                    },
+                    {"through_sequence": target_through},
                     expected_revision=expected_revision,
                 )
                 if preview.status == "ok" and isinstance(preview.data, Mapping):
@@ -380,25 +319,23 @@ def prepare_rewind(
                     if type(raw_actionable) is int:
                         actionable = raw_actionable
         except Exception:
-            # Preview failure must never block conversation/cascade /rewind fallback.
+            # Preview failure must never block conversation /rewind fallback.
             preview_data = {}
             presentation = None
 
-    has_cascade_or_risks = bool(
-        eff.forked_children
-        or eff.pruned_children
-        or eff.cancelled_children
-        or eff.cancelled_processes
+    has_plan_warnings = bool(
+        eff.source_active_children
+        or eff.source_active_processes
         or eff.irreversible_effects
         or any(action.action != "restored" for action in eff.state_actions)
     )
-    if (actionable > 0 or has_cascade_or_risks) and target_before is not None:
+    if (actionable > 0 or has_plan_warnings) and target_before is not None:
         return RewindFilePreviewEvent(
             before_sequence=target_before,
             through_sequence=target_through,
             preview_data=preview_data,
             presentation=presentation,
-            plan=plan if has_cascade_or_risks else None,
+            plan=plan if has_plan_warnings else None,
             carry_summary=carry_summary,
             session_id=session_id,
             generation=generation,

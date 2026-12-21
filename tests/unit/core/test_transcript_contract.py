@@ -7,8 +7,9 @@ import pytest
 
 from voidcode.core.plugins import LeaseContext, LeaseIdentity, PluginRuntime
 from voidcode.core.services import RuntimeServices
-from voidcode.core.storage.store import SessionStatus, StoredEvent, canonical_json
+from voidcode.core.storage.store import SessionStatus, StoredEvent
 from voidcode.core.transcript import transcript_entry
+from voidcode.sdk.json_values import canonical_json
 from voidcode.sdk.provider import ProviderMessage
 from voidcode.sdk.transcript import TranscriptPage, TranscriptTool
 

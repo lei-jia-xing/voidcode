@@ -16,9 +16,8 @@ from voidcode.config import dumps_toml
 from voidcode.core.delegation import DelegationManager
 from voidcode.core.engine import Core
 from voidcode.core.events import EventType
-from voidcode.core.storage.store import canonical_json
 from voidcode.sdk.child_schema import DELIVERY_SENTENCE
-from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.json_values import canonical_json, json_wire_object
 
 _SCHEMA = {
     "type": "object",

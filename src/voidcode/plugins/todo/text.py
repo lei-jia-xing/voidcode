@@ -5,6 +5,8 @@ from __future__ import annotations
 import html
 from collections.abc import Sequence
 
+from voidcode.sdk._text import truncate_utf8
+
 from . import limits
 
 TODO_TEXT_TRUNCATION_SUFFIX = "\n... [todo list truncated]"
@@ -12,18 +14,6 @@ TODO_TEXT_TRUNCATION_SUFFIX = "\n... [todo list truncated]"
 
 def utf8_len(value: str) -> int:
     return len(value.encode("utf-8"))
-
-
-def truncate_utf8(value: str, limit: int, *, suffix: str = "") -> str:
-    """Cut UTF-8 text to at most ``limit`` bytes without splitting a code point."""
-    raw = value.encode("utf-8")
-    if len(raw) <= limit:
-        return value
-    marker = suffix.encode("utf-8")
-    if len(marker) >= limit:
-        return marker[:limit].decode("utf-8", errors="ignore")
-    budget = limit - len(marker)
-    return raw[:budget].decode("utf-8", errors="ignore") + suffix
 
 
 def require_text_bytes(value: str, *, field: str, limit: int) -> str:

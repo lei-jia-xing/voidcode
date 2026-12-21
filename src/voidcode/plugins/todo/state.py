@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from voidcode.capabilities.plugin_state import PluginStateStore
+from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
 from voidcode.sdk.services import StateServices
 
 from . import limits, text
@@ -43,10 +43,12 @@ class TodoState:
 
     @classmethod
     def from_payload(cls, raw: Mapping[str, object]) -> TodoState:
-        required = ("schema_version", "revision", "phases", "reminders")
-        missing = [key for key in required if key not in raw]
-        if missing:
-            raise ValueError(f"todo state is missing field '{missing[0]}'")
+        require_keys(
+            raw,
+            frozenset({"schema_version", "revision", "phases", "reminders"}),
+            unknown=lambda extra: f"todo state field '{extra[0]}' is not supported",
+            missing=lambda absent: f"todo state is missing field '{absent[0]}'",
+        )
         if type(raw["schema_version"]) is not int or raw["schema_version"] != SCHEMA_VERSION:
             raise ValueError(f"todo state schema_version must be {SCHEMA_VERSION}, got {raw['schema_version']!r}")
         revision = raw["revision"]
@@ -249,13 +251,4 @@ def todo_event_payload(*, phases: Sequence[TodoPhase], revision: int) -> dict[st
 
 
 def _store(services: StateServices) -> PluginStateStore[TodoState]:
-    """This plugin's session-state store: strict keys, typed parse, CAS save."""
-    return PluginStateStore(
-        services,
-        keys=frozenset({"schema_version", "revision", "phases", "reminders"}),
-        parse=TodoState.from_payload,
-        serialize=TodoState.to_payload,
-        empty=TodoState,
-        unknown=lambda extra: f"todo state field '{extra[0]}' is not supported",
-        missing=lambda absent: "todo state is missing field(s): " + ", ".join(absent),
-    )
+    return PluginStateStore(services, parse=TodoState.from_payload, serialize=TodoState.to_payload, empty=TodoState)

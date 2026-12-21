@@ -13,6 +13,7 @@ import sqlite3
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
+from voidcode.sdk.json_values import canonical_json
 from voidcode.sdk.services.common import SQLITE_INT_MAX
 
 from ..events import CHILD_MESSAGE_OWNER, EventType
@@ -34,7 +35,6 @@ from ._values import (
     StoreConflict,
     StoredEvent,
     UnknownContinuation,
-    canonical_json,
 )
 from .session_queries import read_session
 from .writes import insert_session_event_locked
@@ -44,7 +44,7 @@ _CHILD_EVENT_SOURCES: tuple[str, str] = ("core", f"plugin.{CHILD_MESSAGE_OWNER}"
 
 @dataclass(frozen=True, slots=True)
 class _ChildQuestion:
-    logical_child_id: str
+    child_session_id: str
     message_id: str
     parent_seq: int | None
     child_seq: int | None
@@ -81,17 +81,17 @@ def _read_child_questions_locked(connection: sqlite3.Connection, session_id: str
         """,
         (session_id, EventType.CONTINUATION_STARTED.value, *_CHILD_EVENT_SOURCES),
     ).fetchall()
-    for parent_seq, message_id, logical_child_id, child_seq in event_rows:
+    for parent_seq, message_id, child_session_id, child_seq in event_rows:
         if not isinstance(message_id, str) or not message_id:
             raise StoreConflict(f"committed child question at sequence {parent_seq} has no message identity")
-        if not isinstance(logical_child_id, str) or not logical_child_id:
+        if not isinstance(child_session_id, str) or not child_session_id:
             raise StoreConflict(f"child question {message_id!r} has no child identity")
         if message_id in seen_ids:
             continue
         seen_ids.add(message_id)
         questions.append(
             _ChildQuestion(
-                logical_child_id=logical_child_id,
+                child_session_id=child_session_id,
                 message_id=message_id,
                 parent_seq=int(parent_seq),
                 child_seq=int(child_seq) if type(child_seq) is int and child_seq >= 0 else None,
@@ -114,15 +114,15 @@ def _read_child_questions_locked(connection: sqlite3.Connection, session_id: str
         """,
         (session_id, CHILD_MESSAGE_OWNER),
     ).fetchall()
-    for message_id, q_run_id, logical_child_id, child_seq in pending_rows:
+    for message_id, q_run_id, child_session_id, child_seq in pending_rows:
         if message_id in seen_ids:
             continue
-        if not isinstance(logical_child_id, str) or not logical_child_id:
+        if not isinstance(child_session_id, str) or not child_session_id:
             raise StoreConflict(f"child question {message_id!r} has no child identity")
         seen_ids.add(message_id)
         questions.append(
             _ChildQuestion(
-                logical_child_id=logical_child_id,
+                child_session_id=child_session_id,
                 message_id=str(message_id),
                 parent_seq=None,
                 child_seq=int(child_seq) if type(child_seq) is int and child_seq >= 0 else None,
@@ -132,8 +132,8 @@ def _read_child_questions_locked(connection: sqlite3.Connection, session_id: str
     return questions
 
 
-def _read_child_resolutions_locked(connection: sqlite3.Connection, physical_child_id: str) -> tuple[set[str], int, set[str]]:
-    """Return ``(answered_message_ids, max_terminal_seq, terminal_run_ids)`` for one physical child."""
+def _read_child_resolutions_locked(connection: sqlite3.Connection, child_session_id: str) -> tuple[set[str], int, set[str]]:
+    """Return ``(answered_message_ids, max_terminal_seq, terminal_run_ids)`` for one child."""
     answered: set[str] = set()
     for (raw_ids,) in connection.execute(
         """
@@ -145,7 +145,7 @@ def _read_child_resolutions_locked(connection: sqlite3.Connection, physical_chil
           AND json_extract(payload_json, '$.payload.kind') = 'child_followup'
           AND json_type(payload_json, '$.payload.answered_question_ids') = 'array'
         """,
-        (physical_child_id, EventType.CONTINUATION_STARTED.value, *_CHILD_EVENT_SOURCES),
+        (child_session_id, EventType.CONTINUATION_STARTED.value, *_CHILD_EVENT_SOURCES),
     ).fetchall():
         answered.update(_decode_string_list(raw_ids))
     for (raw_ids,) in connection.execute(
@@ -156,7 +156,7 @@ def _read_child_resolutions_locked(connection: sqlite3.Connection, physical_chil
           AND json_extract(payload_json, '$.kind') = 'child_followup'
           AND json_type(payload_json, '$.answered_question_ids') = 'array'
         """,
-        (physical_child_id, CHILD_MESSAGE_OWNER),
+        (child_session_id, CHILD_MESSAGE_OWNER),
     ).fetchall():
         answered.update(_decode_string_list(raw_ids))
 
@@ -169,7 +169,7 @@ def _read_child_resolutions_locked(connection: sqlite3.Connection, physical_chil
         WHERE session_id = ? AND event_type IN (?, ?, ?)
         """,
         (
-            physical_child_id,
+            child_session_id,
             EventType.CHILD_YIELDED.value,
             EventType.RUN_FAILED.value,
             EventType.RUN_INTERRUPTED.value,
@@ -188,11 +188,10 @@ def _read_child_resolutions_locked(connection: sqlite3.Connection, physical_chil
 def _read_parent_closed_child_seqs_locked(
     connection: sqlite3.Connection,
     session_id: str,
-    bindings: Mapping[str, str],
 ) -> dict[str, int]:
     """Latest parent sequence where each child finished with yield/failure/cancel (legacy fallback)."""
     closed_seq: dict[str, int] = {}
-    for seq, logical_child_id, status, accepted_yield in connection.execute(
+    for seq, child_session_id, status, accepted_yield in connection.execute(
         """
         SELECT
             sequence,
@@ -204,13 +203,12 @@ def _read_parent_closed_child_seqs_locked(
         """,
         (session_id, EventType.CHILD_FINISHED.value),
     ).fetchall():
-        if not isinstance(logical_child_id, str) or not logical_child_id:
+        if not isinstance(child_session_id, str) or not child_session_id:
             continue
         if accepted_yield == "true" or status in ("failed", "cancelled"):
-            physical_id = bindings.get(logical_child_id, logical_child_id)
             seq_int = int(seq)
-            if seq_int > closed_seq.get(physical_id, 0):
-                closed_seq[physical_id] = seq_int
+            if seq_int > closed_seq.get(child_session_id, 0):
+                closed_seq[child_session_id] = seq_int
     return closed_seq
 
 
@@ -247,33 +245,37 @@ class _ContinuationsMixin(_ConnectionStore):
             return tuple(continuation_id for (continuation_id,) in rows)
 
     def unanswered_child_questions(self, session_id: str) -> tuple[tuple[str, str], ...]:
-        """Compute unanswered ``(physical_child_id, message_id)`` pairs from committed messages."""
+        """Compute unanswered ``(child_session_id, message_id)`` pairs for direct children of ``session_id``."""
         with self._lock:
             self._check_open()
             with self._atomic(immediate=False):
                 questions = _read_child_questions_locked(self._connection, session_id)
                 if not questions:
                     return ()
-                bindings = {
-                    str(logical): str(physical)
-                    for logical, physical in self._connection.execute(
-                        "SELECT logical_child_id, physical_child_id FROM session_child_bindings WHERE parent_session_id = ?",
+                # Copied events in a rewound fork still mention pre-rewind children owned by the
+                # source branch; ignore any child whose parent_session_id is not this session.
+                owned_children = {
+                    str(child_id)
+                    for (child_id,) in self._connection.execute(
+                        "SELECT session_id FROM sessions WHERE parent_session_id = ?",
                         (session_id,),
                     ).fetchall()
                 }
+                owned_questions = [q for q in questions if q.child_session_id in owned_children]
+                if not owned_questions:
+                    return ()
                 resolutions = {
-                    physical_id: _read_child_resolutions_locked(self._connection, physical_id)
-                    for physical_id in {bindings.get(q.logical_child_id, q.logical_child_id) for q in questions}
+                    child_id: _read_child_resolutions_locked(self._connection, child_id) for child_id in {q.child_session_id for q in owned_questions}
                 }
                 parent_closed = (
-                    _read_parent_closed_child_seqs_locked(self._connection, session_id, bindings)
-                    if any(q.child_seq is None and q.parent_seq is not None for q in questions)
+                    _read_parent_closed_child_seqs_locked(self._connection, session_id)
+                    if any(q.child_seq is None and q.parent_seq is not None for q in owned_questions)
                     else {}
                 )
                 unresolved: list[tuple[str, str]] = []
-                for question in questions:
-                    physical_id = bindings.get(question.logical_child_id, question.logical_child_id)
-                    answered_ids, max_terminal_seq, terminal_runs = resolutions[physical_id]
+                for question in owned_questions:
+                    child_id = question.child_session_id
+                    answered_ids, max_terminal_seq, terminal_runs = resolutions[child_id]
                     if question.message_id in answered_ids:
                         continue
                     if question.child_seq is not None:
@@ -282,9 +284,9 @@ class _ContinuationsMixin(_ConnectionStore):
                     else:
                         if question.run_id is not None and question.run_id in terminal_runs:
                             continue
-                        if question.parent_seq is not None and parent_closed.get(physical_id, 0) > question.parent_seq:
+                        if question.parent_seq is not None and parent_closed.get(child_id, 0) > question.parent_seq:
                             continue
-                    unresolved.append((physical_id, question.message_id))
+                    unresolved.append((child_id, question.message_id))
                 return tuple(unresolved)
 
     def child_wait_registrations(self, child_session_ids: Sequence[str]) -> tuple[tuple[SessionRecord, tuple[str, ...]], ...]:

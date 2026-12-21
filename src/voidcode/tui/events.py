@@ -243,32 +243,18 @@ class InvokeAcceptedEvent(TuiEvent):
     overlay: InteractiveOverlay | None
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class PathCompletionEvent(TuiEvent):
-    """One async workspace query reply, tagged with the draft it was asked for."""
-
-    token: AbortToken
-    request_id: int
-    target_range: tuple[int, int]
-    draft: str
-    cursor: int
-    result: PathCompletionResult | None
-    failure: Literal["unavailable", "contract", "error"] | None = None
-    error: str | None = None
+@dataclass(frozen=True, slots=True)
+class CompletionFailure:
+    kind: Literal["unavailable", "contract", "error"]
+    message: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ResourceCompletionEvent(TuiEvent):
-    """One async ``@local://`` / ``@artifact://`` / ``@skill://`` completion reply."""
+class CompletionEvent(TuiEvent):
+    """The token identifies the controller's original draft and replacement range."""
 
     token: AbortToken
-    request_id: int
-    target_range: tuple[int, int]
-    draft: str
-    cursor: int
-    result: ResourceCompletionResult | None
-    failure: Literal["unavailable", "contract", "error"] | None = None
-    error: str | None = None
+    result: PathCompletionResult | ResourceCompletionResult | CompletionFailure
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -276,7 +262,6 @@ class ResourcePreviewEvent(TuiEvent):
     """One async detail-preview reply for a highlighted ``@`` resource candidate."""
 
     token: AbortToken
-    request_id: int
     uri: str
     preview: ResourcePreview | None
     error: str | None = None
@@ -563,8 +548,7 @@ type TuiFrame = (
     | GateAcceptedEvent
     | DecisionDoneEvent
     | InvokeAcceptedEvent
-    | PathCompletionEvent
-    | ResourceCompletionEvent
+    | CompletionEvent
     | ResourcePreviewEvent
     | RunStatusEvent
     | CancelDoneEvent

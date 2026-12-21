@@ -34,11 +34,10 @@ class _RewindStubClient(StubClient):
         before_sequence: int | None = None,
         through_sequence: int | None = None,
         new_session_id: str | None = None,
-        cancel_active: bool = True,
         carry_summary: bool = False,
         branch_summary: str | None = None,
     ) -> RewindReceipt:
-        _ = (through_sequence, new_session_id, cancel_active, carry_summary, branch_summary)
+        _ = (through_sequence, new_session_id, carry_summary, branch_summary)
         self.rewind_calls.append((session_id, before_sequence))
         if before_sequence is None:
             target = self._points[-1]
@@ -269,7 +268,6 @@ def test_rewind_read_only_network_skips_warning_modal_and_renders_dim_note() -> 
             before_sequence: int | None = None,
             through_sequence: int | None = None,
             new_session_id: str | None = None,
-            cancel_active: bool = True,
             carry_summary: bool = False,
             branch_summary: str | None = None,
         ) -> RewindReceipt:
@@ -278,7 +276,6 @@ def test_rewind_read_only_network_skips_warning_modal_and_renders_dim_note() -> 
                 before_sequence=before_sequence,
                 through_sequence=through_sequence,
                 new_session_id=new_session_id,
-                cancel_active=cancel_active,
                 carry_summary=carry_summary,
                 branch_summary=branch_summary,
             )
@@ -295,7 +292,7 @@ def test_rewind_read_only_network_skips_warning_modal_and_renders_dim_note() -> 
         external_reads=(IrreversibleEffectSummary(session_id="orig", tool_name="web_search", effects=("network_read",), count=1),)
     )
     stub = _ReadOnlyNetStub(net_only)
-    # No files/children/irreversible mutations -> prepare_rewind fast-paths without a warning dialog!
+    # No files/active work/irreversible mutations -> prepare_rewind fast-paths without a warning dialog!
     ev = prepare_rewind(stub, session_id="orig", generation=0, before_sequence=1, check_snapshots=False, expected_revision="rev-1")
     assert isinstance(ev, SessionRewoundEvent)
 
@@ -324,3 +321,23 @@ def test_rewind_read_only_network_skips_warning_modal_and_renders_dim_note() -> 
     overlay_text = repr(overlay.view.root)
     assert "Read-only external lookups (unaffected by rewind): web_search (x1)" in overlay_text
     assert "Irreversible External Side Effects" not in overlay_text
+
+    # Active work on source branch triggers preview warning and post-rewind reminder without cancelling.
+    active_summary = RewindEffectSummary(source_active_children=("child-1",), source_active_processes=("proc-1",))
+    active_stub = _ReadOnlyNetStub(active_summary)
+    active_terminal = StubTerminal(width=100, height=24)
+    active_app = CoreTuiApp(active_stub, session_id="orig", terminal=active_terminal)
+    active_ev = prepare_rewind(active_stub, session_id="orig", generation=0, before_sequence=1, check_snapshots=False, expected_revision="rev-1")
+    assert isinstance(active_ev, RewindFilePreviewEvent)
+    active_app._present_rewind_file_preview(active_ev)
+    active_overlay = active_app.active_overlay
+    assert isinstance(active_overlay, InteractiveUiOverlay)
+    assert "Source branch still has active work (unaffected by rewind): 1 subagent(s), 1 process(es)" in repr(active_overlay.view.root)
+    done_ev = SessionRewoundEvent(
+        receipt=active_stub.rewind("orig", before_sequence=1),
+        session_id="orig",
+        generation=0,
+    )
+    active_app.event_queue.put(done_ev)
+    settle_app(active_app)
+    assert "still has active work: 1 subagent(s), 1 process(es)" in plain_rows(active_terminal.committed)

@@ -6,7 +6,6 @@ import hashlib
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
 
 import pytest
 
@@ -31,16 +30,11 @@ from voidcode.plugins.subagents.state import (
     DelegationState,
     _store,
 )
-from voidcode.plugins.subagents.tools import (
-    TASK_BATCH_DESCRIPTION,
-    TASK_DESCRIPTION,
-    TaskBatchTool,
-    TaskTool,
-)
+from voidcode.plugins.subagents.task_batch_tool import TASK_BATCH_DESCRIPTION, TaskBatchTool
+from voidcode.plugins.subagents.task_tool import TASK_DESCRIPTION, TaskTool
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.resources import ResourcePage, ResourceProcessStatus, ResourceReadCaller, ResourceReadRequest
+from voidcode.sdk.resources import ResourcePage, ResourceReadCaller, ResourceReadRequest
 from voidcode.sdk.services import (
-    ArtifactPage,
     BudgetExhaustion,
     ChildOutcome,
     ChildSendReceipt,
@@ -48,51 +42,10 @@ from voidcode.sdk.services import (
     ChildSpawnIncomplete,
     DescendantNode,
     EventView,
-    EvictedJob,
-    HistoryPageView,
-    ProcessOutput,
     TerminalRunCapture,
 )
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
-
-
-class _ReaderServices:
-    """The narrow ``ResourceReaderServices`` surface an ``agent://`` reader may use."""
-
-    owner = "subagents"
-
-    def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
-        _ = scope
-        return None, 0
-
-    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
-        raise FileNotFoundError(sha256)
-
-    def tool_definition(self, name: str) -> ToolDefinition | None:
-        _ = name
-        return None
-
-    def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
-        raise NotImplementedError(f"history for {session_id!r} is not driven ({after_sequence=}, {offset=}, {limit=})")
-
-    def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
-        raise NotImplementedError(f"snapshot for {child_session_id!r} is not driven")
-
-    def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
-        return ()
-
-    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
-        return ()
-
-    def read_process_output(
-        self,
-        process_id: str,
-        *,
-        stream: Literal["stdout", "stderr"] = "stdout",
-        offset: int = 0,
-        limit: int = 65536,
-    ) -> ProcessOutput:
-        raise NotImplementedError(f"process output for {process_id!r} is not driven ({stream=}, {offset=}, {limit=})")
+from voidcode.sdk.testing import MemoryArtifactStore, MemoryResourceReaderServices
+from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
 
 
 def _context(
@@ -834,8 +787,8 @@ def test_structured_validation_refuses_full_output_above_the_byte_cap(tmp_path: 
 
 
 def test_agent_reader_shows_only_the_publication_run_own_errors(tmp_path: Path) -> None:
-    services = FakeServices()
-    reference = services.spill_artifact("published findings", media_type="text/plain; charset=utf-8")
+    artifacts = MemoryArtifactStore()
+    reference = artifacts.spill_artifact("published findings", media_type="text/plain; charset=utf-8")
     history_cause = "HistoryStoreError: snapshot write failed"
     snapshot = ChildSessionSnapshot(
         descendant=DescendantNode(
@@ -856,18 +809,12 @@ def test_agent_reader_shows_only_the_publication_run_own_errors(tmp_path: Path) 
         ),
     )
 
-    class _AgentServices(_ReaderServices):
-        def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
-            assert child_session_id == "child-1"
-            return snapshot
-
-        def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
-            return services.read_artifact(sha256, offset=offset, limit=limit)
+    reader = MemoryResourceReaderServices(owner="subagents", child_snapshots=(snapshot,), artifacts=artifacts)
 
     page = read_agent_resource(
         ResourceReadRequest(uri="agent://child-1"),
         ResourceReadCaller(session_id="session-1", workspace=tmp_path, revision_id="rev-1", run_id="run-1"),
-        _AgentServices(),
+        reader,
     )
 
     assert page is not None
@@ -885,8 +832,8 @@ def test_agent_reader_shows_only_the_publication_run_own_errors(tmp_path: Path) 
 
 
 def test_agent_reader_surfaces_exact_terminal_capture_without_conflating_output(tmp_path: Path) -> None:
-    services = FakeServices()
-    reference = services.spill_artifact("published findings", media_type="text/plain; charset=utf-8")
+    artifacts = MemoryArtifactStore()
+    reference = artifacts.spill_artifact("published findings", media_type="text/plain; charset=utf-8")
     cause = "ArtifactStoreError: quota exceeded"
     snapshot = ChildSessionSnapshot(
         descendant=DescendantNode(
@@ -916,18 +863,12 @@ def test_agent_reader_surfaces_exact_terminal_capture_without_conflating_output(
         ),
     )
 
-    class _AgentServices(_ReaderServices):
-        def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
-            assert child_session_id == "child-1"
-            return snapshot
-
-        def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
-            return services.read_artifact(sha256, offset=offset, limit=limit)
+    reader = MemoryResourceReaderServices(owner="subagents", child_snapshots=(snapshot,), artifacts=artifacts)
 
     page = read_agent_resource(
         ResourceReadRequest(uri="agent://child-1"),
         ResourceReadCaller(session_id="session-1", workspace=tmp_path, revision_id="rev-1", run_id="run-1"),
-        _AgentServices(),
+        reader,
     )
 
     assert page is not None
@@ -962,15 +903,12 @@ def test_agent_reader_reports_a_non_completed_terminal_run_without_eligible_outp
         ),
     )
 
-    class _AgentServices(_ReaderServices):
-        def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
-            assert child_session_id == "child-1"
-            return snapshot
+    reader = MemoryResourceReaderServices(owner="subagents", child_snapshots=(snapshot,))
 
     page = read_agent_resource(
         ResourceReadRequest(uri="agent://child-1"),
         ResourceReadCaller(session_id="session-1", workspace=tmp_path, revision_id="rev-1", run_id="run-1"),
-        _AgentServices(),
+        reader,
     )
 
     assert page is not None

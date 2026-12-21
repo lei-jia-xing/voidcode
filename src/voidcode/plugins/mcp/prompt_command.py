@@ -10,7 +10,7 @@ from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand, SlashEntry
-from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.json_values import canonical_json, json_wire_object
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 
@@ -90,7 +90,7 @@ class McpPromptCommand(PydanticCommand[_McpPromptArgs]):
             )
         except McpCallError as exc:
             return CommandResult(status="error", error=str(exc))
-        payload = json.dumps(json_wire_object(result.as_payload()), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        payload = canonical_json(result.as_payload())
         artifact = services.spill_artifact(payload, media_type="application/json")
         rendered = f"[Full MCP prompt result: {artifact.uri}]\n\n{_render_prompt(result)}"
         services.enqueue_continuation({"text": rendered}, role="user")

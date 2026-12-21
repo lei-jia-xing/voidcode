@@ -8,24 +8,24 @@ from typing import ClassVar
 from pydantic import Field, ValidationError
 
 from voidcode.capabilities.exec.shell_exec import SHELL_CAPTURE_BYTES, shell_argv
+from voidcode.sdk._text import truncate_utf8
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PrefixEntry, PydanticCommand
-from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.json_values import canonical_json_size, json_wire_object
 from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessFailure, ProcessResult, ProcessStream
-from voidcode.sdk.tools import ToolEffect
+from voidcode.sdk.tools import ToolEffect, clip_utf8_bytes
 
 from .user_shell import (
     CAPTURE_TRUNCATION_MARKER,
     DEFAULT_TIMEOUT_SECONDS,
+    MAX_EVENT_COMMAND_BYTES,
     MAX_SHELL_EVENT_BYTES,
     MAX_TIMEOUT_SECONDS,
     PREVIEW_BYTES,
     ShellErrorCode,
-    bounded_command,
     bounded_event_payload,
     error_guidance,
     error_message,
-    event_payload_size,
     preview_text,
 )
 
@@ -73,7 +73,7 @@ def _artifact_hint(stdout_ref: ArtifactReference | None, stderr_ref: ArtifactRef
 
 
 def _base_data(command: str, timeout: int | None) -> dict[str, object]:
-    bounded, truncated = bounded_command(command)
+    bounded, truncated = clip_utf8_bytes(command, MAX_EVENT_COMMAND_BYTES)
     return {
         "command": bounded,
         "command_truncated": truncated,
@@ -108,7 +108,7 @@ def _failure(code: ShellErrorCode, *, output: str | None = None, data: dict[str,
 
 
 def _bounded_detail(exc: BaseException) -> str:
-    return str(exc).encode("utf-8")[:_MAX_DETAIL_BYTES].decode("utf-8", errors="ignore")
+    return truncate_utf8(str(exc), _MAX_DETAIL_BYTES)
 
 
 def _process_error_code(exc: BaseException) -> ShellErrorCode:
@@ -301,7 +301,7 @@ class ShellCommand(PydanticCommand[_ShellCommandArgs]):
             result = CommandResult(status="error", error=message or error_message(code), output=output, data=data)
         else:
             result = CommandResult(status="ok", output=output, data=data)
-        if event_payload_size(result.as_payload()) > MAX_SHELL_EVENT_BYTES:
+        if canonical_json_size(result.as_payload()) > MAX_SHELL_EVENT_BYTES:
             result = _failure(ShellErrorCode.EVENT_TOO_LARGE, data=_base_data(command, timeout))
 
         try:

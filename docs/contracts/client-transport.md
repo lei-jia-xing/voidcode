@@ -76,6 +76,8 @@ execute concurrently, so a long run never blocks session cancellation.
 | `command.input` | `session_id`, `name`, `expected_revision`, optional `arguments` → read-only prepared input with its captured revision. |
 | `command.invoke` | `session_id`, `name`, `arguments`, `expected_revision` → command result. |
 | `workspace.complete_paths` | `session_id`, optional `query`/`mode`/`depth`/`limit`/`include_hidden`/`respect_gitignore` → `{answer}` naming the files plugin's `workspace.path_completion` result; a null answer means the provider knows no matching resource. Missing providers surface `data.code=query_unavailable`; malformed answers `data.code=query_contract`. |
+| `resource.complete` | `session_id`, `query` starting with a resource scheme, optional `limit` (1–200, default 50) → `{answer}` with the query, matching entries and a truncation flag. An empty match has zero entries. |
+| `resource.preview` | `session_id`, `uri` → `{preview}` with a summary and optional excerpt, or a null preview when unavailable. |
 | `action.confirm` | `session_id`, `request_id`, `decision`, `expected_revision` → command result. |
 | `session.views` | `session_id` → views with `revision_id`. |
 | `session.drain` | `session_id`, optional `limit` → `continuations`. |

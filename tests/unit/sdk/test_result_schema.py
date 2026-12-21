@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-import pytest
+import urllib.request
 
-from voidcode.sdk.result_schema import ToolBodyValidationError, try_validate_tool_body, validate_tool_body
+import pytest
+from referencing.exceptions import Unresolvable
+
+from voidcode.sdk.result_schema import ToolBodyValidationError, schema_validator, try_validate_tool_body, validate_tool_body
 from voidcode.sdk.tools import (
     EmptyOutput,
     OpaqueToolBody,
@@ -78,3 +81,15 @@ def test_try_validate_none_only_when_undeclared() -> None:
     bad = _success(OpaqueToolBody({"path": "a.py"}))
     with pytest.raises(ToolBodyValidationError):
         try_validate_tool_body(_definition(dict(_SCHEMA)), bad)
+
+
+def test_schema_refs_resolve_locally_without_remote_retrieval(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_network(*args: object, **kwargs: object) -> None:
+        pytest.fail("schema validation must stay offline")
+
+    monkeypatch.setattr(urllib.request, "urlopen", no_network)
+    local = schema_validator({"$defs": {"count": {"type": "integer"}}, "$ref": "#/$defs/count"})
+    assert local.is_valid(7)
+    assert not local.is_valid("7")
+    with pytest.raises(Unresolvable):
+        schema_validator({"$ref": "https://example.invalid/schema"}).validate({})

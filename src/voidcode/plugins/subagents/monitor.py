@@ -58,7 +58,7 @@ def _node_label(node: DescendantNode, *, indent: str = "") -> str:
         parts.append("queued")
     if node.waiting_kind == "ask":
         parts.append(f"ask: {node.pending_title}" if node.pending_title else "ask")
-    elif node.waiting_kind == "approval" or node.awaiting_approval:
+    elif node.waiting_kind == "approval":
         parts.append(f"approval: {node.pending_title}" if node.pending_title else "approval")
     return indent + " · ".join(parts)
 
@@ -235,7 +235,7 @@ def _detail_text(node: DescendantNode, parent: DescendantNode | None, history: s
         detail = f' "{node.pending_title}"' if node.pending_title else ""
         req = f" (request_id={node.pending_request_id})" if node.pending_request_id else ""
         lines.append(f"parked waiting for an ask answer{detail}{req} (open this child session to answer)")
-    elif node.waiting_kind == "approval" or node.awaiting_approval:
+    elif node.waiting_kind == "approval":
         detail = f" ({node.pending_title})" if node.pending_title else ""
         req = f" (request_id={node.pending_request_id})" if node.pending_request_id else ""
         lines.append(f"parked waiting for approval{detail}{req} (open this child session to approve/resume)")
@@ -321,7 +321,7 @@ def _detail(
                     "prepare_input": False,
                 }
             )
-        elif node.waiting_kind == "approval" or node.awaiting_approval:
+        elif node.waiting_kind == "approval":
             actions.append(
                 {
                     "label": "Open child to approve",
@@ -550,7 +550,7 @@ def _format_elapsed_ms(elapsed_ms: int | None) -> str:
 def _live_status_text(node: DescendantNode) -> str:
     if node.waiting_kind == "ask":
         return "ask"
-    if node.waiting_kind == "approval" or node.awaiting_approval:
+    if node.waiting_kind == "approval":
         return "approval"
     if node.has_queued_followup and node.status == "idle":
         return "queued"

@@ -33,17 +33,6 @@ def bounded_message(message: object, *, limit: int = MAX_SKILL_DIAGNOSTIC_CHARS)
     return compact[: max(0, limit - 3)].rstrip() + "..."
 
 
-def truncate_utf8(text: str, *, limit: int, marker: str) -> str:
-    """Cut ``text`` to at most ``limit`` UTF-8 bytes and append a visible marker."""
-    encoded = text.encode("utf-8")
-    if len(encoded) <= limit:
-        return text
-    marker_bytes = marker.encode("utf-8")
-    if len(marker_bytes) >= limit:
-        return marker_bytes[:limit].decode("utf-8", errors="ignore")
-    return encoded[: limit - len(marker_bytes)].decode("utf-8", errors="ignore") + marker
-
-
 def bounded_sorted_files(
     root: Path,
     *,

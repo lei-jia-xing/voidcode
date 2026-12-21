@@ -21,13 +21,13 @@ from voidcode.sdk.hooks import (
     UsageFact,
     is_stop_cause,
 )
-from voidcode.sdk.json_values import decode_payload
+from voidcode.sdk.json_values import canonical_json, decode_payload
 from voidcode.sdk.provider import ProviderTokenUsage
 from voidcode.sdk.services import BudgetExhaustion
 from voidcode.sdk.tools import Change, ReadObservation, ToolEffect, required_str
 
 from .events import EventType
-from .storage.store import StoredEvent, canonical_json
+from .storage.store import StoredEvent
 
 FACT_EVENT_TYPES: dict[EventType, ObservedFactKind] = {
     EventType.MODEL_TURN: UsageFact.kind,

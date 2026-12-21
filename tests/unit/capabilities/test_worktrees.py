@@ -162,53 +162,13 @@ def test_orphan_pruning_respects_live_owner_start_token_and_conflicts(
     assert isinstance(WorktreeRecord.from_payload(wt_live.as_payload()), WorktreeRecord)
 
 
-def test_subagents_fork_effects_clean_pruned_and_cancelled_pending_worktrees(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from voidcode.plugins.subagents.lifecycle import inspect_subagents_fork_effects, settle_subagents_fork_effects
-    from voidcode.sdk.plugin import ForkPrunedChildContext, SessionForkContext
+def test_subagents_fork_drops_state_and_decouples_worktree_cleanup() -> None:
+    from voidcode.plugins.subagents import create_plugin
+    from voidcode.plugins.subagents.lifecycle import prepare_subagents_fork
+    from voidcode.sdk.plugin import SessionForkContext
 
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
-    repo = tmp_path / "repo"
-    _init_repo(repo)
-
-    wt_p_def = create_worktree(repo, worktree_id="def-pruned")
-    wt_c_def = create_worktree(repo, worktree_id="def-cancelled")
-    wt_k_def = create_worktree(repo, worktree_id="def-conflict")
-    bind_worktree_child(wt_p_def, "child-pruned")
-    bind_worktree_child(wt_c_def, "child-cancelled")
-    bind_worktree_child(wt_k_def, "child-conflict")
-    try:
-        (repo / "base.txt").write_text("main edit\n", encoding="utf-8")
-        (wt_k_def.worktree_path / "base.txt").write_text("child conflict edit\n", encoding="utf-8")
-        res = merge_worktree(wt_k_def)
-        assert res.clean is False
-
-        ctx = SessionForkContext(
-            source_session_id="parent-src",
-            target_session_id="parent-dst",
-            through_sequence=2,
-            pruned_children={
-                "child-pruned": ForkPrunedChildContext("child-pruned", "child-pruned"),
-                "child-conflict": ForkPrunedChildContext("child-conflict", "child-conflict"),
-            },
-            cancelled_children=("child-cancelled",),
-            workspace=repo,
-        )
-        inspected = inspect_subagents_fork_effects(ctx)
-        assert [(e.session_id, e.effects) for e in inspected] == [("child-conflict", ("worktree_conflict_preserved",))]
-        # Read-only inspect left pending worktrees intact on disk.
-        assert load_worktree_for_child(repo, "child-pruned") is not None
-        assert load_worktree_for_child(repo, "child-cancelled") is not None
-
-        settled = settle_subagents_fork_effects(ctx)
-        assert [(e.session_id, e.effects) for e in settled] == [("child-conflict", ("worktree_conflict_preserved",))]
-        assert load_worktree_for_child(repo, "child-pruned") is None
-        assert load_worktree_for_child(repo, "child-cancelled") is None
-        assert load_worktree_for_child(repo, "child-conflict") is not None
-    finally:
-        for cid in ("child-pruned", "child-cancelled", "child-conflict"):
-            wt = load_worktree_for_child(repo, cid)
-            if wt is not None:
-                remove_worktree(wt)
+    ctx = SessionForkContext(source_session_id="parent-src", target_session_id="parent-dst", through_sequence=2)
+    assert prepare_subagents_fork({"children": {"c1": {}}}, ctx) is None
+    plugin = create_plugin()
+    assert not hasattr(plugin, "inspect_fork_effects")
+    assert not hasattr(plugin, "settle_fork_effects")

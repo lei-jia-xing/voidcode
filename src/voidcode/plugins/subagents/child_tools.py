@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar
@@ -12,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import json_wire_object, json_wire_value, own_json_object, own_json_value
+from voidcode.sdk.json_values import canonical_json, own_json_value
 from voidcode.sdk.services import ChildPublicationDraft, PluginServices, ToolSourceServices
 from voidcode.sdk.tools import (
     PydanticTool,
@@ -70,28 +69,18 @@ class SubmitResultTool(PydanticTool[SubmitResultArgs]):
         if info.parent_session_id is None:
             return ToolFailure(self.definition.name, "submit_result is only available inside a delegated child session")
         raw = args.result
-        data: Mapping[str, object] | None = None
-        if isinstance(raw, Mapping):
-            try:
-                owned = own_json_object(raw)
-                wire = json_wire_object(owned)
-                output_text = json.dumps(wire, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-            except ValueError as exc:
-                return ToolFailure(self.definition.name, f"submit_result failed: {exc}")
-            data = wire
-        elif info.result_schema is not None:
+        data = raw if isinstance(raw, dict) else None
+        if info.result_schema is not None and data is None:
             return ToolFailure(self.definition.name, "declared result_schema requires a JSON object in result")
-        elif isinstance(raw, list):
-            try:
-                owned_list = own_json_value(raw)
-                wire_list = json_wire_value(owned_list)
-                output_text = json.dumps(wire_list, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
-            except ValueError as exc:
-                return ToolFailure(self.definition.name, f"submit_result failed: {exc}")
-        elif isinstance(raw, str) and raw.strip():
+        if isinstance(raw, str):
+            if not raw.strip():
+                return ToolFailure(self.definition.name, "submit_result result must be non-empty")
             output_text = raw
         else:
-            return ToolFailure(self.definition.name, "submit_result result must be non-empty")
+            try:
+                output_text = canonical_json(own_json_value(raw))
+            except ValueError as exc:
+                return ToolFailure(self.definition.name, f"submit_result failed: {exc}")
 
         try:
             services.publish_child_result(ChildPublicationDraft(output=output_text, data=data, finish_run=True))

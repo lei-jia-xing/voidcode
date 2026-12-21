@@ -1,6 +1,6 @@
 # Snapshots Plugin (`snapshots`)
 
-Captures workspace-confined pre-change file snapshots into Core's CAS artifact store before governed `ToolEffect.WRITE` tools modify disk, tracks external command side-effect boundaries (`ToolEffect.EXECUTE` such as `shell_exec` and `eval`), and supports safe file-level preview and restore across `/rewind`.
+Captures workspace-confined pre-change file snapshots into Core's CAS artifact store before governed `ToolEffect.WRITE` tools modify disk in root/fork sessions, tracks external side-effect boundaries (`ToolEffect.EXECUTE` such as `shell_exec`/`eval` and `ToolEffect.SPAWN` such as `task`/`task_batch` whose mutations are outside tracked snapshots), and supports safe file-level preview and restore across `/rewind`.
 
 ## Commands
 

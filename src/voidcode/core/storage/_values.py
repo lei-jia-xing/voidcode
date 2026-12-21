@@ -1,4 +1,4 @@
-"""Shared SQLite storage vocabulary: constants, typed errors, records, and canonical JSON.
+"""Shared SQLite storage vocabulary: constants, typed errors, and records.
 
 Row decoders live in `_rows` and database identity and connection lifecycle live
 in `_database`. The `storage.store` facade re-exports the shared storage types.
@@ -6,14 +6,13 @@ in `_database`. The `storage.store` facade re-exports the shared storage types.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from ...sdk.json_values import SQLITE_INT_MAX, json_wire_object, own_json_object
+from ...sdk.json_values import SQLITE_INT_MAX, canonical_json_size, own_json_object
 from ..events import EventType
 from ._database import StorageError as StorageError
 
@@ -436,7 +435,7 @@ class BackgroundAction:
 
     def payload_bytes(self, revision_id: str) -> int:
         envelope = {"action": self.payload, "root_action_budget": self.root_action_budget, "tool_wait_authority": self.authority(revision_id)}
-        return len(canonical_json(envelope).encode("utf-8"))
+        return canonical_json_size(envelope)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -515,17 +514,6 @@ class SessionStateSnapshotRow:
 
 
 @dataclass(frozen=True, slots=True)
-class SessionChildBinding:
-    """Derived-session mapping preserving logical child identity while isolating execution."""
-
-    parent_session_id: str
-    logical_child_id: str
-    physical_child_id: str
-    source_child_id: str
-    through_sequence: int
-
-
-@dataclass(frozen=True, slots=True)
 class ForkPreparedStateSpec:
     """One transformed owner state row to install atomically on a forked session."""
 
@@ -536,24 +524,6 @@ class ForkPreparedStateSpec:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "payload", own_json_object(self.payload))
-
-
-@dataclass(frozen=True, slots=True)
-class ForkChildSpec:
-    """One surviving delegated child prefix forked atomically alongside its parent."""
-
-    logical_child_id: str
-    physical_child_id: str
-    source_child_id: str
-    parent_session_id: str
-    root_session_id: str
-    depth: int
-    through_sequence: int
-    turn_count: int
-    status: SessionStatus
-    expected_last_event_sequence: int
-    last_run_id: str | None = None
-    prepared_states: tuple[ForkPreparedStateSpec, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -593,14 +563,3 @@ class WindowProjectionRecord:
     covered_bytes: int
     dropped_bytes: int
     created_at: int
-
-
-def canonical_json(value: Mapping[str, object]) -> str:
-    """Produce deterministic, sorted, compact UTF-8 JSON without NaN."""
-    return json.dumps(
-        json_wire_object(value),
-        ensure_ascii=False,
-        sort_keys=True,
-        separators=(",", ":"),
-        allow_nan=False,
-    )

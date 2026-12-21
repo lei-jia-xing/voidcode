@@ -146,7 +146,6 @@ def test_wait_children_parser_keeps_exact_run_causes() -> None:
         lease_lock=threading.Lock(),
         require_store=lambda: SimpleNamespace(
             session=lambda child: SimpleNamespace(session_id=child, parent_session_id="parent"),
-            resolve_child_binding=lambda _parent, child: child,
         ),
         admission_guard=lambda _lease: lambda: False,
         wait_children_callback=lambda _owner, _parent, _children, _guard: (first, second),
@@ -176,8 +175,6 @@ def _stored_event(event_type: str, payload: dict[str, object], *, sequence: int 
 def _fact_manager(*events: StoredEvent) -> DelegationManager:
     store = SimpleNamespace(
         events_by_types=lambda *_args: events,
-        logical_child_id=lambda _parent, cid: cid,
-        resolve_child_binding=lambda _parent, cid: cid,
     )
     return DelegationManager(cast(Any, SimpleNamespace(store=store)))
 

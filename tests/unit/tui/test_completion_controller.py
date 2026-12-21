@@ -8,11 +8,9 @@ from typing import Any
 
 from tests.fixtures.tui_stubs import StubClient
 from voidcode.capabilities.files.path_queries import PathCompletionEntry, PathCompletionResult
-from voidcode.sdk._client_common import HealthStatus
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.tui.completion import CompletionController
 from voidcode.tui.composer import Composer
-from voidcode.tui.events import AbortToken, PathCompletionEvent
 from voidcode.tui.input_catalog import InputCatalog
 from voidcode.tui.keys import Key
 from voidcode.tui.shell_completion import shell_path_replacement, shell_path_token
@@ -29,17 +27,12 @@ EMPTY_CATALOG = InputCatalog()
 
 
 class _Client(StubClient):
-    """Completion never calls the transport synchronously; any call is a bug."""
-
-    def __init__(self) -> None:
-        super().__init__()
-
-    def health(self) -> HealthStatus:
-        # Undriven: refresh_health drops failures and keeps the last known state.
-        raise NotImplementedError("health refresh is not driven by this stub")
-
-    def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, Any] | None:
-        raise AssertionError(f"unexpected path query: {session_id} {request}")
+    def complete_paths(self, session_id: str, request: Mapping[str, object]) -> Mapping[str, Any]:
+        return PathCompletionResult(
+            query=str(request["query"]),
+            entries=(PathCompletionEntry(path="src/a.py", kind="file"), PathCompletionEntry(path="src/dir/", kind="directory")),
+            truncated=False,
+        ).as_payload()
 
 
 def _controller(monkeypatch: Any | None = None) -> tuple[CompletionController, Composer, queue.Queue[Any]]:
@@ -48,7 +41,7 @@ def _controller(monkeypatch: Any | None = None) -> tuple[CompletionController, C
     events: queue.Queue[Any] = queue.Queue()
     controller = CompletionController(composer=composer, styles=Styles(None), work=work, event_queue=events, client=_Client())
     if monkeypatch is not None:
-        monkeypatch.setattr(work, "submit", lambda *_args, **_kwargs: None)
+        monkeypatch.setattr(work, "submit", lambda _name, target: target())
     return controller, composer, events
 
 
@@ -152,43 +145,22 @@ def test_dismissed_popup_clears_without_touching_the_draft(monkeypatch: Any) -> 
 
 
 def test_path_reply_renders_candidates_and_replacements_only_for_the_live_draft(monkeypatch: Any) -> None:
-    controller, composer, _events = _controller(monkeypatch)
+    controller, composer, events = _controller(monkeypatch)
     composer.set_text("@s")
     _sync(controller, _catalog_present)
-    result = PathCompletionResult(
-        query="s",
-        entries=(PathCompletionEntry(path="src/a.py", kind="file"), PathCompletionEntry(path="src/dir/", kind="directory")),
-        truncated=False,
-    )
-    frame = PathCompletionEvent(
-        token=AbortToken(),
-        request_id=1,
-        target_range=(0, 2),
-        draft="@s",
-        cursor=2,
-        result=result,
-        session_id="s1",
-        generation=0,
-    )
-
+    frame = events.get_nowait()
     controller.apply(frame, [], catalog_revision="rev-1", session_id="s1", generation=0)
 
     assert composer.completion == ("src/a.py", "src/dir/")
+    assert composer.completion_range == (0, 2)
     assert controller.path_replacement("src/a.py") == "src/a.py "
     assert controller.path_replacement("src/dir/") == "src/dir/"
 
-    stale = PathCompletionEvent(
-        token=AbortToken(),
-        request_id=1,
-        target_range=(0, 2),
-        draft="@old",
-        cursor=4,
-        result=result,
-        session_id="s1",
-        generation=0,
-    )
+    _sync(controller, _catalog_present)
+    controller.apply(frame, [], catalog_revision="rev-1", session_id="s1", generation=0)
+    assert composer.completion == ()
     composer.set_text("@new")
-    controller.apply(stale, [], catalog_revision="rev-1", session_id="s1", generation=0)
+    controller.apply(events.get_nowait(), [], catalog_revision="rev-1", session_id="s1", generation=0)
     assert composer.value == "@new"
     assert composer.completion == ()
 

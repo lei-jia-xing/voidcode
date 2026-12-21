@@ -32,7 +32,6 @@ from ._values import (
     PluginStateRow,
     ProviderUsageEventRow,
     ScheduledMessageRole,
-    SessionChildBinding,
     SessionOverlayRecord,
     SessionRecord,
     SessionStateSnapshotRow,
@@ -198,16 +197,6 @@ class _SessionStateSnapshotColumns(NamedTuple):
     schema_version: int
     revision_id: str
     payload_json: str
-
-
-class _SessionChildBindingColumns(NamedTuple):
-    """One `session_child_bindings` row."""
-
-    parent_session_id: str
-    logical_child_id: str
-    physical_child_id: str
-    source_child_id: str
-    through_sequence: int
 
 
 class _ConfirmationColumns(NamedTuple):
@@ -570,17 +559,6 @@ def _decode_session_state_snapshot(row: Sequence[Any]) -> SessionStateSnapshotRo
         schema_version=cols.schema_version,
         revision_id=cols.revision_id,
         payload=own_json_object(json.loads(cols.payload_json)),
-    )
-
-
-def _decode_child_binding(row: Sequence[Any]) -> SessionChildBinding:
-    cols = _SessionChildBindingColumns(*row)
-    return SessionChildBinding(
-        parent_session_id=cols.parent_session_id,
-        logical_child_id=cols.logical_child_id,
-        physical_child_id=cols.physical_child_id,
-        source_child_id=cols.source_child_id,
-        through_sequence=cols.through_sequence,
     )
 
 

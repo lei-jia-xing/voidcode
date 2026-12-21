@@ -4,9 +4,10 @@ from dataclasses import asdict, fields
 from functools import lru_cache
 from typing import Annotated
 
-from pydantic import ConfigDict, Field, TypeAdapter
+from pydantic import ConfigDict, Field
 from pydantic.dataclasses import dataclass as validated_dataclass
 
+from voidcode.sdk.json_values import model_adapter
 from voidcode.sdk.provider import ModelContextLimits
 
 from ._resources import load_json
@@ -75,12 +76,13 @@ class ProviderModelMetadata:
         return payload
 
 
-@lru_cache(maxsize=1)
-def _load_raw_static_catalog() -> dict[str, dict[str, dict[str, object]]]:
-    data = load_json("model_catalog_data.json")
+type _RawCatalog = dict[str, dict[str, dict[str, object]]]
+
+
+def _normalize_catalog(data: object) -> _RawCatalog:
     if not isinstance(data, dict):
         raise ValueError("model_catalog_data.json must hold an object of providers")
-    result: dict[str, dict[str, dict[str, object]]] = {}
+    result: _RawCatalog = {}
     for raw_provider, models in data.items():
         if not isinstance(raw_provider, str):
             raise ValueError(f"catalog provider key must be a string: {raw_provider!r}")
@@ -103,12 +105,8 @@ def _load_raw_static_catalog() -> dict[str, dict[str, dict[str, object]]]:
     return result
 
 
-@lru_cache(maxsize=128)
-def _load_provider_catalog(provider: str) -> dict[str, ProviderModelMetadata]:
-    raw_models = _load_raw_static_catalog().get(provider)
-    if not raw_models:
-        return {}
-    adapter = _model_metadata_adapter()
+def _validate_models(provider: str, raw_models: dict[str, dict[str, object]]) -> dict[str, ProviderModelMetadata]:
+    adapter = model_adapter(ProviderModelMetadata)
     validated: dict[str, ProviderModelMetadata] = {}
     for model_key, entry in raw_models.items():
         try:
@@ -118,46 +116,21 @@ def _load_provider_catalog(provider: str) -> dict[str, ProviderModelMetadata]:
     return validated
 
 
-@lru_cache(maxsize=1)
-def _load_static_catalog() -> dict[str, dict[str, ProviderModelMetadata]]:
-    # A packaged resource: a missing file means a broken install, not an empty
-    # catalog, so the read stays loud instead of quietly reporting no metadata.
-    return _static_catalog_from_payload(load_json("model_catalog_data.json"))
-
-
-@lru_cache(maxsize=1)
-def _model_metadata_adapter() -> TypeAdapter[ProviderModelMetadata]:
-    return TypeAdapter(ProviderModelMetadata)
-
-
 def _static_catalog_from_payload(data: object) -> dict[str, dict[str, ProviderModelMetadata]]:
-    if not isinstance(data, dict):
-        raise ValueError("model_catalog_data.json must hold an object of providers")
-    adapter = _model_metadata_adapter()
-    result: dict[str, dict[str, ProviderModelMetadata]] = {}
-    for raw_provider, models in data.items():
-        if not isinstance(raw_provider, str):
-            raise ValueError(f"catalog provider key must be a string: {raw_provider!r}")
-        provider_key = raw_provider.strip().lower()
-        if not provider_key or provider_key in result:
-            raise ValueError(f"empty or duplicate normalized catalog provider: {raw_provider!r}")
-        if not isinstance(models, dict):
-            raise ValueError(f"model catalog provider {raw_provider!r} must hold an object of models")
-        per_provider: dict[str, ProviderModelMetadata] = {}
-        for raw_model_id, entry in models.items():
-            if not isinstance(raw_model_id, str):
-                raise ValueError(f"catalog model id must be a string: {raw_model_id!r}")
-            model_key = raw_model_id.strip().lower()
-            if not model_key or model_key in per_provider:
-                raise ValueError(f"empty or duplicate normalized catalog model: {raw_provider}/{raw_model_id}")
-            if not isinstance(entry, dict):
-                raise ValueError(f"model catalog entry {raw_provider}/{raw_model_id} must be an object")
-            try:
-                per_provider[model_key] = adapter.validate_python(entry)
-            except ValueError as exc:
-                raise ValueError(f"invalid model catalog entry {raw_provider}/{raw_model_id}: {exc}") from exc
-        result[provider_key] = per_provider
-    return result
+    """Validate every model when building the packaged catalog."""
+    return {provider: _validate_models(provider, models) for provider, models in _normalize_catalog(data).items()}
+
+
+@lru_cache(maxsize=1)
+def _load_raw_static_catalog() -> _RawCatalog:
+    return _normalize_catalog(load_json("model_catalog_data.json"))
+
+
+@lru_cache(maxsize=128)
+def _load_provider_catalog(provider: str) -> dict[str, ProviderModelMetadata]:
+    """Decode only the selected provider at runtime."""
+    models = _load_raw_static_catalog().get(provider)
+    return _validate_models(provider, models) if models else {}
 
 
 def static_catalog_metadata(provider_name: str, model_name: str) -> ProviderModelMetadata | None:

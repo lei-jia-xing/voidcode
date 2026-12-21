@@ -6,7 +6,7 @@ from collections.abc import Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
 
-from voidcode.sdk.child_schema import canonical_result_schema
+from voidcode.sdk.result_schema import canonical_result_schema
 
 from .constants import (
     _BATCH_KEYS,

@@ -53,7 +53,6 @@ from ._client_protocol import (
     SessionClient as SessionClient,
 )
 from ._client_rewind_models import (
-    ForkedChildReceipt as ForkedChildReceipt,
     IrreversibleEffectSummary as IrreversibleEffectSummary,
     RewindEffectSummary as RewindEffectSummary,
     RewindPlanReceipt as RewindPlanReceipt,
@@ -178,8 +177,6 @@ from .observed_effects import (
     ObservedEffects as ObservedEffects,
 )
 from .plugin import (
-    ForkChildContext as ForkChildContext,
-    ForkPrunedChildContext as ForkPrunedChildContext,
     Plugin as Plugin,
     PluginQuery as PluginQuery,
     PluginQueryCaller as PluginQueryCaller,

@@ -4,7 +4,7 @@ from collections.abc import Mapping
 
 from voidcode.sdk.plugin import Plugin, strict_plugin_config
 
-from .find_tool import FindTool
+from .tool import FindTool
 
 __all__ = ["FindTool", "create_plugin"]
 

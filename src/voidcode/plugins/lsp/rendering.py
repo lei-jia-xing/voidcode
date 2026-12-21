@@ -9,9 +9,9 @@ from functools import cache
 from pathlib import Path
 from typing import Literal
 
-from .documents import path_from_file_uri
 from .lsp_manager import LspManager
 from .lsp_types import LspDocumentState, LspResponse
+from .protocol import path_from_file_uri
 
 
 @enum.unique

@@ -522,22 +522,12 @@ class SessionCoordinator:
         effect_nodes: list[ui.UiNode] = []
         if event.plan is not None:
             eff = event.plan.effects
-            if eff.forked_children:
-                items = [f"{c.logical_child_id[:8]} -> cut seq {c.through_sequence} ({c.status})" for c in eff.forked_children[:6]]
-                if len(eff.forked_children) > 6:
-                    items.append(f"... +{len(eff.forked_children) - 6} more")
-                effect_nodes.append(ui.badge(f"Cascade fork {len(eff.forked_children)} subagent(s)", highlight="info"))
-                effect_nodes.append(ui.bullets(*items))
-            if eff.pruned_children:
-                pruned = [f"{cid[:8]} (spawned after seq {event.through_sequence})" for cid in eff.pruned_children[:6]]
-                if len(eff.pruned_children) > 6:
-                    pruned.append(f"... +{len(eff.pruned_children) - 6} more")
-                effect_nodes.append(ui.text(f"Exclude {len(eff.pruned_children)} post-cut child session(s):", highlight="warning"))
-                effect_nodes.append(ui.bullets(*pruned))
-            if eff.cancelled_children or eff.cancelled_processes:
+            if eff.source_active_children or eff.source_active_processes:
                 effect_nodes.append(
                     ui.text(
-                        f"Auto-cancel active work before fork: {len(eff.cancelled_children)} subagent(s), {len(eff.cancelled_processes)} process(es)",
+                        f"Source branch still has active work (unaffected by rewind): "
+                        f"{len(eff.source_active_children)} subagent(s), {len(eff.source_active_processes)} process(es) — "
+                        "switch back to the source branch to stop them if needed.",
                         highlight="warning",
                     )
                 )

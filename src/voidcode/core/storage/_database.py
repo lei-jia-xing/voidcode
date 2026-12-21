@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 
 # SQLite file-header identity. Foreign and legacy databases are refused before writes.
 APPLICATION_ID = 0x564F4944  # b'VOID'
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 DATABASE_FILENAME = "voidcode.db"
 
 

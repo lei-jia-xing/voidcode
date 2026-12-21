@@ -153,7 +153,8 @@ def test_snapshots_captures_writes_edits_subagents_and_external_boundaries(tmp_p
         assert len(points) == 2
         rev = core.command_catalog().revision_id
 
-        # 1) Preview back to before step 2 -> restore app.py to v1, delete created.txt & sub/child.txt, warn shell_exec.
+        # 1) Preview back to before step 2 -> restore app.py to v1, delete created.txt, warn shell_exec + task;
+        # subagent writes are outside the tracked snapshot boundary (1B).
         p2 = core.invoke_command(sid, "snapshots.preview", {"through_sequence": points[1].through_sequence}, expected_revision=rev)
         assert p2.status == "ok" and p2.data is not None
         preview_data = p2.data
@@ -161,11 +162,15 @@ def test_snapshots_captures_writes_edits_subagents_and_external_boundaries(tmp_p
         by_path = {item["path"]: item for item in files}
         assert by_path["app.py"]["status"] == "restore"
         assert by_path["created.txt"]["status"] == "delete"
-        assert by_path["sub/child.txt"]["status"] == "delete"
+        assert "sub/child.txt" not in by_path
+        ws_state, _ = core.store.plugin_state("snapshots", "workspace", str(workspace.resolve()))
+        assert ws_state is not None
+        recorded_paths = {entry["path"] for entry in as_sequence(ws_state["file_entries"], what="file_entries") if isinstance(entry, dict)}
+        assert "sub/child.txt" not in recorded_paths
         external_warnings = [
             dict(as_mapping(warning, what="external_warning")) for warning in as_sequence(preview_data["external_warnings"], what="external_warnings")
         ]
-        assert external_warnings == [{"tool_name": "shell_exec", "count": 1}]
+        assert external_warnings == [{"tool_name": "shell_exec", "count": 1}, {"tool_name": "task", "count": 1}]
 
         # 2) Client callers hit ConfirmationRequest before mutating workspace files.
         gate = core.invoke_command(
@@ -176,14 +181,14 @@ def test_snapshots_captures_writes_edits_subagents_and_external_boundaries(tmp_p
         )
         assert gate.status == "pending_confirmation" and gate.confirmation is not None
         assert "shell_exec" in str(gate.confirmation.ui_data["message"])
+        assert "task" in str(gate.confirmation.ui_data["message"])
 
-        # 3) Confirming executes safe undo back to v1 and prunes subagent-created file + empty subdir.
+        # 3) Confirming restores parent-tracked files while leaving subagent file untouched.
         done = core.confirm_action(sid, gate.confirmation.request_id, "allow", expected_revision=rev)
         assert done.status == "ok"
         assert app_file.read_text(encoding="utf-8") == "v1\n"
         assert not (workspace / "created.txt").exists()
-        assert not (workspace / "sub" / "child.txt").exists()
-        assert not (workspace / "sub").exists()
+        assert (workspace / "sub" / "child.txt").read_text(encoding="utf-8") == "from-child\n"
 
         # 4) A reload preserves workspace snapshot ledger; rewinding all the way to seq 0 restores v0!
         reloaded = core.invoke_command(sid, "reload", {}, expected_revision=rev)

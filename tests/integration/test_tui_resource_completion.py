@@ -250,7 +250,6 @@ def test_stale_preview_reply_is_ignored() -> None:
     assert "local://a.txt" in composer.completion_preview
     stale_frame = ResourcePreviewEvent(
         token=AbortToken(),
-        request_id=999,
         uri="local://a.txt",
         preview=ResourcePreview(uri="local://a.txt", summary="stale", excerpt="should not appear"),
         session_id="s1",

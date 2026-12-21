@@ -8,10 +8,8 @@ from pathlib import Path
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.subagents.state import _store
-from voidcode.plugins.subagents.tools import (
-    TaskBatchTool,
-    TaskTool,
-)
+from voidcode.plugins.subagents.task_batch_tool import TaskBatchTool
+from voidcode.plugins.subagents.task_tool import TaskTool
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import BudgetExhaustion, ChildOutcome
 from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess

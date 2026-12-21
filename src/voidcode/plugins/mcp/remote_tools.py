@@ -12,7 +12,7 @@ from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.foreground import CompositionDraft
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import json_wire_object, own_json_object
+from voidcode.sdk.json_values import canonical_json, json_wire_object, own_json_object
 from voidcode.sdk.services import ArtifactReadLimitExceeded, ArtifactReference, PluginServices, ToolSourceServices, read_artifact_bytes
 from voidcode.sdk.tools import (
     CompositeOutput,
@@ -34,14 +34,13 @@ from voidcode.sdk.views import MAX_VIEW_DATA_BYTES
 
 from ._content import _project_content_items
 from ._elicitation import MCP_ELICITATION_ACTION, ElicitationBridge, ElicitationMcpManager, mcp_call_failure
+from ._prompts import prompt_descriptor
 from ._tool_base import MCP_EFFECTS, McpProductTool
 from .types import (
     McpCachedServerSurface,
     McpCachedSurface,
     McpCallError,
     McpManager,
-    McpPromptArgumentDescriptor,
-    McpPromptDescriptor,
     McpToolCallResult,
     McpToolDescriptor,
     McpToolSafety,
@@ -136,55 +135,6 @@ def _descriptor_from_payload(raw: object) -> McpToolDescriptor:
     )
 
 
-def _prompt_descriptor_from_payload(raw: object) -> McpPromptDescriptor:
-    if not isinstance(raw, Mapping):
-        raise ValueError("stored MCP prompt descriptor must be an object")
-    server_name = raw.get("server")
-    name = raw.get("name")
-    title = raw.get("title")
-    description = raw.get("description")
-    if not isinstance(server_name, str) or not server_name or not isinstance(name, str) or not name:
-        raise ValueError("stored MCP prompt descriptor has an invalid identity")
-    if title is not None and not isinstance(title, str) or description is not None and not isinstance(description, str):
-        raise ValueError("stored MCP prompt descriptor has invalid text metadata")
-    raw_arguments = raw.get("arguments")
-    arguments: tuple[McpPromptArgumentDescriptor, ...] | None
-    if raw_arguments is None:
-        arguments = None
-    else:
-        if not isinstance(raw_arguments, list):
-            raise ValueError("stored MCP prompt arguments must be an array or None")
-        converted: list[McpPromptArgumentDescriptor] = []
-        for item in raw_arguments:
-            if not isinstance(item, Mapping) or not isinstance(item.get("name"), str):
-                raise ValueError("stored MCP prompt argument is malformed")
-            required = item.get("required")
-            if required is not None and type(required) is not bool:
-                raise ValueError("stored MCP prompt argument required must be a boolean or None")
-            converted.append(
-                McpPromptArgumentDescriptor(
-                    name=item["name"],
-                    title=item.get("title") if isinstance(item.get("title"), str) else None,
-                    description=item.get("description") if isinstance(item.get("description"), str) else None,
-                    required=required,
-                )
-            )
-        arguments = tuple(converted)
-    icons = raw.get("icons", [])
-    meta = raw.get("_meta", {})
-    if not isinstance(icons, list) or any(not isinstance(icon, Mapping) for icon in icons) or not isinstance(meta, Mapping):
-        raise ValueError("stored MCP prompt descriptor has invalid icons or _meta")
-    return McpPromptDescriptor(
-        server_name=server_name,
-        name=name,
-        title=title,
-        description=description,
-        arguments=arguments,
-        icons=tuple(own_json_object(icon) for icon in icons),
-        meta=own_json_object(meta),
-    )
-
-
 def _read_surface_state(services: ToolSourceServices, configuration_digest: str) -> McpCachedSurface:
     state, _version = services.get_state()
     if not isinstance(state, Mapping) or state.get("schema_version") != _SURFACE_STATE_VERSION:
@@ -212,9 +162,11 @@ def _read_surface_state(services: ToolSourceServices, configuration_digest: str)
         raw_prompts = raw_server.get("prompts")
         if not isinstance(raw_tools, list) or not isinstance(raw_prompts, list):
             raise ValueError("stored MCP tool surface has invalid tools or prompts")
+        if any(not isinstance(item, Mapping) or item.get("server") != server_name for item in raw_prompts):
+            raise ValueError("stored MCP prompt descriptor has an invalid server")
         servers[server_name] = McpCachedServerSurface(
             tools=tuple(_descriptor_from_payload(item) for item in raw_tools),
-            prompts=tuple(_prompt_descriptor_from_payload(item) for item in raw_prompts),
+            prompts=tuple(prompt_descriptor(server_name=server_name, raw=item) for item in raw_prompts),
         )
     return McpCachedSurface(servers=servers)
 
@@ -317,7 +269,7 @@ def _project_tool_result(
         if result.structured_content is not None and not isinstance(result.structured_content, Mapping):
             raise ValueError("MCP structured content must be an object")
         original = own_json_object({"content": result.content, "structured_content": result.structured_content, "is_error": result.is_error})
-        result_json = json.dumps(json_wire_object(original), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        result_json = canonical_json(original)
         artifact = services.spill_artifact(result_json, media_type="application/json")
     except (TypeError, ValueError) as exc:
         message = f"MCP result is not valid JSON: {exc}"

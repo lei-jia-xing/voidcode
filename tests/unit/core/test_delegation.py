@@ -99,6 +99,15 @@ def test_delegated_children_run_and_join_with_a_narrowed_tool_scope(tmp_path: Pa
 def test_unanswered_child_messages_are_not_limited_by_unrelated_pending_work(tmp_path: Path) -> None:
     core = open_core_for_test(tmp_path, auto_drain=False)
     core.create_session("parent")
+    core.store.create_child_session(
+        "waiting",
+        str(tmp_path / "workspace"),
+        core.revision_id,
+        parent_session_id="parent",
+        root_session_id="parent",
+        depth=1,
+        birth={"root_id": "root", "root_action_budget": None},
+    )
 
     def enqueue(message: str, child: str, *, owner: str = CHILD_MESSAGE_OWNER, question: bool = False) -> None:
         core.store.enqueue_continuation(
@@ -262,7 +271,7 @@ def test_child_question_and_reply_survive_restart(tmp_path: Path) -> None:
         assert running_child not in restarted3.delegation.unresolved_parent_awaits("parent")
 
 
-def test_child_question_and_reply_survive_rewind(tmp_path: Path) -> None:
+def test_child_questions_are_isolated_from_rewound_forks(tmp_path: Path) -> None:
     source = tmp_path / "plugin"
     write_reload_plugin(source, tool_output="v1")
     with loopback_server() as server:
@@ -279,7 +288,7 @@ def test_child_question_and_reply_survive_rewind(tmp_path: Path) -> None:
         core.drain_continuations("parent", limit=1, continuation_id=q1.message_id)
         assert core.delegation.unresolved_parent_awaits("parent") == {child: q1.message_id}
 
-        # Turn 2: parent runs turn 2 and replies to child (origin_parent_sequence is inside turn 2).
+        # Turn 2: parent runs turn 2 while q1 is still pending, then replies later.
         assert core.run("turn 2", session_id="parent").status == "completed"
         turn2_user_seq = [
             ev.sequence for ev in core.events_after("parent") if ev.event_type == EventType.USER_MESSAGE and ev.payload.get("content") == "turn 2"
@@ -288,32 +297,34 @@ def test_child_question_and_reply_survive_rewind(tmp_path: Path) -> None:
         assert core.join_child("parent", child, timeout_seconds=10.0).status == "completed"
         assert core.delegation.unresolved_parent_awaits("parent") == {}
 
-        # Turn 3: unrelated follow-up turn.
-        assert core.run("turn 3", session_id="parent").status == "completed"
-        turn3_user_seq = [
-            ev.sequence for ev in core.events_after("parent") if ev.event_type == EventType.USER_MESSAGE and ev.payload.get("content") == "turn 3"
-        ][0]
-
-        # Rewind before Turn 3 (keeps reply): q1 stays answered and does not reappear.
-        after_reply_fork = core.rewind_session("parent", before_sequence=turn3_user_seq)
-        assert core.delegation.unresolved_parent_awaits(after_reply_fork.session.session_id) == {}
-
-        # Rewind before Turn 2 (keeps q1 on parent, causally trims reply from forked child): q1 is unanswered again.
+        # Rewind before Turn 2: copied events contain q1, yet fork must NOT inherit q1 or control old child.
         before_reply_fork = core.rewind_session("parent", before_sequence=turn2_user_seq)
-        forked_child = core.store.resolve_child_binding(before_reply_fork.session.session_id, child)
-        assert forked_child != child
-        assert core.delegation.unresolved_parent_awaits(before_reply_fork.session.session_id) == {forked_child: q1.message_id}
-        with pytest.raises(ChildWaitCycleError):
-            core.delegation.wait_children(before_reply_fork.session.session_id, (child,))
+        fork_id = before_reply_fork.session.session_id
+        assert core.delegation.unresolved_parent_awaits(fork_id) == {}
+        with pytest.raises(PermissionError, match="pre-rewind branch"):
+            core.send_child(fork_id, child, "Use option B")
+        with pytest.raises(PermissionError, match="pre-rewind branch"):
+            core.delegation.wait_children(fork_id, (child,))
 
-        # Replying on the rewound branch resolves q1 durably across restart.
-        core.send_child(before_reply_fork.session.session_id, child, "Use option B")
-        assert core.join_child(before_reply_fork.session.session_id, child, timeout_seconds=10.0).status == "completed"
-        assert core.delegation.unresolved_parent_awaits(before_reply_fork.session.session_id) == {}
+        # Double rewind from fork_id keeps pre-rewind branch child isolation intact.
+        turn1_seq = core.rewind_points(fork_id)[0].sequence
+        hop2_fork = core.rewind_session(fork_id, before_sequence=turn1_seq)
+        assert core.delegation.unresolved_parent_awaits(hop2_fork.session.session_id) == {}
+        with pytest.raises(PermissionError, match="pre-rewind branch"):
+            core.send_child(hop2_fork.session.session_id, child, "Still isolated")
+
+        # Late question from source child only belongs to source parent, never wakes forks across restart.
+        q2 = core.send_parent(child, "Late question on source branch", await_reply=True)
+        core.drain_continuations("parent", limit=1, continuation_id=q2.message_id)
+        assert core.delegation.unresolved_parent_awaits("parent") == {child: q2.message_id}
+        assert core.delegation.unresolved_parent_awaits(fork_id) == {}
+        assert core.delegation.unresolved_parent_awaits(hop2_fork.session.session_id) == {}
+
         core.close()
         restarted = open_core_for_test(tmp_path, auto_drain=False)
-        assert restarted.delegation.unresolved_parent_awaits(after_reply_fork.session.session_id) == {}
-        assert restarted.delegation.unresolved_parent_awaits(before_reply_fork.session.session_id) == {}
+        assert restarted.delegation.unresolved_parent_awaits("parent") == {child: q2.message_id}
+        assert restarted.delegation.unresolved_parent_awaits(fork_id) == {}
+        assert restarted.delegation.unresolved_parent_awaits(hop2_fork.session.session_id) == {}
 
 
 def test_child_question_resolution_has_no_in_process_cap(tmp_path: Path) -> None:

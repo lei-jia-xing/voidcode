@@ -1,4 +1,4 @@
-"""Client rewind-point, causal cascade effect summary, plan, and fork receipt models."""
+"""Client rewind-point, effect summary, plan, and fork receipt models."""
 
 from __future__ import annotations
 
@@ -48,36 +48,6 @@ class RewindPoint:
 
 
 @dataclass(frozen=True, slots=True)
-class ForkedChildReceipt:
-    """One surviving delegated child session cascaded alongside its rewound parent."""
-
-    logical_child_id: str
-    physical_child_id: str
-    source_child_id: str
-    parent_session_id: str
-    through_sequence: int
-    status: str
-
-    def __post_init__(self) -> None:
-        for name in ("logical_child_id", "physical_child_id", "source_child_id", "parent_session_id", "status"):
-            val = getattr(self, name)
-            if not isinstance(val, str) or not val:
-                raise ValueError(f"forked child {name} must be a non-empty string")
-        if type(self.through_sequence) is not int or self.through_sequence < 0:
-            raise ValueError("forked child through_sequence must be an integer >= 0")
-
-    def as_payload(self) -> dict[str, object]:
-        return {
-            "logical_child_id": self.logical_child_id,
-            "physical_child_id": self.physical_child_id,
-            "source_child_id": self.source_child_id,
-            "parent_session_id": self.parent_session_id,
-            "through_sequence": self.through_sequence,
-            "status": self.status,
-        }
-
-
-@dataclass(frozen=True, slots=True)
 class RewindStateAction:
     """Disposition of one session-scoped plugin state snapshot across a rewind fork."""
 
@@ -120,44 +90,31 @@ class IrreversibleEffectSummary:
 
 @dataclass(frozen=True, slots=True)
 class RewindEffectSummary:
-    """Managed effect breakdown for a rewind plan or committed derived-session fork."""
+    """State, external-effect, and source-branch active-work breakdown for a rewind plan or receipt."""
 
-    forked_children: tuple[ForkedChildReceipt, ...] = ()
-    pruned_children: tuple[str, ...] = ()
-    cancelled_children: tuple[str, ...] = ()
-    cancelled_processes: tuple[str, ...] = ()
     state_actions: tuple[RewindStateAction, ...] = ()
     irreversible_effects: tuple[IrreversibleEffectSummary, ...] = ()
     external_reads: tuple[IrreversibleEffectSummary, ...] = ()
+    source_active_children: tuple[str, ...] = ()
+    source_active_processes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "forked_children", tuple(self.forked_children))
-        object.__setattr__(self, "pruned_children", tuple(self.pruned_children))
-        object.__setattr__(self, "cancelled_children", tuple(self.cancelled_children))
-        object.__setattr__(self, "cancelled_processes", tuple(self.cancelled_processes))
         object.__setattr__(self, "state_actions", tuple(self.state_actions))
         object.__setattr__(self, "irreversible_effects", tuple(self.irreversible_effects))
         object.__setattr__(self, "external_reads", tuple(self.external_reads))
+        object.__setattr__(self, "source_active_children", tuple(self.source_active_children))
+        object.__setattr__(self, "source_active_processes", tuple(self.source_active_processes))
 
     def has_side_effects(self) -> bool:
-        return bool(
-            self.forked_children
-            or self.pruned_children
-            or self.cancelled_children
-            or self.cancelled_processes
-            or self.state_actions
-            or self.irreversible_effects
-        )
+        return bool(self.state_actions or self.irreversible_effects or self.source_active_children or self.source_active_processes)
 
     def as_payload(self) -> dict[str, object]:
         return {
-            "forked_children": [child.as_payload() for child in self.forked_children],
-            "pruned_children": list(self.pruned_children),
-            "cancelled_children": list(self.cancelled_children),
-            "cancelled_processes": list(self.cancelled_processes),
             "state_actions": [action.as_payload() for action in self.state_actions],
             "irreversible_effects": [item.as_payload() for item in self.irreversible_effects],
             "external_reads": [item.as_payload() for item in self.external_reads],
+            "source_active_children": list(self.source_active_children),
+            "source_active_processes": list(self.source_active_processes),
         }
 
     @staticmethod
@@ -167,7 +124,7 @@ class RewindEffectSummary:
 
 @dataclass(frozen=True, slots=True)
 class RewindPlanReceipt:
-    """Read-only dry-run plan of conversation, subagent, state, and external effects for rewind."""
+    """Read-only dry-run plan of plugin state and external effects for rewind."""
 
     session_id: str
     through_sequence: int

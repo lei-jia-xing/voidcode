@@ -95,7 +95,6 @@ def _rpc_session_rewind(core: Core, params: m.RewindRequest) -> dict[str, object
         before_sequence=params.before_sequence,
         through_sequence=params.through_sequence,
         new_session_id=params.new_session_id,
-        cancel_active=params.cancel_active,
         branch_summary=summary,
     ).as_payload()
 

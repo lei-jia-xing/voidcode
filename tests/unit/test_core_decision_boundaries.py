@@ -206,10 +206,9 @@ def test_eval_state_and_worker_frame_boundary_decoding(monkeypatch: pytest.Monke
 def test_hooks_event_typed_fields_and_session_meta_narrow_json_handling(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     outcome = HookExecutionOutcome(
         events=(
-            HookExecutionEvent(payload={}, action="continue", guidance="keep checking"),
-            HookExecutionEvent(payload={}, action="cancel", diagnostic="blocked here", guidance="do not retry"),
+            HookExecutionEvent(action="continue", guidance="keep checking"),
+            HookExecutionEvent(action="cancel", diagnostic="blocked here", guidance="do not retry"),
         ),
-        action="cancel",
     )
     assert _declared_texts(outcome, "guidance") == ["keep checking", "do not retry"]
     assert _cancel_reason(outcome, default="fallback") == "blocked here"

@@ -6,12 +6,11 @@ import base64
 import binascii
 import json
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
-from mcp.types import GetPromptResult, Prompt, PromptArgument
+from voidcode.sdk.json_values import json_wire_object
 
-from voidcode.sdk.json_values import json_wire_object, own_json_object
-
-from ._validation import MAX_PROMPT_ARGUMENTS, MAX_PROMPT_NAME_CHARS, mime_type, prompt_name, resource_uri
+from ._validation import MAX_PROMPT_ARGUMENTS, descriptor_fields, mime_type, optional_text, prompt_argument_name, resource_uri
 from .types import (
     McpPromptArgumentDescriptor,
     McpPromptDescriptor,
@@ -19,71 +18,43 @@ from .types import (
     McpPromptResult,
 )
 
-MAX_DISCOVERY_PROMPTS = 10_000
-MAX_PROMPT_METADATA_BYTES = 4 * 1024 * 1024
+if TYPE_CHECKING:
+    from mcp.types import GetPromptResult
+
 MAX_PROMPT_MESSAGES = 1024
 MAX_PROMPT_CONTENT_BYTES = 50 * 1024 * 1024
-MAX_PROMPT_DESCRIPTION_CHARS = 8192
 MAX_PROMPT_RESULT_DESCRIPTION_CHARS = 64 * 1024
 
 
-def _bounded_text(value: object, *, field: str, limit: int, required: bool = False) -> str | None:
-    if value is None and not required:
-        return None
-    if not isinstance(value, str) or (required and not value):
-        raise ValueError(f"MCP prompt {field} must be {'non-empty ' if required else ''}text or None")
-    if len(value) > limit:
-        raise ValueError(f"MCP prompt {field} exceeds {limit} characters")
-    return value
-
-
-def _argument_descriptor(argument: PromptArgument) -> McpPromptArgumentDescriptor:
-    raw = argument.model_dump(mode="json", by_alias=True, exclude_none=True)
-    name = _bounded_text(raw.get("name"), field="argument name", limit=MAX_PROMPT_NAME_CHARS, required=True)
-    title = _bounded_text(raw.get("title"), field="argument title", limit=2048)
-    description = _bounded_text(raw.get("description"), field="argument description", limit=8192)
+def _argument_descriptor(raw: object) -> McpPromptArgumentDescriptor:
+    if not isinstance(raw, Mapping):
+        raise ValueError("MCP prompt argument must be an object")
     required = raw.get("required")
     if required is not None and type(required) is not bool:
         raise ValueError("MCP prompt argument required must be a boolean or None")
-    assert name is not None
-    return McpPromptArgumentDescriptor(name=name, title=title, description=description, required=required)
+    return McpPromptArgumentDescriptor(
+        name=prompt_argument_name(raw.get("name")),
+        title=optional_text(raw.get("title"), field="prompt argument title", limit=2048),
+        description=optional_text(raw.get("description"), field="prompt argument description", limit=8192),
+        required=required,
+    )
 
 
-def prompt_descriptor(*, server_name: str, prompt: Prompt) -> McpPromptDescriptor:
-    raw = prompt.model_dump(mode="json", by_alias=True, exclude_none=True)
+def prompt_descriptor(*, server_name: str, raw: object) -> McpPromptDescriptor:
+    """Parse live and stored prompt metadata with the same limits as invocation."""
     if not isinstance(raw, Mapping):
         raise ValueError("MCP prompt descriptor must be a JSON object")
-    name = prompt_name(raw.get("name"))
-    title = _bounded_text(raw.get("title"), field="title", limit=2048)
-    description = _bounded_text(raw.get("description"), field="description", limit=MAX_PROMPT_DESCRIPTION_CHARS)
     raw_arguments = raw.get("arguments")
-    arguments: tuple[McpPromptArgumentDescriptor, ...] | None
-    if raw_arguments is None:
-        arguments = None
-    else:
+    arguments = None
+    if raw_arguments is not None:
         if not isinstance(raw_arguments, list):
             raise ValueError("MCP prompt arguments metadata must be an array or None")
-        converted = tuple(_argument_descriptor(argument) for argument in prompt.arguments or ())
-        if len(converted) > MAX_PROMPT_ARGUMENTS:
+        if len(raw_arguments) > MAX_PROMPT_ARGUMENTS:
             raise ValueError(f"MCP prompt declares more than {MAX_PROMPT_ARGUMENTS} arguments")
-        if len({argument.name for argument in converted}) != len(converted):
+        arguments = tuple(_argument_descriptor(item) for item in raw_arguments)
+        if len({argument.name for argument in arguments}) != len(arguments):
             raise ValueError("MCP prompt declares a duplicate argument name")
-        arguments = converted
-    icons = raw.get("icons", [])
-    if not isinstance(icons, list) or any(not isinstance(icon, Mapping) for icon in icons):
-        raise ValueError("MCP prompt icons must be JSON objects")
-    meta = raw.get("_meta", {})
-    if not isinstance(meta, Mapping):
-        raise ValueError("MCP prompt _meta must be a JSON object")
-    return McpPromptDescriptor(
-        server_name=server_name,
-        name=name,
-        title=title,
-        description=description,
-        arguments=arguments,
-        icons=tuple(own_json_object(icon) for icon in icons),
-        meta=own_json_object(meta),
-    )
+    return McpPromptDescriptor(server_name=server_name, arguments=arguments, **descriptor_fields(raw, "prompt"))
 
 
 def validate_prompt_call(descriptor: McpPromptDescriptor, arguments: dict[str, str]) -> None:
@@ -173,4 +144,4 @@ def prompt_result(result: GetPromptResult) -> McpPromptResult:
         meta = {}
     if not isinstance(meta, Mapping):
         raise ValueError("MCP prompt result _meta must be a JSON object")
-    return McpPromptResult(description=description, messages=tuple(messages), meta=own_json_object(meta))
+    return McpPromptResult(description=description, messages=tuple(messages), meta=meta)

@@ -90,6 +90,7 @@ from .events import (
     CommandDoneEvent,
     CommandInputReadyEvent,
     CommandPresentationEvent,
+    CompletionEvent,
     ConfirmationEvent,
     CopySnippetsFailedEvent,
     CopySnippetsLoadedEvent,
@@ -113,12 +114,10 @@ from .events import (
     ModelChoicesLoadedEvent,
     ModelSwitchDoneEvent,
     NoticeEvent,
-    PathCompletionEvent,
     PermissionRevokedEvent,
     PermissionsFailedEvent,
     PermissionsLoadedEvent,
     ReconciledEvent,
-    ResourceCompletionEvent,
     ResourcePreviewEvent,
     RewindFilePreviewEvent,
     RewindPointsFailedEvent,
@@ -209,12 +208,16 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_decision_done(app, frame, rows_to_commit)
             case InvokeAcceptedEvent():
                 _handle_invoke_accepted(app, frame, rows_to_commit)
-            case PathCompletionEvent():
-                app._apply_path_completion(frame, rows_to_commit)
-            case ResourceCompletionEvent():
-                app._apply_resource_completion(frame, rows_to_commit)
+            case CompletionEvent():
+                app._completion.apply(
+                    frame,
+                    rows_to_commit,
+                    catalog_revision=app.catalog_revision,
+                    session_id=app.state.session_id,
+                    generation=app._generation,
+                )
             case ResourcePreviewEvent():
-                app._apply_resource_preview(frame)
+                app._completion.apply_preview(frame, session_id=app.state.session_id, generation=app._generation)
             case RunStatusEvent():
                 _handle_run_status(app, frame, rows_to_commit)
             case CancelDoneEvent():

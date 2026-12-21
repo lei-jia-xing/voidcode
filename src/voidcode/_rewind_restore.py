@@ -41,7 +41,6 @@ class _RewindRestoreClient(Protocol):
         before_sequence: int | None = None,
         through_sequence: int | None = None,
         new_session_id: str | None = None,
-        cancel_active: bool = True,
         carry_summary: bool = False,
         branch_summary: str | None = None,
     ) -> RewindReceipt: ...
@@ -84,7 +83,6 @@ def rewind_with_file_restore(
     before_sequence: int | None = None,
     through_sequence: int | None = None,
     new_session_id: str | None = None,
-    cancel_active: bool = True,
     carry_summary: bool = False,
     branch_summary: str | None = None,
     restore_files: bool = False,
@@ -105,13 +103,11 @@ def rewind_with_file_restore(
         before_sequence=before_sequence,
         through_sequence=through_sequence,
         new_session_id=new_session_id,
-        cancel_active=cancel_active,
         carry_summary=carry_summary,
         branch_summary=branch_summary,
     )
     if not restore_files:
         return RewindRestoreOutcome(receipt=receipt)
-    child_cuts = {child.source_child_id: child.through_sequence for child in receipt.effects.forked_children} if receipt.effects is not None else {}
     try:
         result = client.invoke_command(
             receipt.session.session_id,
@@ -120,7 +116,6 @@ def rewind_with_file_restore(
                 "source_session_id": receipt.source_session_id,
                 "through_sequence": receipt.through_sequence,
                 "include_conflicts": include_conflicts,
-                **({"child_cuts": child_cuts} if child_cuts else {}),
             },
             expected_revision=catalog.revision_id,
         )
@@ -154,7 +149,6 @@ class _CoreRewindClient:
         before_sequence: int | None = None,
         through_sequence: int | None = None,
         new_session_id: str | None = None,
-        cancel_active: bool = True,
         carry_summary: bool = False,
         branch_summary: str | None = None,
     ) -> RewindReceipt:
@@ -173,7 +167,6 @@ class _CoreRewindClient:
             before_sequence=before_sequence,
             through_sequence=through_sequence,
             new_session_id=new_session_id,
-            cancel_active=cancel_active,
             branch_summary=effective_summary,
         )
 

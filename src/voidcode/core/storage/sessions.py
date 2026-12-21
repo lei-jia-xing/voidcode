@@ -21,17 +21,14 @@ from ._rows import _decode_session
 from ._values import (
     MAX_CHILD_LABEL_BYTES,
     ApprovalPolicyRecord,
-    CheckpointKind,
     EventDraft,
     FencedSubtree,
-    ForkChildSpec,
     ForkPreparedStateSpec,
     SessionRecord,
     SessionStatus,
     StagedStateUpdate,
     StoreConflict,
     StoredValueError,
-    canonical_json,
 )
 from .session_queries import read_session
 from .writes import apply_state_updates_locked, insert_session_event_locked, record_event_indexes, set_window_projection_locked
@@ -384,24 +381,19 @@ class _SessionsMixin(_ConnectionStore):
         rewound_user_sequence: int | None,
         turn_count: int,
         expected_last_event_sequence: int,
-        parent_session_id: str | None,
-        root_session_id: str,
-        depth: int,
-        status: SessionStatus,
-        run_id: str | None,
         prepared_states: Sequence[ForkPreparedStateSpec],
         now: int,
         branch_summary: str | None = None,
     ) -> SessionRecord:
-        """Validate and copy one session prefix plus prepared states inside an open transaction."""
+        """Validate and copy one root session prefix plus prepared states inside an open transaction."""
         source_row = read_session(self._connection, source_session_id)
         if source_row.workspace != workspace:
             raise ValueError("session belongs to another workspace")
         source_row.require_unarchived()
+        if source_row.parent_session_id is not None:
+            raise ValueError("delegated child sessions cannot be rewound directly")
         if source_row.status is SessionStatus.RUNNING:
             raise ValueError("cannot rewind a running session; cancel the active run first")
-        if parent_session_id is not None and source_row.status is SessionStatus.WAITING:
-            raise ValueError(f"cannot rewind waiting child session {source_session_id!r}; cancel active work first")
         if source_row.last_event_sequence != expected_last_event_sequence:
             raise StoreConflict("session advanced while preparing rewind; retry")
         if through_sequence > source_row.last_event_sequence:
@@ -429,28 +421,25 @@ class _SessionsMixin(_ConnectionStore):
                 INSERT INTO sessions (
                     session_id, workspace, status, active_revision_id, run_id, turn, created_at, updated_at, last_event_sequence,
                     parent_session_id, root_session_id, depth, tool_allowlist_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?)
                 """,
                 (
                     new_session_id,
                     workspace,
-                    status.value,
+                    SessionStatus.IDLE.value,
                     revision_id,
-                    run_id,
+                    None,
                     turn_count,
                     now,
                     now,
                     through_sequence + 1,
-                    parent_session_id,
-                    root_session_id,
-                    depth,
+                    new_session_id,
                     allowlist_json,
                 ),
             )
         except sqlite3.IntegrityError as exc:
             raise ValueError(f"session {new_session_id!r} already exists") from exc
 
-        birth_root_id: str | None = None
         for expected_seq, row in enumerate(rows, start=1):
             seq, ev_run_id, ev_type, src, actor, ev_rev_id, payload_json, payload_bytes = row
             if int(seq) != expected_seq:
@@ -463,10 +452,6 @@ class _SessionsMixin(_ConnectionStore):
                 """,
                 (new_session_id, expected_seq, ev_run_id, ev_type, src, actor, ev_rev_id, payload_json, payload_bytes),
             )
-            if ev_type == EventType.CHILD_RESERVED and seq == 1:
-                decoded_birth = json.loads(payload_json)
-                if isinstance(decoded_birth, Mapping) and isinstance(decoded_birth.get("root_id"), str):
-                    birth_root_id = str(decoded_birth["root_id"])
             if ev_type in (
                 EventType.ASK_ANSWERED,
                 EventType.CONTINUATION_STARTED,
@@ -500,12 +485,7 @@ class _SessionsMixin(_ConnectionStore):
             through_sequence + 1,
             run_id="",
             revision_id=revision_id,
-            draft=EventDraft(
-                EventType.SESSION_REWOUND,
-                "core",
-                "user" if parent_session_id is None else "plugin",
-                rewound_payload,
-            ),
+            draft=EventDraft(EventType.SESSION_REWOUND, "core", "user", rewound_payload),
             now=now,
         )
         proj = self._connection.execute(
@@ -528,46 +508,6 @@ class _SessionsMixin(_ConnectionStore):
                 dropped_bytes=int(proj[5]),
                 now_ms=self._clock.now_ms(),
             )
-        if parent_session_id is not None:
-            core_overlay = self._connection.execute(
-                """
-                SELECT tier, model_override, reasoning_effort_override
-                FROM session_overlays
-                WHERE session_id = ? AND owner = 'core'
-                """,
-                (source_session_id,),
-            ).fetchone()
-            if core_overlay is not None:
-                self._connection.execute(
-                    """
-                    INSERT INTO session_overlays (
-                        session_id, owner, tier, model_override, reasoning_effort_override, created_at, updated_at
-                    ) VALUES (?, 'core', ?, ?, ?, ?, ?)
-                    """,
-                    (new_session_id, core_overlay[0], core_overlay[1], core_overlay[2], now, now),
-                )
-            if run_id and status in (SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.INTERRUPTED):
-                cp_payload: dict[str, object] = {}
-                if birth_root_id is not None:
-                    cp_payload["root_id"] = birth_root_id
-                self._connection.execute(
-                    """
-                    INSERT INTO checkpoints (
-                        session_id, kind, revision_id, run_id, last_event_sequence, payload_json,
-                        root_id, approval_sequence, ask_sequence, ask_request_id, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)
-                    """,
-                    (
-                        new_session_id,
-                        CheckpointKind.TERMINAL.value,
-                        revision_id,
-                        run_id,
-                        through_sequence + 1,
-                        canonical_json(cp_payload),
-                        birth_root_id,
-                        now,
-                    ),
-                )
         if prepared_states:
             state_updates = [
                 StagedStateUpdate(
@@ -591,104 +531,16 @@ class _SessionsMixin(_ConnectionStore):
         return SessionRecord(
             session_id=new_session_id,
             workspace=workspace,
-            status=status,
+            status=SessionStatus.IDLE,
             active_revision_id=revision_id,
-            run_id=run_id,
+            run_id=None,
             turn=turn_count,
             last_event_sequence=through_sequence + 1,
-            parent_session_id=parent_session_id,
-            root_session_id=root_session_id,
-            depth=depth,
+            parent_session_id=None,
+            root_session_id=new_session_id,
+            depth=0,
             tool_allowlist=source_row.tool_allowlist,
         )
-
-    def fork_session_tree(
-        self,
-        *,
-        source_session_id: str,
-        new_session_id: str,
-        workspace: str,
-        revision_id: str,
-        through_sequence: int,
-        rewound_user_sequence: int | None,
-        turn_count: int,
-        expected_last_event_sequence: int,
-        root_prepared_states: Sequence[ForkPreparedStateSpec] = (),
-        children: Sequence[ForkChildSpec] = (),
-        branch_summary: str | None = None,
-    ) -> SessionRecord:
-        """Atomically fork a root session prefix together with all surviving child prefixes and states."""
-        if not new_session_id or new_session_id == source_session_id:
-            raise ValueError("forked session id must be non-empty and distinct from source_session_id")
-        if type(through_sequence) is not int or through_sequence < 0:
-            raise ValueError("through_sequence must be a non-negative integer")
-        if type(turn_count) is not int or turn_count < 0:
-            raise ValueError("turn_count must be a non-negative integer")
-        now = self._clock.now_ms()
-        with self._lock:
-            self._check_open()
-            with self._atomic():
-                source_root = read_session(self._connection, source_session_id)
-                if source_root.parent_session_id is not None:
-                    raise ValueError("delegated child sessions cannot be rewound directly")
-                rev_row = self._connection.execute(
-                    "SELECT 1 FROM workspace_state WHERE workspace = ? AND active_revision_id = ?",
-                    (workspace, revision_id),
-                ).fetchone()
-                if rev_row is None:
-                    raise StoreConflict(f"workspace revision moved away from {revision_id!r}; retry against the current revision")
-                root_record = self._fork_single_session_locked(
-                    source_session_id=source_session_id,
-                    new_session_id=new_session_id,
-                    workspace=workspace,
-                    revision_id=revision_id,
-                    through_sequence=through_sequence,
-                    rewound_user_sequence=rewound_user_sequence,
-                    turn_count=turn_count,
-                    expected_last_event_sequence=expected_last_event_sequence,
-                    parent_session_id=None,
-                    root_session_id=new_session_id,
-                    depth=0,
-                    status=SessionStatus.IDLE,
-                    run_id=None,
-                    prepared_states=root_prepared_states,
-                    now=now,
-                    branch_summary=branch_summary,
-                )
-                for child_spec in children:
-                    self._fork_single_session_locked(
-                        source_session_id=child_spec.source_child_id,
-                        new_session_id=child_spec.physical_child_id,
-                        workspace=workspace,
-                        revision_id=revision_id,
-                        through_sequence=child_spec.through_sequence,
-                        rewound_user_sequence=None,
-                        turn_count=child_spec.turn_count,
-                        expected_last_event_sequence=child_spec.expected_last_event_sequence,
-                        parent_session_id=child_spec.parent_session_id,
-                        root_session_id=child_spec.root_session_id,
-                        depth=child_spec.depth,
-                        status=child_spec.status,
-                        run_id=child_spec.last_run_id,
-                        prepared_states=child_spec.prepared_states,
-                        now=now,
-                    )
-                    self._connection.execute(
-                        """
-                        INSERT INTO session_child_bindings (
-                            parent_session_id, logical_child_id, physical_child_id, source_child_id, through_sequence, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            child_spec.parent_session_id,
-                            child_spec.logical_child_id,
-                            child_spec.physical_child_id,
-                            child_spec.source_child_id,
-                            child_spec.through_sequence,
-                            now,
-                        ),
-                    )
-                return root_record
 
     def fork_session_prefix(
         self,
@@ -701,15 +553,36 @@ class _SessionsMixin(_ConnectionStore):
         rewound_user_sequence: int | None,
         turn_count: int,
         expected_last_event_sequence: int,
+        prepared_states: Sequence[ForkPreparedStateSpec] = (),
+        branch_summary: str | None = None,
     ) -> SessionRecord:
         """Atomically fork a non-running top-level session prefix into a new idle session."""
-        return self.fork_session_tree(
-            source_session_id=source_session_id,
-            new_session_id=new_session_id,
-            workspace=workspace,
-            revision_id=revision_id,
-            through_sequence=through_sequence,
-            rewound_user_sequence=rewound_user_sequence,
-            turn_count=turn_count,
-            expected_last_event_sequence=expected_last_event_sequence,
-        )
+        if not new_session_id or new_session_id == source_session_id:
+            raise ValueError("forked session id must be non-empty and distinct from source_session_id")
+        if type(through_sequence) is not int or through_sequence < 0:
+            raise ValueError("through_sequence must be a non-negative integer")
+        if type(turn_count) is not int or turn_count < 0:
+            raise ValueError("turn_count must be a non-negative integer")
+        now = self._clock.now_ms()
+        with self._lock:
+            self._check_open()
+            with self._atomic():
+                rev_row = self._connection.execute(
+                    "SELECT 1 FROM workspace_state WHERE workspace = ? AND active_revision_id = ?",
+                    (workspace, revision_id),
+                ).fetchone()
+                if rev_row is None:
+                    raise StoreConflict(f"workspace revision moved away from {revision_id!r}; retry against the current revision")
+                return self._fork_single_session_locked(
+                    source_session_id=source_session_id,
+                    new_session_id=new_session_id,
+                    workspace=workspace,
+                    revision_id=revision_id,
+                    through_sequence=through_sequence,
+                    rewound_user_sequence=rewound_user_sequence,
+                    turn_count=turn_count,
+                    expected_last_event_sequence=expected_last_event_sequence,
+                    prepared_states=prepared_states,
+                    now=now,
+                    branch_summary=branch_summary,
+                )

@@ -691,7 +691,7 @@ def test_session_rows_read_fork_origins_and_client_lineage(tmp_path: Path) -> No
                 events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": f"hi {idx}"}),),
                 status=SessionStatus.COMPLETED,
             )
-            store.fork_session_tree(
+            store.fork_session_prefix(
                 source_session_id=src_id,
                 new_session_id=dst_id,
                 workspace=str(workspace),
@@ -700,8 +700,7 @@ def test_session_rows_read_fork_origins_and_client_lineage(tmp_path: Path) -> No
                 rewound_user_sequence=1,
                 turn_count=1,
                 expected_last_event_sequence=1,
-                root_prepared_states=(),
-                children=(),
+                prepared_states=(),
             )
             expected_origins[dst_id] = (src_id, 1)
 

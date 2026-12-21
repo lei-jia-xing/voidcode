@@ -45,6 +45,44 @@ def read_session(connection: sqlite3.Connection, session_id: str) -> SessionReco
     return _decode_session(row)
 
 
+def child_ownership_error(
+    connection: sqlite3.Connection,
+    parent_session_id: str,
+    child: SessionRecord,
+) -> PermissionError:
+    """Build a clear ownership error distinguishing pre-rewind branch children from unrelated sessions."""
+    if child.parent_session_id is not None and _is_rewind_ancestor_locked(connection, parent_session_id, child.root_session_id):
+        return PermissionError(
+            f"child session {child.session_id!r} belongs to a pre-rewind branch ({child.root_session_id!r}) "
+            "and is read-only; spawn a new child task in this session instead"
+        )
+    return PermissionError("child session does not belong to this parent session")
+
+
+def _is_rewind_ancestor_locked(
+    connection: sqlite3.Connection,
+    session_id: str,
+    candidate_ancestor_id: str,
+) -> bool:
+    current = session_id
+    seen: set[str] = set()
+    while current and current not in seen:
+        seen.add(current)
+        row = connection.execute(
+            "SELECT payload_json FROM session_events WHERE session_id = ? AND event_type = ? ORDER BY sequence DESC LIMIT 1",
+            (current, EventType.SESSION_REWOUND),
+        ).fetchone()
+        if row is None or not isinstance(row[0], str):
+            return False
+        origin = _decode_fork_origin(row[0])
+        if origin is None:
+            return False
+        if origin.source_session_id == candidate_ancestor_id:
+            return True
+        current = origin.source_session_id
+    return False
+
+
 def _extract_summary(raw_payload_json: object) -> str | None:
     if not isinstance(raw_payload_json, str):
         return None
@@ -436,3 +474,9 @@ class _SessionQueriesMixin(_ConnectionStore):
                     (workspace, after_session_id, limit),
                 )
             return tuple(_decode_session(row) for row in cursor.fetchall())
+
+    def child_ownership_error(self, parent_session_id: str, child: SessionRecord) -> PermissionError:
+        """Return a clear ownership error distinguishing pre-rewind children from unrelated ones."""
+        with self._lock:
+            self._check_open()
+            return child_ownership_error(self._connection, parent_session_id, child)

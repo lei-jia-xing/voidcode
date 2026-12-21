@@ -138,7 +138,6 @@ def test_subagent_waiting_gates_distinguish_ask_and_approval_end_to_end(tmp_path
             ask_child = _ask_child_node()
             assert ask_child is not None
             assert ask_child.waiting_kind == "ask"
-            assert ask_child.awaiting_approval is False
             assert ask_child.pending_title == "Pick target"
             assert ask_child.pending_request_id is not None
 
@@ -180,7 +179,7 @@ def test_subagent_waiting_gates_distinguish_ask_and_approval_end_to_end(tmp_path
             assert ans.status == "completed"
             assert ans.output is not None and "prod" in ans.output
 
-            # 2. Child parks on approval: wait/descendants see waiting_kind='approval' + awaiting_approval=True.
+            # 2. Child parks on approval: wait/descendants see waiting_kind='approval'.
             parent2 = core.create_session("parent-approval")
             run2 = core.run("SPAWN_APPROVAL_PARENT", session_id=parent2.session_id, max_steps=6)
             while run2.status == "waiting" and run2.pending_approval is not None:
@@ -200,7 +199,6 @@ def test_subagent_waiting_gates_distinguish_ask_and_approval_end_to_end(tmp_path
             approval_child = _approval_child_node()
             assert approval_child is not None
             assert approval_child.waiting_kind == "approval"
-            assert approval_child.awaiting_approval is True
             assert approval_child.pending_title == "write"
             assert approval_child.pending_request_id is not None
 

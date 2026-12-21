@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from voidcode.capabilities.context_queries import CompactionTotals, PrePruneStats
 from voidcode.capabilities.model_roles import resolve_role_model
-from voidcode.capabilities.plugin_state import PluginStateStore
+from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
 from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
 from voidcode.sdk.hooks import ContextOverflowContext, PluginFact, RunFinishedFact, UsageFact
@@ -127,13 +127,13 @@ class CompactionState:
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> CompactionState:
-        unknown = sorted(set(payload) - _STATE_KEYS)
-        if unknown:
-            raise ValueError(f"compaction state has unsupported field: {unknown[0]}")
-        missing = sorted(_STATE_KEYS - set(payload))
-        if missing:
-            raise ValueError(f"compaction state is missing field: {missing[0]}")
-        if payload["schema_version"] != SCHEMA_VERSION:
+        require_keys(
+            payload,
+            _STATE_KEYS,
+            unknown=lambda extra: f"compaction state has unsupported field: {extra[0]}",
+            missing=lambda absent: f"compaction state is missing field: {absent[0]}",
+        )
+        if type(payload["schema_version"]) is not int or payload["schema_version"] != SCHEMA_VERSION:
             raise ValueError(f"compaction state schema_version must be {SCHEMA_VERSION}")
         return CompactionState(
             cursor_sequence=_non_negative_int(payload["cursor_sequence"], field="cursor_sequence"),
@@ -185,15 +185,7 @@ def _projection_from_payload(raw: object) -> LastProjection | None:
 
 
 def _store(services: StateServices) -> PluginStateStore[CompactionState]:
-    """This plugin's session-state store: strict keys, typed parse, CAS save."""
-    return PluginStateStore(
-        services,
-        keys=frozenset({"schema_version", "cursor_sequence", "last_projection", "cumulative"}),
-        parse=CompactionState.from_payload,
-        serialize=CompactionState.to_payload,
-        empty=CompactionState,
-        unknown=lambda extra: f"compaction state has unsupported field: {extra[0]}",
-    )
+    return PluginStateStore(services, parse=CompactionState.from_payload, serialize=CompactionState.to_payload, empty=CompactionState)
 
 
 # --- Configuration (strict) ---

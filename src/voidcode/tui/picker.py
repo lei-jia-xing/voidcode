@@ -9,6 +9,7 @@ from typing import Literal
 from rich import box as rich_box
 from rich.text import Text
 
+from voidcode.sdk._text import fuzzy_rank
 from voidcode.sdk.commands import CommandDescriptor
 
 from .keys import Key
@@ -41,28 +42,16 @@ def _score_field(needle: str, haystack: str) -> int | None:
     if idx != -1:
         boundary_bonus = 0 if idx > 0 and haystack[idx - 1] in _WORD_SEPARATORS else 20
         return 40 + boundary_bonus + idx
-    # Ordered subsequence match with compactness penalty.
-    pos = 0
-    first = -1
-    gaps = 0
-    for ch in needle:
-        found = haystack.find(ch, pos)
-        if found == -1:
-            return None
-        if first == -1:
-            first = found
-        else:
-            gaps += found - pos
-        pos = found + 1
+    rank = fuzzy_rank(haystack, needle)
+    if rank is None:
+        return None
+    first, gaps, _ = rank
     return 200 + first + gaps * 3
 
 
 def fuzzy_score(needle: str, *fields: str) -> int | None:
     """Best fuzzy score across multiple searchable fields (Unicode casefolded)."""
-    query = needle.strip().casefold()
-    if not query:
-        return 0
-    tokens = [part for part in query.split() if part]
+    tokens = needle.casefold().split()
     if not tokens:
         return 0
     folded = [field.casefold() for field in fields if field]

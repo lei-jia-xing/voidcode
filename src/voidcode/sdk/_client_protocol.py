@@ -101,7 +101,6 @@ class SessionClient(Protocol):
         before_sequence: int | None = None,
         through_sequence: int | None = None,
         new_session_id: str | None = None,
-        cancel_active: bool = True,
         carry_summary: bool = False,
         branch_summary: str | None = None,
     ) -> RewindReceipt: ...

@@ -16,7 +16,6 @@ class PruneBlockerKind(StrEnum):
     CONTINUATION = "continuation"
     BACKGROUND_ACTION = "background_action"
     REWIND_SOURCE = "rewind_source"
-    CHILD_BINDING = "child_binding"
     CHILD_SESSION = "child_session"
     PERSISTED_REFERENCE = "persisted_reference"
     STATE_FILE_REFERENCE = "state_file_reference"

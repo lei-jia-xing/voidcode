@@ -33,7 +33,6 @@ from .types import (
 )
 
 DEFAULT_MCP_REQUEST_TIMEOUT_SECONDS = 30.0
-_MAX_DISCOVERY_PAGES = 100
 _SERVER_TEARDOWN_TIMEOUT_SECONDS = 10.0
 
 
@@ -64,9 +63,6 @@ class ManagedMcpManager(
         self._bridge_lock = threading.Lock()
         self._elicitation_bridges_by_id = {}
         self._claimed_elicitation_ids = set()
-
-    def _max_discovery_pages(self) -> int:
-        return _MAX_DISCOVERY_PAGES
 
     def _teardown_timeout_seconds(self) -> float:
         return _SERVER_TEARDOWN_TIMEOUT_SECONDS

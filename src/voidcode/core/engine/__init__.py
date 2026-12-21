@@ -537,9 +537,6 @@ class Core(
 
     # Rewind facade: causal fork orchestration lives in SessionRewindManager.
 
-    def claim_reserved_child(self, child_id: str, reason: str) -> bool:
-        return self._delegation._claim_reserved_child(child_id, reason)
-
     def rewind_points(self, session_id: str) -> tuple[RewindPoint, ...]:
         """List committed user prompts where ``session_id`` may fork backward."""
         return self._session_rewind.rewind_points(session_id)
@@ -551,7 +548,7 @@ class Core(
         before_sequence: int | None = None,
         through_sequence: int | None = None,
     ) -> RewindPlanReceipt:
-        """Read-only causal effect plan for rewinding ``session_id`` without mutating sessions or processes."""
+        """Read-only plan for rewinding ``session_id`` without mutating sessions or processes."""
         return self._session_rewind.rewind_plan(session_id, before_sequence=before_sequence, through_sequence=through_sequence)
 
     def rewind_session(
@@ -561,16 +558,14 @@ class Core(
         before_sequence: int | None = None,
         through_sequence: int | None = None,
         new_session_id: str | None = None,
-        cancel_active: bool = True,
         branch_summary: str | None = None,
     ) -> RewindReceipt:
-        """Create a derived idle session tree (parent, surviving children, and states) at a rewind cut."""
+        """Fork a root session prefix into a new idle session without mutating the source branch."""
         return self._session_rewind.rewind_session(
             session_id,
             before_sequence=before_sequence,
             through_sequence=through_sequence,
             new_session_id=new_session_id,
-            cancel_active=cancel_active,
             branch_summary=branch_summary,
         )
 

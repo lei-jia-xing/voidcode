@@ -135,12 +135,12 @@ def todo_observer(
             incomplete_count = _incomplete_count(state.phases)
             mutation_count = mid_state.mutation_baseline
     else:
-        state, reminder = _account_run_finish(state, fact, cycle_id, config.max_per_cycle)
+        state, reminder = _account_run_finish(state, fact, cycle_id, config.todo.max_per_cycle)
         if reminder is not None:
             todo_state = state.todo_reminder
             reminder_type = TODO_REMINDER_KIND
             attempt = todo_state.attempts
-            max_attempts = config.max_per_cycle
+            max_attempts = config.todo.max_per_cycle
             incomplete_count = _incomplete_count(state.phases)
 
     if reminder is not None and reminder_type is not None:

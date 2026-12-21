@@ -24,11 +24,6 @@ if TYPE_CHECKING:
 _BLOCKERS = """
     WITH members AS MATERIALIZED (
         SELECT session_id, workspace, archived_at FROM sessions WHERE root_session_id = :root
-    ),
-    external_bindings AS (
-        SELECT parent_session_id, physical_child_id AS target FROM session_child_bindings
-        UNION ALL SELECT parent_session_id, source_child_id FROM session_child_bindings
-        UNION ALL SELECT parent_session_id, logical_child_id FROM session_child_bindings
     )
     SELECT 'branch_member' AS kind, session_id, NULL AS reference_id FROM members
         WHERE archived_at IS NULL OR workspace <> :workspace
@@ -49,10 +44,6 @@ _BLOCKERS = """
         FROM session_events e WHERE e.event_type = :rewound
         AND e.session_id NOT IN (SELECT session_id FROM members)
         AND json_extract(e.payload_json, '$.source_session_id') IN (SELECT session_id FROM members)
-    UNION
-    SELECT 'child_binding', parent_session_id, target FROM external_bindings
-        WHERE parent_session_id NOT IN (SELECT session_id FROM members)
-        AND target IN (SELECT session_id FROM members)
     UNION
     SELECT 'child_session', session_id, parent_session_id FROM sessions
         WHERE session_id NOT IN (SELECT session_id FROM members)

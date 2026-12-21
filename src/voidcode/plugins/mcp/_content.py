@@ -21,10 +21,6 @@ _RESOURCE_TEXT_PREVIEW_BYTES = 16 * 1024
 _MAX_RESOURCE_PREVIEWS = 100
 
 
-def _utf8_preview(text: str, limit: int) -> str:
-    return text.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
-
-
 def _single_line(value: str | None, limit: int = 160) -> str | None:
     if value is None:
         return None
@@ -99,7 +95,7 @@ def _bounded_text_part(text: str, *, header: str, services: ArtifactServices) ->
     if len(header.encode("utf-8")) + 1 + len(raw) <= MAX_VIEW_DATA_BYTES:
         return TextPart(f"{header}\n{text}"), None
     reference = services.spill_artifact(text, media_type="text/plain; charset=utf-8")
-    preview = _utf8_preview(text, _RESOURCE_TEXT_PREVIEW_BYTES)
+    preview = raw[:_RESOURCE_TEXT_PREVIEW_BYTES].decode("utf-8", errors="ignore")
     return TextPart(f"{header}\n{preview}", reference=reference), reference
 
 

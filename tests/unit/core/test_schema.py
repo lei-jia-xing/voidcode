@@ -70,4 +70,5 @@ def test_only_current_schema_identity_opens(tmp_path: Path) -> None:
         indexes = {row[1] for row in conn.execute("PRAGMA index_list('sessions')").fetchall()}
         assert "sessions_workspace_updated_idx" in indexes
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
-        assert {"session_state_history", "session_child_bindings"} <= tables
+        assert "session_state_history" in tables
+        assert "session_child_bindings" not in tables

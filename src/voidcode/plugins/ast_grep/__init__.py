@@ -12,7 +12,8 @@ from collections.abc import Mapping
 
 from voidcode.sdk.plugin import Plugin, strict_plugin_config
 
-from .ast_grep_tool import AstGrepReplaceTool, AstGrepTool
+from .replace_tool import AstGrepReplaceTool
+from .search_tool import AstGrepTool
 
 __all__ = ["AstGrepReplaceTool", "AstGrepTool", "create_plugin"]
 

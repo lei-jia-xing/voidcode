@@ -234,18 +234,13 @@ def _handle_session_rewound(app: CoreTuiApp, frame: SessionRewoundEvent, rows: l
     rows.append(app.styles.fg("dim", f"Switched to rewound session {dst} (from {src}; kept {receipt.through_sequence} events)"))
     if receipt.effects is not None:
         eff = receipt.effects
-        if eff.forked_children:
-            forked_desc = ", ".join(f"{safe(c.logical_child_id[:8])}@seq{c.through_sequence}" for c in eff.forked_children[:4])
-            if len(eff.forked_children) > 4:
-                forked_desc += f" (+{len(eff.forked_children) - 4})"
-            rows.append(app.styles.fg("dim", f"Cascaded child forks ({len(eff.forked_children)}): {forked_desc}"))
-        if eff.pruned_children:
-            rows.append(app.styles.fg("dim", f"Pruned post-cut children: {len(eff.pruned_children)}"))
-        if eff.cancelled_children or eff.cancelled_processes:
+        if eff.source_active_children or eff.source_active_processes:
             rows.append(
                 app.styles.fg(
                     "warning",
-                    f"Cancelled active work: {len(eff.cancelled_children)} child(ren), {len(eff.cancelled_processes)} process(es)",
+                    f"Source branch {src} still has active work: "
+                    f"{len(eff.source_active_children)} subagent(s), {len(eff.source_active_processes)} process(es) — "
+                    f"switch back to {src} to stop them if needed",
                 )
             )
         if eff.state_actions:

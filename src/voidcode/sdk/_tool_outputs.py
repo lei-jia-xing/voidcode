@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
+from ._text import truncate_utf8
 from .services.artifacts import ArtifactReference
 
 TOOL_OUTPUT_BYTES: Final[int] = 50 * 1024
@@ -234,10 +235,8 @@ def clip_utf8_bytes(text: str, max_bytes: int) -> tuple[str, bool]:
     """Slice ``text`` on a clean UTF-8 codepoint boundary within ``max_bytes``."""
     if type(max_bytes) is not int or max_bytes < 0:
         raise ValueError("max_bytes must be a non-negative integer")
-    raw = text.encode("utf-8")
-    if len(raw) <= max_bytes:
-        return text, False
-    return raw[:max_bytes].decode("utf-8", errors="ignore"), True
+    clipped = truncate_utf8(text, max_bytes)
+    return clipped, len(clipped) != len(text)
 
 
 def composite_ordered_text(output: CompositeOutput) -> str:

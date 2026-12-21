@@ -110,48 +110,41 @@ class McpToolCallResult:
     safety: McpToolSafety = field(default_factory=McpToolSafety)
 
 
-@dataclass(frozen=True, slots=True)
-class McpResourceDescriptor:
-    """One server-provided resource descriptor with owned, bounded metadata."""
-
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _ResourceMetadata:
     server_name: str
-    uri: str
     name: str
     title: str | None = None
     description: str | None = None
     mime_type: str | None = None
-    size: int | None = None
     icons: tuple[Mapping[str, object], ...] = ()
     annotations: Mapping[str, object] = field(default_factory=dict)
     meta: Mapping[str, object] = field(default_factory=dict)
 
-    def __post_init__(self) -> None:
+    def _own_metadata(self) -> None:
         if not isinstance(self.server_name, str) or not self.server_name:
             raise ValueError("MCP resource descriptor requires a server name")
-        if not isinstance(self.uri, str) or not self.uri:
-            raise ValueError("MCP resource descriptor requires a URI")
         if not isinstance(self.name, str) or not self.name:
             raise ValueError("MCP resource descriptor requires a name")
         for name in ("title", "description", "mime_type"):
             value = getattr(self, name)
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"MCP resource descriptor {name} must be text or None")
-        if self.size is not None and (type(self.size) is not int or self.size < 0):
-            raise ValueError("MCP resource descriptor size must be a non-negative integer or None")
-        icons = tuple(self.icons)
-        if any(not isinstance(icon, Mapping) for icon in icons):
+        if any(not isinstance(icon, Mapping) for icon in self.icons):
             raise ValueError("MCP resource descriptor icons must be JSON objects")
-        object.__setattr__(self, "icons", tuple(own_json_object(icon) for icon in icons))
+        if not isinstance(self.annotations, Mapping) or not isinstance(self.meta, Mapping):
+            raise ValueError("MCP resource annotations and _meta must be JSON objects")
+        object.__setattr__(self, "icons", tuple(own_json_object(icon) for icon in self.icons))
         object.__setattr__(self, "annotations", own_json_object(self.annotations))
         object.__setattr__(self, "meta", own_json_object(self.meta))
 
-    def as_payload(self) -> dict[str, object]:
-        payload: dict[str, object] = {"server": self.server_name, "uri": self.uri, "name": self.name}
-        for key, value in (("title", self.title), ("description", self.description), ("mimeType", self.mime_type), ("size", self.size)):
+    def _payload(self, key: Literal["uri", "uriTemplate"], uri: str, size: int | None = None) -> dict[str, object]:
+        payload: dict[str, object] = {"server": self.server_name, key: uri, "name": self.name}
+        for field_name, value in (("title", self.title), ("description", self.description), ("mimeType", self.mime_type), ("size", size)):
             if value is not None:
-                payload[key] = value
+                payload[field_name] = value
         if self.icons:
-            payload["icons"] = list(self.icons)
+            payload["icons"] = self.icons
         if self.annotations:
             payload["annotations"] = self.annotations
         if self.meta:
@@ -160,49 +153,34 @@ class McpResourceDescriptor:
 
 
 @dataclass(frozen=True, slots=True)
-class McpResourceTemplateDescriptor:
-    """One server-provided URI template; it is not a directly readable resource URI."""
-
-    server_name: str
-    uri_template: str
-    name: str
-    title: str | None = None
-    description: str | None = None
-    mime_type: str | None = None
-    icons: tuple[Mapping[str, object], ...] = ()
-    annotations: Mapping[str, object] = field(default_factory=dict)
-    meta: Mapping[str, object] = field(default_factory=dict)
+class McpResourceDescriptor(_ResourceMetadata):
+    uri: str
+    size: int | None = None
 
     def __post_init__(self) -> None:
-        if not isinstance(self.server_name, str) or not self.server_name:
-            raise ValueError("MCP resource template descriptor requires a server name")
-        if not isinstance(self.uri_template, str) or not self.uri_template:
-            raise ValueError("MCP resource template descriptor requires a URI template")
-        if not isinstance(self.name, str) or not self.name:
-            raise ValueError("MCP resource template descriptor requires a name")
-        for name in ("title", "description", "mime_type"):
-            value = getattr(self, name)
-            if value is not None and not isinstance(value, str):
-                raise ValueError(f"MCP resource template descriptor {name} must be text or None")
-        icons = tuple(self.icons)
-        if any(not isinstance(icon, Mapping) for icon in icons):
-            raise ValueError("MCP resource template descriptor icons must be JSON objects")
-        object.__setattr__(self, "icons", tuple(own_json_object(icon) for icon in icons))
-        object.__setattr__(self, "annotations", own_json_object(self.annotations))
-        object.__setattr__(self, "meta", own_json_object(self.meta))
+        if not isinstance(self.uri, str) or not self.uri:
+            raise ValueError("MCP resource descriptor requires a URI")
+        if self.size is not None and (type(self.size) is not int or self.size < 0):
+            raise ValueError("MCP resource descriptor size must be a non-negative integer or None")
+        self._own_metadata()
 
     def as_payload(self) -> dict[str, object]:
-        payload: dict[str, object] = {"server": self.server_name, "uriTemplate": self.uri_template, "name": self.name}
-        for key, value in (("title", self.title), ("description", self.description), ("mimeType", self.mime_type)):
-            if value is not None:
-                payload[key] = value
-        if self.icons:
-            payload["icons"] = list(self.icons)
-        if self.annotations:
-            payload["annotations"] = self.annotations
-        if self.meta:
-            payload["_meta"] = self.meta
-        return json_wire_object(payload)
+        return self._payload("uri", self.uri, self.size)
+
+
+@dataclass(frozen=True, slots=True)
+class McpResourceTemplateDescriptor(_ResourceMetadata):
+    """A URI template must be expanded before a resource can be read."""
+
+    uri_template: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.uri_template, str) or not self.uri_template:
+            raise ValueError("MCP resource template descriptor requires a URI template")
+        self._own_metadata()
+
+    def as_payload(self) -> dict[str, object]:
+        return self._payload("uriTemplate", self.uri_template)
 
 
 @dataclass(frozen=True, slots=True)

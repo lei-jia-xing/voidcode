@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from voidcode.sdk._text import fuzzy_rank
 from voidcode.sdk.resources import (
     MAX_RESOURCE_PAGE_ITEMS,
     MAX_RESOURCE_PREVIEW_CHARS,
@@ -114,29 +115,6 @@ def _artifact_label(core: Core, digest: str) -> str:
     return f"{media_type} · {size} bytes" if media_type else f"{size} bytes"
 
 
-def _fuzzy_match(text: str, needle: str) -> tuple[int, int, int] | None:
-    haystack = text.casefold()
-    target = needle.casefold()
-    if not target:
-        return (0, 0, len(haystack))
-    start: int | None = None
-    gaps = 0
-    cursor = 0
-    previous = -1
-    for ch in target:
-        pos = haystack.find(ch, cursor)
-        if pos < 0:
-            return None
-        if start is None:
-            start = pos
-        elif previous >= 0:
-            gaps += pos - previous - 1
-        previous = pos
-        cursor = pos + 1
-    assert start is not None
-    return (start, gaps, len(haystack))
-
-
 def _with_reader_lease(
     core: Core,
     runtime: PluginRuntime,
@@ -200,7 +178,7 @@ def complete_resources(core: Core, session_id: str, query: str, *, limit: int = 
         ranked: list[tuple[tuple[int, int, int], str, ResourceCompletionEntry]] = []
         for item in page.entries:
             item_suffix = item.uri.partition("://")[2]
-            rank = _fuzzy_match(item_suffix, suffix)
+            rank = fuzzy_rank(item_suffix, suffix)
             if rank is not None:
                 ranked.append((rank, item.uri.casefold(), ResourceCompletionEntry(uri=item.uri, label=item.label)))
         ranked.sort(key=lambda row: (row[0], row[1]))

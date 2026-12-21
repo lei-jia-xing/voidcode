@@ -305,29 +305,6 @@ class CoreTuiApp:
         self.composer.input_label = label
         self.composer.input_label_slot = slot
 
-    def _apply_path_completion(self, frame: events.PathCompletionEvent, rows: list[str]) -> None:
-        """Apply only the newest reply for the unchanged draft; never clear the draft."""
-        self._completion.apply(
-            frame,
-            rows,
-            catalog_revision=self.catalog_revision,
-            session_id=self.state.session_id,
-            generation=self._generation,
-        )
-
-    def _apply_resource_completion(self, frame: events.ResourceCompletionEvent, rows: list[str]) -> None:
-        """Apply only the newest resource-completion reply and start lazy preview."""
-        self._completion.apply_resource(
-            frame,
-            rows,
-            catalog_revision=self.catalog_revision,
-            session_id=self.state.session_id,
-            generation=self._generation,
-        )
-
-    def _apply_resource_preview(self, frame: events.ResourcePreviewEvent) -> None:
-        self._completion.apply_preview(frame, session_id=self.state.session_id, generation=self._generation)
-
     def _sync_input_completion(self, *, dismissed: bool = False) -> None:
         """Refresh the slash-name popup or queue the workspace path query; preserve selection."""
         self._completion.sync(
@@ -345,8 +322,6 @@ class CoreTuiApp:
         if not self.catalog_revision:
             catalog.unavailable(self)
         return self._input_catalog
-
-    _path_request = staticmethod(CompletionController.path_request)
 
     def statusline_snapshot(self) -> StatuslineSnapshot:
         """Build a frozen statusline snapshot from current app state."""

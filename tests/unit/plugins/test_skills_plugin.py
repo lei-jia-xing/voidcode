@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from concurrent.futures import CancelledError
 from pathlib import Path
-from typing import Literal
 
 import pytest
 
@@ -47,48 +46,9 @@ from voidcode.plugins.skills.registry import (
 )
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.resources import ResourcePage, ResourceProcessStatus, ResourceReadCaller, ResourceReadRequest
-from voidcode.sdk.services import ArtifactPage, ChildSessionSnapshot, EvictedJob, HistoryPageView, ProcessOutput
-from voidcode.sdk.tools import TextOutput, ToolDefinition
-
-
-class _ReaderServices:
-    """The narrow ``ResourceReaderServices`` surface a ``skill://`` reader may use."""
-
-    owner = "skills"
-
-    def get_state(self, scope: Literal["session", "workspace"] = "session") -> tuple[Mapping[str, object] | None, int]:
-        _ = scope
-        return None, 0
-
-    def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
-        raise FileNotFoundError(sha256)
-
-    def tool_definition(self, name: str) -> ToolDefinition | None:
-        _ = name
-        return None
-
-    def read_session_history(self, session_id: str, *, after_sequence: int = 0, offset: int = 0, limit: int = 100) -> HistoryPageView:
-        raise NotImplementedError(f"history for {session_id!r} is not driven ({after_sequence=}, {offset=}, {limit=})")
-
-    def read_child_snapshot(self, child_session_id: str) -> ChildSessionSnapshot | None:
-        raise NotImplementedError(f"snapshot for {child_session_id!r} is not driven")
-
-    def list_processes(self) -> tuple[ResourceProcessStatus, ...]:
-        return ()
-
-    def list_evicted_processes(self) -> tuple[EvictedJob, ...]:
-        return ()
-
-    def read_process_output(
-        self,
-        process_id: str,
-        *,
-        stream: Literal["stdout", "stderr"] = "stdout",
-        offset: int = 0,
-        limit: int = 65536,
-    ) -> ProcessOutput:
-        raise NotImplementedError(f"process output for {process_id!r} is not driven ({stream=}, {offset=}, {limit=})")
+from voidcode.sdk.resources import ResourcePage, ResourceReadCaller, ResourceReadRequest
+from voidcode.sdk.testing import MemoryResourceReaderServices
+from voidcode.sdk.tools import TextOutput
 
 
 def _data(result: CommandResult) -> Mapping[str, object]:
@@ -296,12 +256,15 @@ def test_skills_config_defaults_and_validation() -> None:
 
     with pytest.raises(ValueError, match="plugin skills config has unsupported keys"):
         parse_skills_config({"unknown": 1})
-    with pytest.raises(ValueError, match="field 'paths' must be an array"):
-        parse_skills_config({"paths": "skills"})
-    with pytest.raises(ValueError, match="field 'enabled' must be a boolean"):
+    for paths in ("skills", ["   "], [1]):
+        with pytest.raises(ValueError, match="paths"):
+            parse_skills_config({"paths": paths})
+    with pytest.raises(ValueError, match="enabled"):
         parse_skills_config({"enabled": "yes"})
-    with pytest.raises(ValueError, match="rule field 'extra' is not supported"):
-        parse_skills_config({"config": [{"extra": True}]})
+    for rule in ({}, {"name": " "}, {"name": "a", "path": "b"}, {"name": "a", "extra": True}, {"name": "a", "enabled": 0}):
+        with pytest.raises(ValueError, match=r"config\.0"):
+            parse_skills_config({"config": [rule]})
+    assert parse_skills_config({"config": [{"name": "  alpha  "}]}).rules == (SkillEnableRule(name="alpha"),)
 
 
 def test_build_registry_requires_explicit_enablement(tmp_path: Path) -> None:
@@ -330,7 +293,7 @@ def _read(
     return SkillReader(config).read(
         ResourceReadRequest(uri=uri, offset=offset, limit=limit, byte_offset=byte_offset, byte_limit=byte_limit),
         _caller(workspace),
-        _ReaderServices(),
+        MemoryResourceReaderServices(owner="skills"),
     )
 
 
@@ -385,7 +348,7 @@ def test_skill_reader_byte_pages_inventory_and_rejects_whitespace_names(tmp_path
 
     reader = SkillReader(config)
     caller = ResourceReadCaller(workspace=tmp_path, session_id="sess-1", revision_id="rev-1", run_id="run-1")
-    services = _ReaderServices()
+    services = MemoryResourceReaderServices(owner="skills")
     from voidcode.sdk.resources import ResourceEnumRequest, ResourceSearchRequest
 
     enum_page = reader.enumerate(ResourceEnumRequest(uri="skill://"), caller, services)
@@ -764,7 +727,7 @@ def test_skill_read_honors_abort_signal(tmp_path: Path) -> None:
         SkillReader(SkillsConfig(enabled=True)).read(
             ResourceReadRequest(uri="skill://alpha"),
             caller,
-            _ReaderServices(),
+            MemoryResourceReaderServices(owner="skills"),
         )
 
 

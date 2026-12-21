@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from voidcode.sdk.codec import decode_provider_result, decode_tool_call, decode_tool_result
 from voidcode.sdk.hooks import RequestWindow, is_stop_cause
 from voidcode.sdk.icons import Icon
-from voidcode.sdk.json_values import json_wire_object
+from voidcode.sdk.json_values import canonical_json_size, json_wire_object
 from voidcode.sdk.provider import ImageAttachment, ProviderMessage
 from voidcode.sdk.transcript import (
     ContextRecord,
@@ -116,11 +116,6 @@ def _icon(value: object) -> Icon | None:
     return Icon(glyph=glyph)
 
 
-def _measured_payload_bytes(payload: Mapping[str, object]) -> int:
-    """Canonical payload bytes for events without a stored size (synthetic rows)."""
-    return len(json.dumps(json_wire_object(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8"))
-
-
 def context_records(events: Sequence[StoredEvent], *, sizes: Mapping[int, int] | None = None) -> tuple[ContextRecord, ...]:
     """The shared prefix validator for context readers and projection admission."""
     from voidcode.sdk.provider import ProviderTurnResult
@@ -142,7 +137,7 @@ def context_records(events: Sequence[StoredEvent], *, sizes: Mapping[int, int] |
             if pending.pop(key, None) != content.call.tool_name:
                 valid = False
         if sizes is None:
-            size = _measured_payload_bytes(event.payload)
+            size = canonical_json_size(event.payload)
         else:
             size = sizes[event.sequence]
         records.append(ContextRecord(event.sequence, size, valid and not pending, entry))

@@ -415,7 +415,7 @@ $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 
 (default `$XDG_STATE_HOME` is `~/.local/state`). It contains:
 
-- `voidcode.db` — sessions, append-only events, checkpoints, revisions, FTS5 search index, and confirmation records (schema v13);
+- `voidcode.db` — sessions, append-only events, checkpoints, revisions, FTS5 search index, and confirmation records (schema v14);
 - `.state-lock` — shared Core and exclusive maintenance leases;
 - `private/<revision>.json` — the 0600 configuration snapshot for one revision, the only place provider credentials are stored;
 - `artifacts/` — content-addressed tool-output artifacts owned by the core;
@@ -429,7 +429,7 @@ Sessions are per-workspace: `voidcode session list` and `voidcode session show` 
 
 `voidcode session archive SESSION` hides a settled branch and its delegated children from the default session list. Use `voidcode session list --include-archived` to find it and `voidcode session show SESSION` to inspect its history. `voidcode session unarchive SESSION` restores access for work. Archived branches retain their queued work, which becomes eligible again after restoration. A branch with active work must settle first. Rewind forks remain independent branches. The CLI mutations require an offline workspace. Use `/session archive [id]` and `/session unarchive [id]` inside a running TUI.
 
-`voidcode session prune-plan SESSION` reads one SQLite snapshot for an archived branch. The JSON reports session and event counts, stored event payload bytes, and blockers such as pending work, resumable checkpoints, rewind history, and child bindings. The plan checks persisted IDs across surviving workspaces and resource links in retained state and artifacts. In the TUI, use `/session prune-plan [id]` to see the same blockers.
+`voidcode session prune-plan SESSION` reads one SQLite snapshot for an archived branch. The JSON reports session and event counts, stored event payload bytes, and blockers such as pending work, resumable checkpoints, and rewind history. The plan checks persisted IDs across surviving workspaces and resource links in retained state and artifacts. In the TUI, use `/session prune-plan [id]` to see the same blockers.
 
 `voidcode session prune SESSION --confirm` permanently removes the archived branch's history and session-owned rows. It takes the exclusive state directory lease and recomputes blockers in the write transaction. It leaves a minimal receipt that reserves the branch's old IDs and makes retrying the same command safe. Use `voidcode state compact` to reclaim SQLite pages after pruning.
 
@@ -443,7 +443,7 @@ Add `--artifact-references` to check whether filenames of stored CAS blobs appea
 
 ## Legacy State
 
-This build opens schema v13. Earlier databases, including v12, are refused without changes.
+This build opens schema v14. Earlier databases, including v13, are refused without changes.
 
 ## Plugin-only architecture
 

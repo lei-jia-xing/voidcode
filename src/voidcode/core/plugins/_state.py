@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import Literal
+from collections.abc import Mapping
 
-from voidcode.sdk._client_rewind_models import IrreversibleEffectSummary
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.plugin import SessionForkContext, StateSchema
 from voidcode.sdk.transcript import ContextHistory, TranscriptEntry, TranscriptPage
@@ -175,35 +173,3 @@ class PluginState(PluginRuntimeState):
             raise RuntimeError("prepare_fork must return a JSON object or None")
         self.state_schema(owner).validate(prepared)
         return json_wire_object(prepared)
-
-    def _run_fork_effect_hooks(
-        self,
-        hook_name: Literal["inspect_fork_effects", "settle_fork_effects"],
-        fork_context: SessionForkContext,
-    ) -> tuple[IrreversibleEffectSummary, ...]:
-        collected: list[IrreversibleEffectSummary] = []
-        for owner, plugin in self._plugins.items():
-            hook = plugin.inspect_fork_effects if hook_name == "inspect_fork_effects" else plugin.settle_fork_effects
-            if hook is None:
-                continue
-            try:
-                raw_items = hook(fork_context)
-            except Exception as exc:
-                raise RuntimeError(
-                    f"{hook_name} of {owner} ({fork_context.source_session_id} -> {fork_context.target_session_id}) failed: {exc}"
-                ) from exc
-            if isinstance(raw_items, (str, bytes)) or not isinstance(raw_items, Sequence):
-                raise RuntimeError(f"{hook_name} of {owner} must return a sequence of IrreversibleEffectSummary")
-            for item in raw_items:
-                if not isinstance(item, IrreversibleEffectSummary):
-                    raise RuntimeError(f"{hook_name} of {owner} returned invalid summary item: {type(item).__name__}")
-                collected.append(item)
-        return tuple(collected)
-
-    def inspect_fork_effects(self, fork_context: SessionForkContext) -> tuple[IrreversibleEffectSummary, ...]:
-        """Run read-only fork effect inspectors across all plugins before committing a rewind."""
-        return self._run_fork_effect_hooks("inspect_fork_effects", fork_context)
-
-    def settle_fork_effects(self, fork_context: SessionForkContext) -> tuple[IrreversibleEffectSummary, ...]:
-        """Run post-commit fork effect settlers across all plugins after creating a rewind fork."""
-        return self._run_fork_effect_hooks("settle_fork_effects", fork_context)

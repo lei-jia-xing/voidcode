@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from voidcode.sdk.json_values import canonical_json
+
 from ._database import _ConnectionStore
 from ._rows import _decode_background_action
-from ._values import BackgroundActionRecord, ContinuationStatus, StoreConflict, canonical_json
+from ._values import BackgroundActionRecord, ContinuationStatus, StoreConflict
 
 
 class _BackgroundActionsMixin(_ConnectionStore):

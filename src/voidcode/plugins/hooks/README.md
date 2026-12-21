@@ -14,7 +14,7 @@ Plugin-only keys (strict: unknown keys are rejected):
 - `timeout_seconds` (default `30.0`, maximum `600`): per-command timeout.
 - `pre_tool`, `post_tool`, `session_start`, `session_end`: lists of argv commands (`[[argv...], ...]`, each a non-empty array of non-empty strings).
 - `pre_tool_match`, `post_tool_match`: tool-name glob filters (stdlib `fnmatch`, case-sensitive) gating `pre_tool`/`post_tool`; empty matches every tool.
-- `pre_tool_rules`, `post_tool_rules`: arrays of fine-grained rule tables (`{tools?, paths?, arguments?, commands}`), evaluated alongside legacy `pre_tool`/`post_tool`:
+- `pre_tool_rules` and `post_tool_rules` each accept an array of rule tables (`{tools?, paths?, arguments?, commands}`). Rules work on their own. When both forms are configured, matching flat commands run first, followed by matching rules in declaration order. The flat command filters do not apply to rules.
   - `commands` (required): non-empty list of argv commands (`[[argv...], ...]`).
   - `tools` (optional): list of case-sensitive `fnmatch` tool-name globs.
   - `paths` (optional): list of workspace-relative POSIX path globs (supports recursive `**`); matches extracted path arguments (`path`, `file_path`, `file`, `target`, `target_path`, `directory`, `dir`, `paths`), normalizing `./` prefixes and excluding out-of-workspace targets or calls that supply no path arguments.
@@ -74,17 +74,19 @@ always valid JSON. Hook commands never receive arbitrary unbounded tool output.
   failure. Unknown top-level keys are ignored; non-string `diagnostic`/`guidance`
   values are a failure.
 - `action: "cancel"` denies a `pre_tool` call with the hook's `diagnostic` (or a
-  default message), bounded to 2000 characters. On a post-tool surface `cancel` is
+  fallback to `guidance`, then a default message). On a post-tool surface `cancel` is
   advisory: the note carries its `guidance`, or its `diagnostic` when there is no
   guidance. Lifecycle surfaces keep both and continue the loop.
 - A non-zero exit, spawn error, timeout, cancellation, or malformed response is a
   failure. `pre_tool` fails closed: the call is denied with a bounded reason that
   includes bounded stderr. `post_tool` and lifecycle surfaces fail open: the tool or
   run already decided, and the failure becomes a bounded visible note instead of
-  being swallowed. Earlier guidance from the same surface is kept in that note.
+  being swallowed. The note reserves space for the failure and keeps earlier
+  guidance when it fits.
 - stderr is ignored on success and surfaced on failure, cut at 2000 characters.
 
-All plugin notes and pre-tool denial reasons are bounded to 2000 characters.
+Plugin notes and pre-tool denial reasons contain at most 2000 characters of
+text plus a `[truncated]` marker when shortened.
 
 ### Timeouts and cancellation
 
@@ -95,7 +97,6 @@ and a timeout or cancellation kills the whole process group (SIGKILL), so a
 command's descendants do not outlive it. Captured stdout and stderr are each
 capped at 256 KiB.
 
-The executor polls a caller-provided abort signal every 50 ms and kills the process
-group when it fires. Core hook leases currently construct their context without an
-abort signal, so on today's production path cancellation is bounded only by the
-timeouts above; a hook can delay a turn for at most its surface budget.
+When the core supplies a run cancellation signal, the executor checks it every
+50 ms and stops the process group on cancellation. The timeouts also apply to
+invocations without a cancellation signal.

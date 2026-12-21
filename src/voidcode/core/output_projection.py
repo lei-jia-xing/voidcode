@@ -13,6 +13,7 @@ import json
 from dataclasses import replace
 
 from ..sdk.codec import encode_tool_result
+from ..sdk.json_values import canonical_json, canonical_json_size, iter_canonical_json
 from ..sdk.services import ArtifactPage, ArtifactReference
 from ..sdk.tools import (
     TOOL_OUTPUT_BYTES,
@@ -46,12 +47,11 @@ class ResultProjector:
     def persist(self, result: ToolResult, *, force: bool) -> tuple[ToolResult, int]:
         """Publish canonical JSON before any compact event can refer to it; never hash a self-reference."""
         result = replace(result, result_reference=None)
-        encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":"))
         pending: list[bytes] = []
         size = 0
         spill_id: str | None = None
         try:
-            for piece in encoder.iterencode(encode_tool_result(result)):
+            for piece in iter_canonical_json(encode_tool_result(result)):
                 data = piece.encode("utf-8")
                 size += len(data)
                 if spill_id is None and (force or size > TOOL_OUTPUT_BYTES):
@@ -145,7 +145,7 @@ class ResultProjector:
 
     def _spill_composite_table(self, columns: tuple[str, ...], rows: tuple[tuple[str, ...], ...], total_rows: int | None) -> ArtifactReference:
         document = {"columns": list(columns), "rows": [list(row) for row in rows], "total_rows": total_rows if total_rows is not None else len(rows)}
-        payload = json.dumps(document, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":")).encode("utf-8")
+        payload = canonical_json(document).encode("utf-8")
         spill_id, spill = self._artifacts.start_spill("application/json", owner="core")
         try:
             for start in range(0, len(payload), 65536):
@@ -175,7 +175,7 @@ class ResultProjector:
             if isinstance(candidate_result, ToolFailure):
                 candidate_result = replace(candidate_result, diagnostics=None)
             payload = encode_tool_result(candidate_result)
-            return len(json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False, separators=(",", ":")).encode("utf-8"))
+            return canonical_json_size(payload)
 
         if current_presentation is not None and _candidate_size(parts, current_presentation) > TOOL_OUTPUT_BYTES:
             # Drop duplicated composite presentation first before truncating parts; complete presentation stays on result_reference.

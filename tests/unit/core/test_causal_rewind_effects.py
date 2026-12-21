@@ -1,25 +1,28 @@
-"""Unit tests for v8 state history, child bindings, plugin prepare_fork hooks, and causal rewind planning."""
+"""Unit tests for state history, plugin prepare_fork hooks, root rewind planning, and branch isolation."""
 
 from __future__ import annotations
 
 import json
+import socket
 import sqlite3
+import sys
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+import uvicorn
 
 from tests.fixtures.core_factory import discard_core, loopback_server, open_core_for_test, write_loopback_config
 from tests.fixtures.reload_plugin import write_reload_plugin
 from tests.provider_loopback import openai_response
 from voidcode.cli import main as cli_main
-from voidcode.core.engine._rewind import safe_prefix_cut, validate_prefix_batch_boundary
-from voidcode.core.engine._rewind_plan import _child_causal_cut
+from voidcode.core.engine._rewind import validate_prefix_batch_boundary
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import (
     CheckpointKind,
     EventDraft,
-    ForkChildSpec,
     ForkPreparedStateSpec,
     SessionStatus,
     StagedStateUpdate,
@@ -39,9 +42,9 @@ from voidcode.plugins.todo.context import prepare_todo_fork
 from voidcode.projections.trace import TraceProjector
 from voidcode.projections.usage import UsageProjector
 from voidcode.sdk.codec import encode_provider_result, encode_tool_call
-from voidcode.sdk.plugin import ForkChildContext, SessionForkContext
+from voidcode.sdk.plugin import SessionForkContext
 from voidcode.sdk.provider import ProviderTurnResult
-from voidcode.sdk.tools import ToolCall
+from voidcode.sdk.tools import ToolCall, ToolEffect
 from voidcode.transport.http import create_core_app
 from voidcode.tui.client import CoreRpcClient
 
@@ -63,7 +66,6 @@ def test_session_state_history_is_immutable_and_restores_point_in_time(tmp_path:
     rev = core.command_catalog().revision_id
     sid = core.create_session("sess-state-hist").session_id
 
-    # Seq 1: save version 1 of state
     core.store.commit_staged(
         sid,
         run_id="run-1",
@@ -82,7 +84,6 @@ def test_session_state_history_is_immutable_and_restores_point_in_time(tmp_path:
             ),
         ),
     )
-    # Seq 2..3: update to version 2
     core.store.commit_staged(
         sid,
         run_id="run-2",
@@ -115,7 +116,6 @@ def test_session_state_history_is_immutable_and_restores_point_in_time(tmp_path:
     assert at_3[0].at_sequence == 3
     assert at_3[0].payload == {"schema_version": 1, "step": "v2"}
 
-    # History triggers forbid UPDATE or DELETE
     for sql in (
         "UPDATE session_state_history SET payload_json = '{}' WHERE session_id = ?",
         "DELETE FROM session_state_history WHERE session_id = ?",
@@ -124,13 +124,13 @@ def test_session_state_history_is_immutable_and_restores_point_in_time(tmp_path:
             core.store._connection.execute(sql, (sid,))  # noqa: SLF001
 
 
-def test_fork_session_tree_records_child_bindings_and_prepared_states(tmp_path: Path) -> None:
+def test_fork_session_prefix_copies_root_only_with_prepared_states(tmp_path: Path) -> None:
     core, workspace = _setup_core(tmp_path)
     rev = core.command_catalog().revision_id
     parent = core.create_session("parent-orig").session_id
-    child_logical = "child-logical-1"
+    child_id = "child-orig-1"
     child_rec = core.store.create_child_session(
-        child_logical,
+        child_id,
         str(workspace),
         rev,
         parent_session_id=parent,
@@ -138,7 +138,7 @@ def test_fork_session_tree_records_child_bindings_and_prepared_states(tmp_path: 
         depth=1,
         birth={"root_id": "root-act-1", "label": "worker"},
     )
-    child_rec = core.store.commit_staged(
+    core.store.commit_staged(
         child_rec.session_id,
         run_id="spawn-run",
         revision_id=rev,
@@ -155,14 +155,13 @@ def test_fork_session_tree_records_child_bindings_and_prepared_states(tmp_path: 
         revision_id=rev,
         events=(
             EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "turn 1"}),
-            EventDraft(EventType.CHILD_SPAWNED, "core", "plugin", {"child_session_id": child_logical, "label": "worker"}),
+            EventDraft(EventType.CHILD_SPAWNED, "core", "plugin", {"child_session_id": child_id, "label": "worker"}),
         ),
         status=SessionStatus.IDLE,
     )
 
     fork_root = "parent-fork"
-    fork_child = "child-physical-fork"
-    forked = core.store.fork_session_tree(
+    forked = core.store.fork_session_prefix(
         source_session_id=parent,
         new_session_id=fork_root,
         workspace=str(workspace),
@@ -171,31 +170,14 @@ def test_fork_session_tree_records_child_bindings_and_prepared_states(tmp_path: 
         rewound_user_sequence=1,
         turn_count=1,
         expected_last_event_sequence=2,
-        root_prepared_states=(
-            ForkPreparedStateSpec(owner="todo", schema_version=1, revision_id=rev, payload={"schema_version": 1, "items": ["keep"]}),
-        ),
-        children=(
-            ForkChildSpec(
-                logical_child_id=child_logical,
-                physical_child_id=fork_child,
-                source_child_id=child_logical,
-                parent_session_id=fork_root,
-                root_session_id=fork_root,
-                depth=1,
-                through_sequence=child_rec.last_event_sequence,
-                turn_count=1,
-                status=SessionStatus.COMPLETED,
-                expected_last_event_sequence=child_rec.last_event_sequence,
-                last_run_id="spawn-run",
-                prepared_states=(),
-            ),
-        ),
+        prepared_states=(ForkPreparedStateSpec(owner="todo", schema_version=1, revision_id=rev, payload={"schema_version": 1, "items": ["keep"]}),),
     )
     assert forked.session_id == fork_root
-    assert core.store.resolve_child_binding(parent, child_logical) == child_logical
-    assert core.store.resolve_child_binding(fork_root, child_logical) == fork_child
-    assert core.store.logical_child_id(fork_root, fork_child) == child_logical
-    assert core.store.resolve_descendant_binding(fork_root, child_logical) == (fork_root, fork_child)
+    assert forked.parent_session_id is None
+    assert forked.root_session_id == fork_root
+    assert forked.depth == 0
+    assert core.store.descendant_sessions(fork_root) == ()
+    assert core.store.descendant_sessions(parent)[0].session_id == child_id
     assert core.store.plugin_state("todo", "session", fork_root)[0] == {"schema_version": 1, "items": ("keep",)}
 
 
@@ -204,38 +186,20 @@ def test_prepare_fork_hooks_across_all_stateful_plugins() -> None:
         source_session_id="src-root",
         target_session_id="tgt-root",
         through_sequence=10,
-        forked_children={
-            "child-keep": ForkChildContext(
-                logical_child_id="child-keep",
-                physical_child_id="fork-child-keep",
-                source_child_id="child-keep",
-                through_sequence=4,
-            )
-        },
-        is_child=False,
     )
 
-    # 1. subagents
+    # 1. subagents drops delegation state so forks never inherit pre-rewind children
     sub_state = {
         "schema_version": SUBAGENTS_SCHEMA_VERSION,
-        "children": {
-            "child-keep": {"label": "keep", "group_id": "g1", "subagent_type": None, "result_schema": None},
-            "child-drop": {"label": "drop", "group_id": "g1", "subagent_type": None, "result_schema": None},
-            "child-drop2": {"label": "drop2", "group_id": "g2", "subagent_type": None, "result_schema": None},
-        },
-        "groups": {"g1": ["child-keep", "child-drop"], "g2": ["child-drop2"]},
+        "children": {"child-old": {"label": "old", "group_id": "g1", "subagent_type": None, "result_schema": None}},
+        "groups": {"g1": ["child-old"]},
     }
-    sub_forked = prepare_subagents_fork(sub_state, ctx)
-    sub_children = sub_forked["children"]
-    assert isinstance(sub_children, Mapping)
-    assert list(sub_children) == ["child-keep"]
-    assert sub_forked["groups"] == {"g1": ["child-keep"]}
+    assert prepare_subagents_fork(sub_state, ctx) is None
 
-    # 3. eval
-    eval_forked = prepare_eval_fork({"namespaces": {"default": {"x": 7}}}, ctx)
-    assert eval_forked == {"namespaces": {"default": {"x": 7}}}
+    # 2. eval
+    assert prepare_eval_fork({"namespaces": {"default": {"x": 7}}}, ctx) == {"namespaces": {"default": {"x": 7}}}
 
-    # 4. goal
+    # 3. goal
     goal_state = GoalState(
         goal_id="g1",
         status="active",
@@ -249,7 +213,7 @@ def test_prepare_fork_hooks_across_all_stateful_plugins() -> None:
     assert goal_forked.status == "paused"
     assert goal_forked.active_windows[0].end_sequence == 10
 
-    # 5. plan
+    # 4. plan
     plan_state = {
         "schema_version": PLAN_SCHEMA_VERSION,
         "phase": "drafting",
@@ -259,7 +223,7 @@ def test_prepare_fork_hooks_across_all_stateful_plugins() -> None:
     }
     assert prepare_plan_fork(plan_state, ctx) == plan_state
 
-    # 6. todo
+    # 5. todo
     todo_rem = {
         "attempts": 2,
         "awaiting_progress": True,
@@ -294,7 +258,7 @@ def test_prepare_fork_hooks_across_all_stateful_plugins() -> None:
     assert reminders["invocations"] == 0
     assert reminders["cycle_run_id"] is None
 
-    # 7. compaction
+    # 6. compaction
     pre = {
         "superseded_reads_pruned": 0,
         "cache_protected_skips": 0,
@@ -333,45 +297,6 @@ def test_prepare_fork_hooks_across_all_stateful_plugins() -> None:
     assert prepare_compaction_fork(comp_past, ctx)["last_projection"] is None
 
 
-def test_child_causal_cut_and_safe_prefix_cut() -> None:
-    def _ev(seq: int, et: EventType, payload: Mapping[str, object] | None = None) -> StoredEvent:
-        return StoredEvent("child-1", seq, "run", et, "core", "core", "rev-1", payload or {})
-
-    stop_turn: dict[str, object] = {"result": encode_provider_result(ProviderTurnResult(output="ok", done_reason="completed"))}
-    batch_turn: dict[str, object] = {
-        "result": encode_provider_result(
-            ProviderTurnResult(
-                tool_calls=(ToolCall(tool_name="echo", arguments={}, tool_call_id="c1"),),
-                done_reason="tool_calls",
-            )
-        )
-    }
-    events = [
-        _ev(1, EventType.CHILD_RESERVED),
-        _ev(2, EventType.USER_MESSAGE),
-        _ev(3, EventType.MODEL_TURN, stop_turn),
-        _ev(4, EventType.RUN_COMPLETED),
-        _ev(
-            5,
-            EventType.CONTINUATION_STARTED,
-            {"payload": {"kind": "child_followup", "origin_parent_sequence": 14}},
-        ),
-        _ev(6, EventType.MODEL_TURN, stop_turn),
-        _ev(7, EventType.RUN_COMPLETED),
-    ]
-    assert _child_causal_cut(events, parent_cut_sequence=10) == 4
-    assert _child_causal_cut(events, parent_cut_sequence=20) == 7
-    assert safe_prefix_cut(events, 4, minimum=1) == 4
-
-    # Safe prefix cut retreats before an incomplete tool batch
-    incomplete_batch_events = [
-        _ev(1, EventType.USER_MESSAGE),
-        _ev(2, EventType.MODEL_TURN, batch_turn),
-        _ev(3, EventType.TOOL_INTENT),
-    ]
-    assert safe_prefix_cut(incomplete_batch_events, 3, minimum=0) == 1
-
-
 def test_rewind_only_advances_at_complete_ordered_batches() -> None:
     def event(seq: int, kind: EventType, **payload: object) -> StoredEvent:
         return StoredEvent("s", seq, "run", kind, "core", "core", "rev", payload)
@@ -387,7 +312,6 @@ def test_rewind_only_advances_at_complete_ordered_batches() -> None:
         event(5, EventType.TOOL_COMPLETED, deferred=True),
     ]
     finished = [*prefix, event(6, EventType.TOOL_INTERRUPTED, batch_sequence=3, call=encode_tool_call(second))]
-    assert [safe_prefix_cut(finished, cut, minimum=1) for cut in range(8)] == [1, 1, 2, 2, 2, 2, 6, 6]
     validate_prefix_batch_boundary(finished)
     with pytest.raises(ValueError, match="middle of an unfinished"):
         validate_prefix_batch_boundary(prefix)
@@ -396,15 +320,14 @@ def test_rewind_only_advances_at_complete_ordered_batches() -> None:
         (event(6, EventType.TOOL_COMPLETED, batch_sequence=1), "crossed batch boundary"),
         (event(6, EventType.TOOL_COMPLETED, batch_sequence=3, call=encode_tool_call(first)), "mismatched its batch call"),
     ):
-        assert safe_prefix_cut([*prefix, bad], 6) == 2
         with pytest.raises(ValueError, match=reason):
             validate_prefix_batch_boundary([*prefix, bad])
 
     with pytest.raises(ValueError, match="must be an object"):
-        safe_prefix_cut([event(1, EventType.MODEL_TURN, result=[])], 1)
+        validate_prefix_batch_boundary([event(1, EventType.MODEL_TURN, result=[])])
 
 
-def test_rewind_plan_cancel_active_guard_rpc_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_rewind_preserves_source_active_work_with_reminder_rpc_and_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     source = tmp_path / "plugin"
     write_reload_plugin(source, tool_output="ok")
     workspace = tmp_path / "workspace"
@@ -423,14 +346,6 @@ def test_rewind_plan_cancel_active_guard_rpc_and_cli(tmp_path: Path, capsys: pyt
         points = core.rewind_points(sid)
         assert len(points) == 2
 
-        # Spawn a real background process launched in turn 2 (> points[1].through_sequence)
-        import socket
-        import sys
-        import threading
-        import time
-
-        import uvicorn
-
         proc_handle = core.plugin_runtime.processes.spawn(
             [sys.executable, "-c", "import time; time.sleep(30)"],
             workspace=workspace,
@@ -443,27 +358,53 @@ def test_rewind_plan_cancel_active_guard_rpc_and_cli(tmp_path: Path, capsys: pyt
             stderr_path=tmp_path / "proc.err",
             spawn_sequence=points[1].sequence,
         )
+        svc_handle = core.plugin_runtime.processes.spawn(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            workspace=workspace,
+            owner=PLUGIN_ID,
+            session_id=sid,
+            cwd=workspace,
+            env={},
+            stdin=True,
+            stdout_path=tmp_path / "svc.out",
+            stderr_path=tmp_path / "svc.err",
+            service=True,
+            query_service=False,
+            spawn_sequence=points[1].sequence,
+        )
         proc_id = proc_handle.process_id
+        svc_id = svc_handle.process_id
         try:
+            # Archive/default listing still sees both background jobs and non-query services.
+            assert set(core.plugin_runtime.processes.running_session_processes(sid)) == {proc_id, svc_id}
+            assert core.plugin_runtime.processes.running_session_processes(sid, include_services=False) == (proc_id,)
+
             plan = core.rewind_plan(sid, before_sequence=points[1].sequence)
             assert plan.through_sequence == points[1].through_sequence
-            assert plan.effects.cancelled_processes == (proc_id,)
+            assert plan.effects.source_active_processes == (proc_id,)
+            assert plan.effects.has_side_effects() is True
 
-            with pytest.raises(ValueError, match="cancel_active=True"):
-                core.rewind_session(sid, before_sequence=points[1].sequence, cancel_active=False)
-
-            # Commit with cancel_active=True -> auto-cancels live process
-            receipt = core.rewind_session(sid, before_sequence=points[1].sequence, cancel_active=True)
+            # Rewind must NOT cancel the source branch's running background process; it only reminds.
+            receipt = core.rewind_session(sid, before_sequence=points[1].sequence)
             assert receipt.effects is not None
-            assert receipt.effects.cancelled_processes == (proc_id,)
-            assert core.plugin_runtime.processes.running_session_processes(sid) == ()
+            assert receipt.effects.source_active_processes == (proc_id,)
+            assert set(core.plugin_runtime.processes.running_session_processes(sid)) == {proc_id, svc_id}
+
+            from voidcode._cli_render import render_session_mutation_human
+
+            plan_text = render_session_mutation_human("rewind_plan", plan.as_payload(), color=False)
+            assert "still has active work" in plan_text
+            assert "0 subagent(s), 1 process(es)" in plan_text
+            rewind_text = render_session_mutation_human("rewind", receipt.as_payload(), color=False)
+            assert "still has active work" in rewind_text
+            assert "0 subagent(s), 1 process(es)" in rewind_text
         finally:
             core.plugin_runtime.processes.cancel(proc_id, owner=PLUGIN_ID, session_id=sid)
+            core.plugin_runtime.processes.cancel(svc_id, owner=PLUGIN_ID, session_id=sid)
 
         core.close()
         discard_core(core)
 
-        # Verify RPC method session.rewind_plan over create_core_app + CoreRpcClient
         state_dir = tmp_path / "state"
         app = create_core_app(workspace=workspace, state_dir=state_dir, bearer_token="tok")
         with socket.socket() as sock:
@@ -492,7 +433,6 @@ def test_rewind_plan_cancel_active_guard_rpc_and_cli(tmp_path: Path, capsys: pyt
             srv.should_exit = True
             thread.join(timeout=10.0)
 
-        # CLI --plan prints JSON matching rewind_plan and sessions includes derived lineage
         capsys.readouterr()
         assert (
             cli_main(
@@ -514,8 +454,27 @@ def test_rewind_plan_cancel_active_guard_rpc_and_cli(tmp_path: Path, capsys: pyt
         cli_payload = json.loads(capsys.readouterr().out)
         assert cli_payload["through_sequence"] == points[1].through_sequence
         assert cli_payload["session_id"] == sid
+        assert "forked_children" not in cli_payload["effects"]
+        assert "cancelled_processes" not in cli_payload["effects"]
+        assert "source_active_processes" in cli_payload["effects"]
 
+        # Removed CLI flag is rejected visibly.
+        with pytest.raises(SystemExit) as exc_info:
+            cli_main(
+                [
+                    "--workspace",
+                    str(workspace),
+                    "--state-dir",
+                    str(state_dir),
+                    "session",
+                    "rewind",
+                    sid,
+                    "--no-cancel-active",
+                ]
+            )
+        assert exc_info.value.code == 2
         capsys.readouterr()
+
         assert cli_main(["--workspace", str(workspace), "--state-dir", str(state_dir), "session", "list"]) == 0
         sessions_payload = json.loads(capsys.readouterr().out)["sessions"]
         by_sid = {item["session_id"]: item for item in sessions_payload}
@@ -524,137 +483,10 @@ def test_rewind_plan_cancel_active_guard_rpc_and_cli(tmp_path: Path, capsys: pyt
         assert by_sid["rpc-forked-1"]["forked_through_sequence"] == points[1].through_sequence
 
 
-def test_plugin_inspect_and_settle_fork_effects_lifecycle_and_contracts(tmp_path: Path) -> None:
-    """Core invokes inspect_fork_effects read-only, settle_fork_effects post-commit, and validates contracts."""
-    from voidcode.core.activation import ExecutionConfig, ExecutionPolicy
-    from voidcode.core.engine import Core
-    from voidcode.core.plugins import PluginRuntime
-    from voidcode.core.plugins._contracts import PluginSource
-
-    workspace = (tmp_path / "ws").resolve()
-    workspace.mkdir()
-    state_dir = (tmp_path / "state").resolve()
-    db_path = state_dir / "voidcode.db"
-    log_path = tmp_path / "hook_calls.jsonl"
-
-    hook_pkg = tmp_path / "hook_plugin"
-    hook_pkg.mkdir()
-    (hook_pkg / "__init__.py").write_text(
-        f"""
-from __future__ import annotations
-import json
-import sqlite3
-from pathlib import Path
-from voidcode.sdk._client_rewind_models import IrreversibleEffectSummary
-from voidcode.sdk.plugin import Plugin, SessionForkContext
-
-LOG_PATH = Path({str(log_path)!r})
-DB_PATH = Path({str(db_path)!r})
-
-def _append(entry: dict[str, object]) -> None:
-    with LOG_PATH.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry) + "\\n")
-
-def _fork_committed(target_sid: str) -> bool:
-    if not DB_PATH.exists():
-        return False
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        row = conn.execute("SELECT 1 FROM sessions WHERE session_id = ?", (target_sid,)).fetchone()
-        return row is not None
-    finally:
-        conn.close()
-
-def _inspect(ctx: SessionForkContext) -> tuple[IrreversibleEffectSummary, ...]:
-    _append({{"kind": "inspect", "target": ctx.target_session_id, "ws": str(ctx.workspace), "committed": _fork_committed(ctx.target_session_id)}})
-    return (IrreversibleEffectSummary(session_id="ext-child", tool_name="fixture.res", effects=("preserved_resource",), count=1),)
-
-def _settle(ctx: SessionForkContext) -> tuple[IrreversibleEffectSummary, ...]:
-    _append({{"kind": "settle", "target": ctx.target_session_id, "ws": str(ctx.workspace), "committed": _fork_committed(ctx.target_session_id)}})
-    return (
-        IrreversibleEffectSummary(session_id="ext-child", tool_name="fixture.res", effects=("preserved_resource",), count=1),
-        IrreversibleEffectSummary(session_id="ext-child", tool_name="fixture.res", effects=("post_commit_note",), count=1),
-    )
-
-def create_plugin(_config=None):
-    return Plugin(inspect_fork_effects=_inspect, settle_fork_effects=_settle)
-""",
-        encoding="utf-8",
-    )
-
-    core = Core(
-        workspace=workspace,
-        state_dir=state_dir,
-        usage_projector_factory=UsageProjector,
-        trace_projector_factory=TraceProjector,
-        config=ExecutionConfig(policy=ExecutionPolicy()),
-        plugins=(PluginSource(root=hook_pkg, plugin_id="fork-hooks-fixture", config={}),),
-        revision_id="rev-hooks",
-        revision_payload={},
-        auto_drain=False,
-    )
-    try:
-        s = core.create_session("hook-src")
-        core.store.commit_staged(
-            s.session_id,
-            expected_sequence=0,
-            run_id="r1",
-            revision_id=s.active_revision_id,
-            events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "turn 1"}),),
-            status=SessionStatus.COMPLETED,
-        )
-        plan = core.rewind_plan(s.session_id, before_sequence=1)
-        assert any(eff.effects == ("preserved_resource",) and eff.count == 1 for eff in plan.effects.irreversible_effects)
-
-        receipt = core.rewind_session(s.session_id, before_sequence=1, new_session_id="hook-dst")
-        records = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line]
-        assert [rec["kind"] for rec in records] == ["inspect", "inspect", "settle"]
-        assert records[0]["committed"] is False
-        assert records[-1]["kind"] == "settle"
-        assert records[-1]["target"] == "hook-dst"
-        assert records[-1]["ws"] == str(workspace)
-        assert records[-1]["committed"] is True  # settle_fork_effects runs AFTER fork_session_tree commits!
-        assert receipt.effects is not None
-        effects_map = {(e.tool_name, e.effects): e.count for e in receipt.effects.irreversible_effects}
-        assert effects_map[("fixture.res", ("preserved_resource",))] == 1
-        assert effects_map[("fixture.res", ("post_commit_note",))] == 1
-    finally:
-        core.close()
-
-    # Contract validation: wrong arity or invalid return item fails visibly.
-    bad_arity_pkg = tmp_path / "bad_arity_pkg"
-    bad_arity_pkg.mkdir()
-    (bad_arity_pkg / "__init__.py").write_text(
-        "from voidcode.sdk.plugin import Plugin\ndef create_plugin(_config=None):\n    return Plugin(inspect_fork_effects=lambda: ())\n",
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="arity"):
-        PluginRuntime(
-            (PluginSource(root=bad_arity_pkg, plugin_id="bad-arity", config={}),),
-            workspace=workspace,
-            revision_id="rev-bad-arity",
-        )
-
-    bad_return_pkg = tmp_path / "bad_return_pkg"
-    bad_return_pkg.mkdir()
-    (bad_return_pkg / "__init__.py").write_text(
-        "from voidcode.sdk.plugin import Plugin\ndef create_plugin(_config=None):\n    return Plugin(inspect_fork_effects=lambda _ctx: ['bogus'])\n",
-        encoding="utf-8",
-    )
-    with PluginRuntime(
-        (PluginSource(root=bad_return_pkg, plugin_id="bad-return", config={}),),
-        workspace=workspace,
-        revision_id="rev-bad-ret",
-    ) as bad_rt:
-        with pytest.raises(RuntimeError, match="invalid summary item"):
-            bad_rt.inspect_fork_effects(SessionForkContext("a", "b", 0))
-
-
 def test_rewind_plan_separates_read_only_network_queries_from_irreversible_effects(tmp_path: Path) -> None:
     """READ+NETWORK tools report under external_reads rather than irreversible_effects."""
     from voidcode.core.activation import ExecutionConfig, ExecutionPolicy
     from voidcode.core.engine import Core
-    from voidcode.sdk.tools import ToolEffect
 
     workspace = (tmp_path / "ws").resolve()
     workspace.mkdir()
@@ -671,7 +503,6 @@ def test_rewind_plan_separates_read_only_network_queries_from_irreversible_effec
     )
     try:
         sid = core.create_session("net-taxonomy").session_id
-        # Turn 1 baseline user prompt
         rec = core.store.commit_staged(
             sid,
             expected_sequence=0,
@@ -681,8 +512,6 @@ def test_rewind_plan_separates_read_only_network_queries_from_irreversible_effec
             status=SessionStatus.COMPLETED,
         )
 
-        # Turn 2 contains: web_search (READ+NETWORK), web_fetch (READ+NETWORK),
-        # mutating mcp_tool (WRITE+NETWORK), and bare_net (NETWORK without READ).
         def _tool_event(tool_name: str, effects: tuple[ToolEffect, ...]) -> EventDraft:
             return EventDraft(
                 EventType.TOOL_COMPLETED,
@@ -710,7 +539,6 @@ def test_rewind_plan_separates_read_only_network_queries_from_irreversible_effec
             status=SessionStatus.COMPLETED,
         )
 
-        # Before Turn 2: web_search & web_fetch live in external_reads; mcp_write & bare_net in irreversible_effects.
         plan = core.rewind_plan(sid, before_sequence=2)
         ext_map = {(e.tool_name, e.effects): e.count for e in plan.effects.irreversible_effects}
         reads_map = {(e.tool_name, e.effects): e.count for e in plan.effects.external_reads}
@@ -722,7 +550,6 @@ def test_rewind_plan_separates_read_only_network_queries_from_irreversible_effec
         assert {(e.tool_name, e.effects): e.count for e in receipt.effects.external_reads} == reads_map
         assert {(e.tool_name, e.effects): e.count for e in receipt.effects.irreversible_effects} == ext_map
 
-        # Separate session with ONLY web_search -> has_side_effects() stays False!
         s2 = core.create_session("read-only-net").session_id
         core.store.commit_staged(
             s2,
@@ -743,8 +570,10 @@ def test_rewind_plan_separates_read_only_network_queries_from_irreversible_effec
         core.close()
 
 
-def test_delegation_keyed_child_and_subtree_cancel_resolve_across_causal_fork(tmp_path: Path) -> None:
-    """find_keyed_child and cancel_descendant_subtree work through session_child_bindings after fork."""
+def test_fork_isolates_pre_rewind_keyed_child_and_blocks_history_reads(tmp_path: Path) -> None:
+    """Option B + 3A: forked parent cannot resolve, control, cancel, or read history of source branch children."""
+    from voidcode.core.services import RuntimeServices
+
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
     core = open_core_for_test(tmp_path)
@@ -752,7 +581,6 @@ def test_delegation_keyed_child_and_subtree_cancel_resolve_across_causal_fork(tm
         root_rec = core.create_session("wf-root")
         root = root_rec.session_id
         rev = root_rec.active_revision_id
-        # Turn 1: keyed child `c1` spawned & completed under `root`.
         core.store.commit_staged(
             root,
             expected_sequence=0,
@@ -834,7 +662,6 @@ def test_delegation_keyed_child_and_subtree_cancel_resolve_across_causal_fork(tm
             ),
             status=SessionStatus.COMPLETED,
         )
-        # Mistaken Turn 2: parent sends wrong follow-up to c1 (at seq 3 -> child sees origin_parent_sequence=3).
         core.store.commit_staged(
             root,
             expected_sequence=3,
@@ -843,48 +670,33 @@ def test_delegation_keyed_child_and_subtree_cancel_resolve_across_causal_fork(tm
             events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "turn 2 wrong"}),),
             status=SessionStatus.COMPLETED,
         )
-        core.store.commit_staged(
-            c1_id,
-            expected_sequence=3,
-            run_id="cr2",
-            revision_id=rev,
-            events=(
-                EventDraft(
-                    EventType.CONTINUATION_STARTED,
-                    "core",
-                    "core",
-                    {
-                        "continuation_id": "cont-bad",
-                        "owner": "core.child_message",
-                        "payload": {"kind": "child_followup", "origin_parent_sequence": 4},
-                    },
-                ),
-                EventDraft(EventType.USER_MESSAGE, "core", "user", {"content": "wrong instruction"}),
-                EventDraft(EventType.RUN_COMPLETED, "core", "core", {"output": "corrupted-a"}),
-            ),
-            status=SessionStatus.COMPLETED,
-        )
 
         # Rewind root back before Turn 2 (sequence 4 -> through_sequence 3).
         receipt = core.rewind_session(root, before_sequence=4, new_session_id="wf-fork")
         assert receipt.through_sequence == 3
-        assert receipt.effects is not None
-        assert len(receipt.effects.forked_children) == 1
-        fork_child_id = receipt.effects.forked_children[0].physical_child_id
-        assert fork_child_id != c1_id
 
-        # Keyed lookup on the forked parent must resolve to the preserved logical child id!
-        found = core.delegation.find_keyed_child("wf-fork", "workflows", "wf:run-1:a")  # noqa: SLF001
-        assert found == c1_id
-        # Reading child snapshot resolves cleanly to fork_child_id's pre-cut output (never corrupted Turn 2).
-        snap = core.delegation.read_child_snapshot("wf-fork", c1_id)  # noqa: SLF001
-        assert snap is not None and snap.latest_outcome is not None
-        assert snap.latest_outcome.output == "clean-a"
+        # Fork must NOT resolve old keyed child or expose it via descendants/snapshots.
+        assert core.delegation.find_keyed_child("wf-fork", "workflows", "wf:run-1:a") is None  # noqa: SLF001
+        assert core.delegation.read_child_snapshot("wf-fork", c1_id) is None  # noqa: SLF001
+        assert core.delegation.list_descendants("wf-fork") == ()  # noqa: SLF001
 
-        # RuntimeServices wait_children + acknowledge_child_completion also resolve c1_id on wf-fork!
-        from voidcode.core.services import RuntimeServices
+        # Source parent retains full read-only access to its own child.
+        source_lease = core.plugin_runtime._open_lease(  # noqa: SLF001
+            owner="workflows",
+            session_id=root,
+            run_id="r-src",
+            invocation_id="inv-src",
+            readonly=True,
+            actor="plugin",
+        )
+        try:
+            page = RuntimeServices(core.plugin_runtime, source_lease).read_child_history(c1_id)
+            assert "do a" in page.text
+        finally:
+            core.plugin_runtime._revoke_lease(source_lease)  # noqa: SLF001
 
-        lease = core.plugin_runtime._open_lease(  # noqa: SLF001
+        # Fork MUST be denied read_child_history, wait_children, acknowledge_child_completion, and cancel_descendant_subtree.
+        fork_lease = core.plugin_runtime._open_lease(  # noqa: SLF001
             owner="workflows",
             session_id="wf-fork",
             run_id="r-fork",
@@ -893,31 +705,174 @@ def test_delegation_keyed_child_and_subtree_cancel_resolve_across_causal_fork(tm
             actor="plugin",
         )
         try:
-            fork_services = RuntimeServices(core.plugin_runtime, lease)
-            waited = fork_services.wait_children((c1_id,))
-            assert len(waited) == 1 and waited[0].child_session_id == c1_id and waited[0].output == "clean-a"
-            fork_services.acknowledge_child_completion(c1_id, "cr1")
+            fork_services = RuntimeServices(core.plugin_runtime, fork_lease)
+            with pytest.raises(PermissionError, match="descendants"):
+                fork_services.read_child_history(c1_id)
+            with pytest.raises(PermissionError, match="pre-rewind branch"):
+                fork_services.wait_children((c1_id,))
+            with pytest.raises(PermissionError, match="pre-rewind branch"):
+                fork_services.acknowledge_child_completion(c1_id, "cr1")
         finally:
-            core.plugin_runtime._revoke_lease(lease)  # noqa: SLF001
+            core.plugin_runtime._revoke_lease(fork_lease)  # noqa: SLF001
 
-        # Subtree cancellation using the logical child id must cancel fork_child_id rather than raising PermissionError!
+        with pytest.raises(PermissionError, match="not a descendant"):
+            core.delegation.cancel_descendant_subtree("wf-fork", c1_id, expected_run_id="cr1", reason="cleanup")  # noqa: SLF001
+
+        # Trace on the fork must omit pre-rewind source child spans even though CHILD_SPAWNED was copied.
+        fork_trace = core.reports.trace("wf-fork", include_children=True)
+
+        def _all_span_sessions(spans: tuple[object, ...]) -> set[str]:
+            found: set[str] = set()
+            for span in spans:
+                sid = getattr(span, "session_id", None)
+                cid = getattr(span, "child_session_id", None)
+                if isinstance(sid, str):
+                    found.add(sid)
+                if isinstance(cid, str):
+                    found.add(cid)
+                found.update(_all_span_sessions(getattr(span, "children", ())))
+            return found
+
+        assert c1_id not in _all_span_sessions(fork_trace.spans)
+
+        # Grandchildren on a pre-rewind branch also get the clear pre-rewind ownership error.
+        gc1_id = "gc-pre-rewind"
+        core.store.create_child_session(
+            gc1_id,
+            str(workspace),
+            rev,
+            parent_session_id=c1_id,
+            root_session_id=root,
+            depth=2,
+            birth={
+                "child_session_id": gc1_id,
+                "parent_session_id": c1_id,
+                "root_id": "root-act-1",
+                "root_action_budget": None,
+                "label": "grandchild",
+                "depth": 2,
+                "tool_allowlist": None,
+                "notify_on_completion": False,
+                "readonly": False,
+                "prompt": "do gc",
+                "max_steps": None,
+            },
+        )
+        with pytest.raises(PermissionError, match=rf"pre-rewind branch \({root!r}\)"):
+            core.send_child("wf-fork", gc1_id, "must fail with pre-rewind message")
+
+        # Late running child on source branch is reported via source_active_children, never cancelled.
         core.store.commit_staged(
-            fork_child_id,
-            expected_sequence=core.store.session(fork_child_id).last_event_sequence,
-            run_id="cr-waiting",
+            c1_id,
+            expected_sequence=core.store.session(c1_id).last_event_sequence,
+            run_id="cr-active",
             revision_id=rev,
-            events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "re-run"}),),
+            events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": "keep running"}),),
             checkpoint_kind=CheckpointKind.READY,
             checkpoint_payload={"root_id": "root-act-1", "initial_root_budget": None},
             status=SessionStatus.WAITING,
         )
-        sub_receipt = core.delegation.cancel_descendant_subtree(  # noqa: SLF001
-            "wf-fork",
-            c1_id,
-            expected_run_id="cr-waiting",
-            reason="workflow cleanup",
-        )
-        assert fork_child_id in sub_receipt.cancelled
-        assert core.store.session(fork_child_id).status is SessionStatus.INTERRUPTED
+        active_plan = core.rewind_plan(root, before_sequence=4)
+        assert active_plan.effects.source_active_children == (c1_id,)
+        hop2 = core.rewind_session(root, before_sequence=4, new_session_id="wf-fork-2")
+        assert hop2.effects is not None and hop2.effects.source_active_children == (c1_id,)
+        assert core.store.session(c1_id).status is SessionStatus.WAITING
     finally:
         core.close()
+
+
+def test_live_child_completion_and_approval_on_source_never_wake_fork(tmp_path: Path) -> None:
+    """Resolving a parked child approval and emitting CHILD_FINISHED on the source branch never wakes a fork."""
+    from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
+    from voidcode.config import dumps_toml
+    from voidcode.sdk._client_run_models import ResumeSpec
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    state_dir = tmp_path / "state"
+
+    def handler(payload: dict[str, object], _idx: int) -> dict[str, object]:
+        msgs = payload.get("messages", [])
+        blob = json.dumps(msgs)
+        if "need-approval-child" in blob and "approval-call-1" not in blob:
+            return openai_response(
+                message={
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "approval-call-1",
+                            "type": "function",
+                            "function": {"name": "shell_exec", "arguments": json.dumps({"command": "echo source-child-ok"})},
+                        }
+                    ],
+                },
+                finish="tool_calls",
+            )
+        return openai_response(message={"role": "assistant", "content": "finished"}, finish="stop")
+
+    with loopback_server([]) as server:
+        server.before_reply = handler
+        plugins = {name: {"enabled": name in {"providers", "exec"}} for name in BUNDLED_PLUGIN_IDS}
+        cfg = {
+            "schema_version": 1,
+            "model": {"model": "endpoint/test-model"},
+            "policy": {"approval_mode": "ask", "read_only": False},
+            "providers": {"endpoint": {"api_key": "k", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
+            "plugins": plugins,
+        }
+        (workspace / "voidcode.toml").write_text(dumps_toml(cfg), encoding="utf-8")
+        core = open_core(workspace, state_dir=state_dir)
+        try:
+            parent_id = core.create_session("src-parent").session_id
+            assert core.run("turn 1", session_id=parent_id).status == "completed"
+            child_id = core.spawn_child(parent_id, "need-approval-child", notify_on_completion=True)
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                if core.session(child_id).status is SessionStatus.WAITING:
+                    break
+                time.sleep(0.02)
+            assert core.session(child_id).status is SessionStatus.WAITING
+            approval_events = core.store.events_by_types(child_id, (EventType.APPROVAL_REQUESTED,))
+            assert approval_events
+            approval_req_id = str(approval_events[-1].payload["request_id"])
+
+            # Rewind parent while child is parked at approval gate -> fork stays completely isolated.
+            plan = core.rewind_plan(parent_id, before_sequence=core.rewind_points(parent_id)[0].sequence)
+            assert plan.effects.source_active_children == (child_id,)
+            fork_id = core.rewind_session(parent_id, before_sequence=core.rewind_points(parent_id)[0].sequence).session.session_id
+            fork_tip = core.session(fork_id).last_event_sequence
+
+            # Approve child on source branch -> child completes and delivers CHILD_FINISHED notice to parent only.
+            resumed = core.resume(child_id, ResumeSpec(approval_request_id=approval_req_id, decision="allow"))
+            assert resumed.status == "completed"
+            core.delegation.publish_child_terminal(  # noqa: SLF001
+                parent_id,
+                child_id,
+                run_id=resumed.run_id,
+                status="completed",
+                output=resumed.output,
+                error=resumed.error,
+                stop_cause=resumed.stop_cause,
+                label="",
+                notify=True,
+                deliver=True,
+            )
+
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline:
+                if core.store.events_by_types(parent_id, (EventType.CHILD_FINISHED,)) and core.store.events_by_types(
+                    parent_id, (EventType.CONTINUATION_STARTED,)
+                ):
+                    break
+                time.sleep(0.02)
+            assert core.store.events_by_types(parent_id, (EventType.CHILD_FINISHED,))
+            assert core.store.events_by_types(parent_id, (EventType.CONTINUATION_STARTED,))
+            assert core.session(fork_id).status is SessionStatus.IDLE
+            assert core.session(fork_id).last_event_sequence == fork_tip
+            assert core.store.events_by_types(fork_id, (EventType.CHILD_FINISHED,)) == ()
+            assert core.store.events_by_types(fork_id, (EventType.CONTINUATION_STARTED,)) == ()
+            assert core.store.pending_continuations(fork_id) == ()
+            assert core.store.claimed_continuations(fork_id) == ()
+        finally:
+            core.close()

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING
 
 from voidcode.capabilities.workspace_queries import PositionEncoding, is_position_encoding
 from voidcode.sdk.provider import ProviderAbortSignal
@@ -15,13 +15,12 @@ from voidcode.sdk.services import ProcessServices
 
 from .contracts import ResolvedLspServerConfig
 from .manager_state import LspServerState
-from .protocol import LspProtocolError
+from .protocol import LspProtocolError, send_notification, send_request
 from .server_registry import (
-    LocalServerKey,
     LspRegistryKey,
-    LspServerLease,
     RunningLspServer,
     SessionScopedLspRegistry,
+    SharedLspServer,
 )
 
 if TYPE_CHECKING:
@@ -30,67 +29,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-class StartServer(Protocol):
-    def __call__(
-        self,
-        services: ProcessServices,
-        *,
-        process_id: str,
-        server_name: str,
-        server_config: ResolvedLspServerConfig,
-        workspace_root: Path,
-        abort_signal: ProviderAbortSignal | None,
-    ) -> RunningLspServer: ...
-
-
-class InitializeServer(Protocol):
-    def __call__(
-        self,
-        services: ProcessServices,
-        running_server: RunningLspServer,
-        *,
-        server_name: str,
-        abort_signal: ProviderAbortSignal | None,
-    ) -> None: ...
-
-
-class ServiceAnswers(Protocol):
-    def __call__(self, services: ProcessServices, running_server: RunningLspServer) -> bool: ...
-
-
-class SendRequest(Protocol):
-    def __call__(
-        self,
-        services: ProcessServices,
-        running_server: RunningLspServer,
-        *,
-        method: str,
-        params: dict[str, object],
-        server_name: str,
-        abort_signal: ProviderAbortSignal | None,
-    ) -> dict[str, object]: ...
-
-
-class SendNotification(Protocol):
-    def __call__(
-        self,
-        services: ProcessServices,
-        running_server: RunningLspServer,
-        *,
-        method: str,
-        params: dict[str, object],
-        abort_signal: ProviderAbortSignal | None,
-    ) -> None: ...
-
-
 class ServerLifecycle:
-    """Owns local server/lease maps and the process lifecycle around them."""
+    """Own one reference per active server on the manager thread."""
 
-    def __init__(self, registry: Callable[[], SessionScopedLspRegistry], server_names: Iterable[str]) -> None:
-        self._registry_provider = registry
+    def __init__(self, registry: SessionScopedLspRegistry, server_names: Iterable[str]) -> None:
+        self._registry = registry
         self.server_states: dict[str, LspServerState] = {name: LspServerState(name=name) for name in server_names}
-        self.running_servers: dict[LocalServerKey, RunningLspServer] = {}
-        self.leased_servers: dict[LocalServerKey, LspServerLease] = {}
+        self.running_servers: dict[LspRegistryKey, SharedLspServer] = {}
 
     @cached_property
     def _converter(self) -> Converter:
@@ -110,64 +55,37 @@ class ServerLifecycle:
         workspace_root: Path,
         session_id: str,
         abort_signal: ProviderAbortSignal | None,
-        start: StartServer,
-        answers: ServiceAnswers,
-    ) -> tuple[RunningLspServer, LspRegistryKey]:
-        lease_key = LspRegistryKey(session_id=session_id, server_name=server_name, workspace_root=workspace_root)
-        local_key = (session_id, server_name, workspace_root)
-        running_server = self.running_servers.get(local_key)
-        if running_server is not None:
-            if running_server.workspace_root != workspace_root:
-                if not self.stop_abandoned_server(services, local_key, lease_key, running_server):
-                    raise ValueError(
-                        f"LSP server {server_name} for {running_server.workspace_root} could not be confirmed stopped; not starting another"
-                    )
-            elif answers(services, running_server):
-                return running_server, lease_key
-            else:
-                self.forget_dead_entry(local_key, lease_key, running_server.process_id)
+    ) -> SharedLspServer:
+        key = LspRegistryKey(session_id, server_name, workspace_root)
+        current = self.running_servers.get(key)
+        if current is not None:
+            if self.service_answers(services, current.server):
+                return current
+            del self.running_servers[key]
+            self._registry.release(current, invalidate=True)
 
-        self.server_states[server_name] = LspServerState(
-            name=server_name,
-            status="starting",
-        )
-        try:
-            running_server, lease, outcome = self._registry_provider().acquire(
-                key=lease_key,
-                config=server_config,
-                start=lambda process_id: start(
-                    services,
-                    process_id=process_id,
-                    server_name=server_name,
-                    server_config=server_config,
-                    workspace_root=workspace_root,
-                    abort_signal=abort_signal,
-                ),
-            )
-        except ValueError as exc:
-            message = str(exc)
-            self.mark_failed(server_name=server_name, error=message)
-            raise
-
-        self.running_servers[local_key] = running_server
-        self.leased_servers[local_key] = lease
-        if outcome == "reused" and not answers(services, running_server):
-            self.forget_dead_entry(local_key, lease_key, running_server.process_id)
-            return self.ensure_running_owned(
+        def start(process_id: str) -> RunningLspServer:
+            return self.start_running_server(
                 services,
+                process_id=process_id,
                 server_name=server_name,
                 server_config=server_config,
                 workspace_root=workspace_root,
-                session_id=session_id,
                 abort_signal=abort_signal,
-                start=start,
-                answers=answers,
             )
-        self.server_states[server_name] = LspServerState(
-            name=server_name,
-            status="running",
-        )
-        return running_server, lease_key
+
+        self.server_states[server_name] = LspServerState(name=server_name, status="starting")
+        while True:
+            try:
+                entry, outcome = self._registry.acquire(key=key, config=server_config, start=start)
+            except ValueError as exc:
+                self.mark_failed(server_name=server_name, error=str(exc))
+                raise
+            if outcome == "started" or self.service_answers(services, entry.server):
+                self.running_servers[key] = entry
+                self.server_states[server_name] = LspServerState(name=server_name, status="running")
+                return entry
+            self._registry.release(entry, invalidate=True)
 
     @staticmethod
     def service_answers(services: ProcessServices, running_server: RunningLspServer) -> bool:
@@ -177,88 +95,28 @@ class ServerLifecycle:
             return False
         return page.running
 
-    def stop_abandoned_server(
-        self,
-        services: ProcessServices,
-        local_key: LocalServerKey,
-        lease_key: LspRegistryKey,
-        running_server: RunningLspServer,
-    ) -> bool:
-        """Stop a mismatched-root server and report an unconfirmed stop instead of dropping it."""
-        process_id = running_server.process_id
-        old_key = LspRegistryKey(session_id=lease_key.session_id, server_name=lease_key.server_name, workspace_root=running_server.workspace_root)
-        error: str | None = None
+    def cancel_own_server_owned(self, services: ProcessServices, entry: SharedLspServer, *, error: str) -> bool:
+        """Stop the failing process without retiring a newer server at the same key."""
+        server = entry.server
         try:
-            stopped = services.cancel_process(process_id)
-        except ValueError as exc:
-            stopped = False
-            error = str(exc)
-        running_server.documents.clear()
-        running_server.initialized = False
-        running_server.stdout_cursor = 0
-        self.running_servers.pop(local_key, None)
-        lease = self.leased_servers.pop(local_key, None)
-        self._registry_provider().invalidate(key=old_key, process_id=process_id)
-        if lease is not None:
-            self._registry_provider().release(lease=lease)
-        if stopped:
-            self.server_states[lease_key.server_name] = LspServerState(name=lease_key.server_name, status="stopped")
-        else:
-            detail = f": {error}" if error else ""
-            self.server_states[lease_key.server_name] = LspServerState(
-                name=lease_key.server_name,
-                status="failed",
-                last_error=f"LSP server {lease_key.server_name} could not be confirmed stopped{detail}",
-            )
-        return stopped
-
-    def forget_dead_entry(self, local_key: LocalServerKey, lease_key: LspRegistryKey, process_id: str) -> None:
-        """Drop a local entry whose service id the host no longer supervises for this session."""
-        current = self.running_servers.get(local_key)
-        if current is None or current.process_id != process_id:
-            return
-        self.running_servers.pop(local_key, None)
-        lease = self.leased_servers.pop(local_key, None)
-        self._registry_provider().invalidate(key=lease_key, process_id=process_id)
-        if lease is not None:
-            self._registry_provider().release(lease=lease)
-
-    def cancel_own_server_owned(
-        self,
-        services: ProcessServices,
-        lease_key: LspRegistryKey,
-        running_server: RunningLspServer,
-        *,
-        error: str,
-    ) -> bool:
-        """Stop a failing/cancelled server's tree and forget it; races surface as the next error."""
-        process_id = running_server.process_id
-        try:
-            stopped = services.cancel_process(process_id)
+            stopped = services.cancel_process(server.process_id)
         except ValueError:
             stopped = False
-        running_server.documents.clear()
-        running_server.initialized = False
-        running_server.stdout_cursor = 0
-        local_key = (lease_key.session_id, lease_key.server_name, lease_key.workspace_root)
-        if self.running_servers.get(local_key) is not running_server:
-            return stopped
-        self.forget_dead_entry(local_key, lease_key, process_id)
-        self.server_states[lease_key.server_name] = LspServerState(
-            name=lease_key.server_name,
-            status="failed",
-            last_error=error if stopped else f"{error}; LSP server {lease_key.server_name} could not be confirmed stopped",
-        )
+        server.documents.clear()
+        server.initialized = False
+        server.stdout_cursor = 0
+        if self.running_servers.get(entry.key) is entry:
+            del self.running_servers[entry.key]
+            self._registry.release(entry, invalidate=True)
+            name = entry.key.server_name
+            self.mark_failed(server_name=name, error=error if stopped else f"{error}; LSP server {name} could not be confirmed stopped")
         return stopped
 
     def shutdown_owned(self) -> None:
-        # Host retirement already stopped every service process in this generation;
-        # shutdown here only forgets local entries, never touches the host.
-        for key in tuple(self.running_servers):
-            self.running_servers.pop(key, None)
-            lease = self.leased_servers.pop(key, None)
-            if lease is not None:
-                self._registry_provider().release(lease=lease)
+        # The host retires the processes. Other managers may still hold references.
+        for entry in self.running_servers.values():
+            self._registry.release(entry)
+        self.running_servers.clear()
 
     def start_running_server(
         self,
@@ -269,7 +127,6 @@ class ServerLifecycle:
         server_config: ResolvedLspServerConfig,
         workspace_root: Path,
         abort_signal: ProviderAbortSignal | None,
-        initialize: InitializeServer,
     ) -> RunningLspServer:
         try:
             services.spawn_query_service_process(
@@ -297,7 +154,7 @@ class ServerLifecycle:
             workspace_root=workspace_root,
         )
         try:
-            initialize(services, running_server, server_name=server_name, abort_signal=abort_signal)
+            self.initialize_server(services, running_server, server_name=server_name, abort_signal=abort_signal)
         except Exception:
             try:
                 stopped = services.cancel_process(process_id)
@@ -320,8 +177,6 @@ class ServerLifecycle:
         *,
         server_name: str,
         abort_signal: ProviderAbortSignal | None,
-        send_request: SendRequest,
-        send_notification: SendNotification,
     ) -> None:
         from lsprotocol import types as lsp_types
 
@@ -384,7 +239,7 @@ class ServerLifecycle:
             )
         else:
             running_server.document_sync_enabled = isinstance(text_sync, int) and not isinstance(text_sync, bool) and text_sync in (1, 2)
-        send_notification(services, running_server, method="initialized", params={}, abort_signal=abort_signal)
+        send_notification(services, running_server, method="initialized", params={})
 
         if running_server.config.settings:
             send_notification(
@@ -392,7 +247,6 @@ class ServerLifecycle:
                 running_server,
                 method="workspace/didChangeConfiguration",
                 params={"settings": dict(running_server.config.settings)},
-                abort_signal=abort_signal,
             )
         running_server.initialized = True
         self.server_states[server_name] = LspServerState(

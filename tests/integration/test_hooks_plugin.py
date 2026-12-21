@@ -14,6 +14,8 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
+import pytest
+
 from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, register_core
 from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
@@ -191,14 +193,17 @@ def _model_messages(server: OpenAILoopbackServer) -> list[str]:
     return texts
 
 
-def test_pre_tool_hook_denies_the_write_before_it_runs(tmp_path: Path) -> None:
+@pytest.mark.parametrize("rules_only", [False, True])
+def test_pre_tool_hook_denies_the_write_before_it_runs(tmp_path: Path, rules_only: bool) -> None:
     diagnostic = "hooks-rule: this workspace is frozen"
     with loopback_server(_write_replies()) as server:
-        core = _core(
-            tmp_path,
-            server,
-            {"pre_tool": [_action_command({"action": "cancel", "diagnostic": diagnostic})], "pre_tool_match": ["write*"]},
+        commands = [_action_command({"action": "cancel", "diagnostic": diagnostic})]
+        config = (
+            {"pre_tool_rules": [{"tools": ["write*"], "paths": ["*.txt"], "commands": commands}]}
+            if rules_only
+            else {"pre_tool": commands, "pre_tool_match": ["write*"]}
         )
+        core = _core(tmp_path, server, config)
         session_id = core.create_session().session_id
         assert core.run("write a note", session_id=session_id).status == "completed"
 
@@ -214,14 +219,17 @@ def test_pre_tool_hook_denies_the_write_before_it_runs(tmp_path: Path) -> None:
         assert not (tmp_path / "workspace" / "note.txt").exists()
 
 
-def test_post_tool_hook_appends_its_guidance_to_the_successful_result(tmp_path: Path) -> None:
+@pytest.mark.parametrize("rules_only", [False, True])
+def test_post_tool_hook_appends_its_guidance_to_the_successful_result(tmp_path: Path, rules_only: bool) -> None:
     guidance = "hooks-note: run the formatter next"
     with loopback_server(_write_replies()) as server:
-        core = _core(
-            tmp_path,
-            server,
-            {"post_tool": [_action_command({"action": "continue", "guidance": guidance})], "post_tool_match": ["write*"]},
+        commands = [_action_command({"action": "continue", "guidance": guidance})]
+        config = (
+            {"post_tool_rules": [{"tools": ["write*"], "paths": ["*.txt"], "commands": commands}]}
+            if rules_only
+            else {"post_tool": commands, "post_tool_match": ["write*"]}
         )
+        core = _core(tmp_path, server, config)
         session_id = core.create_session().session_id
         assert core.run("write a note", session_id=session_id).status == "completed"
 

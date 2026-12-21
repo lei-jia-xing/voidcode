@@ -372,26 +372,22 @@ def test_isolate_worktree_rewind_cleans_unmerged_preserves_conflict_and_undoes_c
         points = core.rewind_points(sid)
         turn2_pt = next(pt for pt in points if pt.prompt == "turn 2 isolated branches")
 
-        # Read-only rewind_plan surfaces BOTH workspace_merge from foreground isolate task AND preserved conflict worktree,
-        # without touching pending or conflicted worktrees on disk!
+        # Read-only rewind_plan surfaces workspace_merge from foreground isolate task without touching worktrees.
         plan = core.rewind_plan(sid, before_sequence=turn2_pt.sequence)
         plan_effects = {(e.session_id, e.tool_name, e.effects): e.count for e in plan.effects.irreversible_effects}
         assert (sid, "task", ("workspace_merge",)) in plan_effects
-        assert plan_effects[(conflict_cid, "subagents.worktree", ("worktree_conflict_preserved",))] == 1
-        assert all(eff[0] != pending_cid for eff in plan_effects)
         assert wt_pending.worktree_path.is_dir()
+        assert wt_conflict.worktree_path.is_dir()
 
-        # Commit rewind: non-conflict pending worktree is removed cleanly; conflict worktree is preserved and reported once!
-        receipt = core.rewind_session(sid, before_sequence=turn2_pt.sequence, cancel_active=True)
+        # Commit rewind: worktrees stay intact on disk (decoupled from /rewind per 4A).
+        receipt = core.rewind_session(sid, before_sequence=turn2_pt.sequence)
         assert receipt.effects is not None
-        rec_effects = {(e.session_id, e.tool_name, e.effects): e.count for e in receipt.effects.irreversible_effects}
-        assert rec_effects[(conflict_cid, "subagents.worktree", ("worktree_conflict_preserved",))] == 1
-        assert load_worktree_for_child(workspace, pending_cid) is None
-        assert not wt_pending.worktree_path.exists()
+        assert load_worktree_for_child(workspace, pending_cid) is not None
+        assert wt_pending.worktree_path.is_dir()
         assert load_worktree_for_child(workspace, conflict_cid) is not None
         assert wt_conflict.worktree_path.is_dir()
 
-        # snapshots.restore deletes child_created.txt created by the isolated foreground task!
+        # snapshots.restore deletes child_created.txt merged into the parent task!
         rev = core.command_catalog().revision_id
         snap_res = core.invoke_command(
             receipt.session.session_id,

@@ -337,7 +337,6 @@ class StubClient:
         before_sequence: int | None = None,
         through_sequence: int | None = None,
         new_session_id: str | None = None,
-        cancel_active: bool = True,
     ) -> RewindReceipt:
         raise NotImplementedError("StubClient.rewind is not driven by this test")
 

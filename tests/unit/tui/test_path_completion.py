@@ -18,7 +18,7 @@ from voidcode.sdk.commands import CommandCatalog, CommandDescriptor, PrefixEntry
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
 from voidcode.tui import catalog
 from voidcode.tui.client import CoreRpcClient
-from voidcode.tui.events import AbortToken, PathCompletionEvent
+from voidcode.tui.completion import CompletionController
 from voidcode.tui.keys import Key
 from voidcode.tui.terminal_app import CoreTuiApp
 
@@ -168,7 +168,7 @@ def test_contract_failure_is_typed_and_visible(token: str) -> None:
     ],
 )
 def test_path_completion_request_uses_the_explicit_recursive_trigger(token: str, query: str, depth: int) -> None:
-    request = CoreTuiApp._path_request(token)
+    request = CompletionController.path_request(token)
     assert (request.query, request.depth, request.limit, request.mode) == (query, depth, 50, "prefix")
 
 
@@ -181,35 +181,36 @@ def test_dismissed_completion_drops_the_inflight_reply() -> None:
     assert app.composer.value == "@"
     assert app.composer.completion == ()
     client.releases[""].set()
-    time.sleep(0.05)
-    app._drain_events()
+    _settle_all(app)
     assert app.composer.completion == ()
     assert app.composer.value == "@"
 
 
-def test_out_of_order_reply_with_matching_draft_is_still_rejected() -> None:
-    client = _PathClient()
-    app, _terminal = _app(client)
-    _type(app, "@")
-    _wait_started(app, client, "")
-    client.releases[""].set()
-    _drain_until(app, lambda: bool(app.composer.completion))
-    # Simulate an older serial delivering a plausible answer after a newer key.
+def test_resource_query_supersedes_pending_paths_and_skips_cancelled_fuzzy_search() -> None:
+    resources: list[str] = []
+
+    class Client(_PathClient):
+        def complete_resources(self, session_id: str, query: str, *, limit: int = 50) -> Mapping[str, object]:
+            resources.append(query)
+            return {"query": query, "entries": [{"uri": "skill://review"}], "truncated": False}
+
+        def preview_resource(self, session_id: str, uri: str) -> Mapping[str, object]:
+            return {"uri": uri, "summary": "Review the diff"}
+
+    client = Client({"s": PathCompletionResult(query="s", entries=(), truncated=False).as_payload()})
+    app, terminal = _app(client)
     app.composer.set_text("@s")
-    app._completion.cancel()
-    stale = PathCompletionEvent(
-        token=AbortToken(),
-        request_id=1,
-        target_range=(0, 1),
-        draft="@s",
-        cursor=2,
-        result=PathCompletionResult(query="", entries=(PathCompletionEntry(path="stale.txt", kind="file"),), truncated=False),
-    )
-    rows: list[str] = []
-    app._apply_path_completion(stale, rows)
-    assert app.composer.completion == ()
-    assert rows == []
-    assert app.composer.value == "@s"
+    app._sync_input_completion()
+    _wait_started(app, client, "s")
+    _type(app, "kill://rev")
+    assert not resources
+    client.releases["s"].set()
+    _settle_all(app)
+    assert client.queries == ["s"]
+    assert resources == ["skill://rev"]
+    assert app.composer.completion == ("skill://review",)
+    assert app.composer.completion_preview == "Review the diff"
+    assert not terminal.committed
 
 
 @pytest.mark.parametrize(

@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from tests.fixtures.fake_services import FakeServices
-from voidcode.plugins.ast_grep.ast_grep_tool import AstGrepReplaceTool
+from voidcode.plugins.ast_grep.replace_tool import AstGrepReplaceTool
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference, ProcessResult
 from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess

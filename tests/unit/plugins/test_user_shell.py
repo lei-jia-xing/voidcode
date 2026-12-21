@@ -16,12 +16,11 @@ from voidcode.plugins.user_shell.user_shell import (
     MAX_SHELL_EVENT_BYTES,
     PREVIEW_BYTES,
     ShellErrorCode,
-    clip_text,
-    event_payload_size,
 )
 from voidcode.plugins.user_shell.user_shell_plugin import ShellCommand
 from voidcode.sdk.commands import CommandInvocation, PrefixEntry
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.json_values import canonical_json_size
 from voidcode.sdk.services import (
     ArtifactPage,
     ArtifactReference,
@@ -277,7 +276,7 @@ def test_success_uses_raw_artifacts_and_bounds_preview(tmp_path: Path) -> None:
     assert "stdout" not in event and "stderr" not in event
     assert "record" not in event and "preview" not in event
     assert services.reads == []
-    assert event_payload_size(dict(event)) <= MAX_SHELL_EVENT_BYTES
+    assert canonical_json_size(dict(event)) <= MAX_SHELL_EVENT_BYTES
 
 
 def test_raw_artifacts_preserve_bytes_and_preview_text_semantics(tmp_path: Path) -> None:
@@ -501,8 +500,8 @@ def test_event_payload_is_bounded_and_command_metadata_truncated(tmp_path: Path)
     event = _event(services)
     assert event["command_truncated"] is True
     assert len(str(event["command"]).encode("utf-8")) <= 4096
-    assert event_payload_size(dict(event)) <= MAX_SHELL_EVENT_BYTES
-    assert event_payload_size(result.as_payload()) <= MAX_SHELL_EVENT_BYTES
+    assert canonical_json_size(dict(event)) <= MAX_SHELL_EVENT_BYTES
+    assert canonical_json_size(result.as_payload()) <= MAX_SHELL_EVENT_BYTES
 
 
 def test_control_heavy_preview_and_result_stay_under_the_plugin_bound(tmp_path: Path) -> None:
@@ -511,15 +510,6 @@ def test_control_heavy_preview_and_result_stay_under_the_plugin_bound(tmp_path: 
 
     assert result.status == "ok"
     assert result.data is not None and result.data["preview_truncated"] is True
-    assert event_payload_size(result.as_payload()) <= MAX_SHELL_EVENT_BYTES
-    assert event_payload_size(dict(_event(services))) <= MAX_SHELL_EVENT_BYTES
+    assert canonical_json_size(result.as_payload()) <= MAX_SHELL_EVENT_BYTES
+    assert canonical_json_size(dict(_event(services))) <= MAX_SHELL_EVENT_BYTES
     assert result.data["stdout_artifact"]["bytes"] == PREVIEW_BYTES + 100
-
-
-def test_clip_text_never_splits_utf8() -> None:
-    text = "é" * 10
-    clipped, truncated = clip_text(text, 5)
-
-    assert truncated is True
-    assert len(clipped.encode("utf-8")) <= 5
-    assert clipped == "éé"

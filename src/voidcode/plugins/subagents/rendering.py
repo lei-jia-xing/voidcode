@@ -220,8 +220,6 @@ def _pending_entries(
             entry["pending_request_id"] = descendant.pending_request_id
         if descendant.pending_title is not None:
             entry["pending_title"] = descendant.pending_title
-        if descendant.awaiting_approval:
-            entry["awaiting_approval"] = True
         pending.append(entry)
     return tuple(pending)
 
@@ -237,7 +235,7 @@ def _pending_text(entries: Sequence[Mapping[str, object]]) -> list[str]:
             if isinstance(req_id, str) and req_id:
                 suffix += f" (request_id={req_id})"
             line += f" (waiting on ask{suffix})"
-        elif entry.get("waiting_kind") == "approval" or entry.get("awaiting_approval") is True:
+        elif entry.get("waiting_kind") == "approval":
             title = entry.get("pending_title")
             suffix = f": {title}" if isinstance(title, str) and title else ""
             line += f" (waiting for approval{suffix})"

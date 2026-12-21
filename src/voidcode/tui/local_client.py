@@ -251,7 +251,6 @@ class CoreLocalClient(SessionClient):
         before_sequence: int | None = None,
         through_sequence: int | None = None,
         new_session_id: str | None = None,
-        cancel_active: bool = True,
         carry_summary: bool = False,
         branch_summary: str | None = None,
     ) -> RewindReceipt:
@@ -275,7 +274,6 @@ class CoreLocalClient(SessionClient):
                 before_sequence=before_sequence,
                 through_sequence=through_sequence,
                 new_session_id=new_session_id,
-                cancel_active=cancel_active,
                 branch_summary=effective_summary,
             )
 
