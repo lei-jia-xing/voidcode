@@ -131,5 +131,16 @@ def test_plugin_module_cache_reuses_identical_bytes_and_isolates_edits(tmp_path:
                 assert (root / "imports.txt").read_text(encoding="utf-8") == "11"
 
     # Closing rt1/rt2 keeps the cached entry warm for the next runtime on the edited source.
-    with PluginRuntime((source,), workspace=workspace, revision_id="rev-4"):
+    with PluginRuntime((source,), workspace=workspace, revision_id="rev-4") as rt4:
+        v2_key = rt4._cached_module_keys[0]
         assert (root / "imports.txt").read_text(encoding="utf-8") == "11"
+
+    # Once v2 has zero live refs, loading v3 evicts stale v2 immediately instead of waiting for LRU overflow.
+    from voidcode.core.plugins._catalog import _PLUGIN_MODULE_CACHE
+
+    entry.write_text(code_v1.replace("VERSION = 'v1'", "VERSION = 'v3'"), encoding="utf-8")
+    with PluginRuntime((source,), workspace=workspace, revision_id="rev-5") as rt5:
+        v3_key = rt5._cached_module_keys[0]
+        assert v3_key != v2_key
+        assert v2_key not in _PLUGIN_MODULE_CACHE
+        assert v3_key in _PLUGIN_MODULE_CACHE

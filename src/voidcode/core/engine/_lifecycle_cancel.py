@@ -18,6 +18,7 @@ from ..execution import (
     bound_session_events,
     committed_event,
     deferred_cancellation_draft,
+    parked_ask_request_id,
 )
 from ..storage.store import (
     Checkpoint,
@@ -136,23 +137,20 @@ def _settle_foreground_composition(
     ]
 
 
-def _nested_parked_cancel_events(
+def _parked_gate_cancel_events(
     host: CoreLifecycle,
     execution: _Execution,
     *,
     reason: str,
+    include_deferred: bool,
 ) -> tuple[list[EventDraft], str | None]:
-    """Settlement events for an un-dispatched nested foreground tool call."""
+    """Settlement events for parked ask/approval gates (and optional nested deferred call)."""
     cursor = execution.cursor
     events = execution.events
     drafts: list[EventDraft] = []
     ask_guard: str | None = None
     if cursor.ask_sequence is not None:
-        ask = next(
-            (event for event in events if event.sequence == cursor.ask_sequence and event.event_type == EventType.ASK_REQUESTED),
-            None,
-        )
-        raw_ask_id = cursor.ask_request_id if ask is None else ask.payload.get("request_id")
+        raw_ask_id = parked_ask_request_id(cursor, events)
         if isinstance(raw_ask_id, str) and not any(
             event.event_type == EventType.ASK_ANSWERED and event.payload.get("request_id") == raw_ask_id for event in events
         ):
@@ -175,7 +173,7 @@ def _nested_parked_cancel_events(
                     {"request_id": approval_id, "decision": "deny", "reason": reason},
                 )
             )
-    if cursor.deferred_sequence is not None and cursor.composition_id is not None:
+    if include_deferred and cursor.deferred_sequence is not None and cursor.composition_id is not None:
         deferred = committed_event(execution, cursor.deferred_sequence, EventType.TOOL_DEFERRED)
         decoded = DeferredToolRequest.from_event(deferred)
         if decoded.request_id is not None and decoded.request_id not in host.background_execution.terminal_request_ids(events):
@@ -225,11 +223,13 @@ def settle_parked_cancel(
             parent_payload = cursor.foreground_resume_payload
             cursor.stop_cause = cause
             if cursor.intent_sequence is None and cursor.deferred_sequence is not None:
-                nested_prefix, ask_guard = _nested_parked_cancel_events(host, execution, reason=reason)
+                nested_prefix, ask_guard = _parked_gate_cancel_events(host, execution, reason=reason, include_deferred=True)
             elif cursor.batch_sequence is not None or cursor.deferred_sequence is not None:
                 host.tool_execution.interrupt_batch(execution, pinned_run_id=pinned, enforce_pin=is_bound)
             cursor = _Cursor.model_validate(parent_payload)
             execution.cursor = cursor
+        elif cursor.ask_sequence is not None or cursor.approval_sequence is not None:
+            nested_prefix, ask_guard = _parked_gate_cancel_events(host, execution, reason=reason, include_deferred=False)
         cursor.stop_cause = cause
         composition_id = cursor.composition_id
         composition_sequence = cursor.composition_sequence
@@ -252,7 +252,8 @@ def settle_parked_cancel(
         )
         prefix_events = tuple((*nested_prefix, *composition_events))
         terminal_events: list[EventDraft] = []
-        if cursor.batch_sequence is not None or cursor.deferred_sequence is not None:
+        had_batch = cursor.batch_sequence is not None or cursor.deferred_sequence is not None
+        if had_batch:
             # The parked batch is never replayed: report its members as interrupted first,
             # carrying nested and composition settlement in the same first commit.
             host.tool_execution.interrupt_batch(
@@ -285,7 +286,7 @@ def settle_parked_cancel(
             ),
             pinned_run_id=pinned,
             enforce_pin=is_bound,
-            ask_answer_guard=ask_guard if not (cursor.batch_sequence is not None or cursor.deferred_sequence is not None) else None,
+            ask_answer_guard=None if had_batch else ask_guard,
         )
     except StoreConflict:
         # The parked session moved on under another writer; settling is moot.

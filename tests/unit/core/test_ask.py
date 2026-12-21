@@ -1021,3 +1021,39 @@ def test_bundled_ask_tool_round_trips_structured_answer(tmp_path: Path) -> None:
             assert isinstance(result, ToolSuccess)
             assert result.body is not None
             assert result.body.as_payload() == {"answers": {"q1": "hello", "n": 3, "tags": ["a", "b"]}, "status": "answered"}
+
+
+def test_cancel_session_closes_non_composition_parked_ask_and_approval_gates(tmp_path: Path) -> None:
+    with loopback_server([_turn(_call("c1", "ask_probe", title="Pick", questions=_questions("one")))]) as server:
+        _configure(tmp_path / "ask", server)
+        with _open(tmp_path / "ask") as core:
+            core.create_session("s-ask")
+            parked = core.run("ask me", session_id="s-ask")
+            assert parked.status == "waiting" and parked.pending_ask is not None
+            request_id = str(at_path(parked.pending_ask, "request", "request_id"))
+            assert core.cancel_session("s-ask", reason="user aborted ask") is True
+            events = core.store.events("s-ask")
+            assert any(
+                event.event_type == EventType.ASK_ANSWERED
+                and _payload(event).get("request_id") == request_id
+                and _payload(event).get("status") == "cancelled"
+                for event in events
+            )
+            assert core.session("s-ask").status is SessionStatus.INTERRUPTED
+
+    with loopback_server([_turn(_call("c2", "write_probe"))]) as server:
+        _configure(tmp_path / "approval", server, approval="ask")
+        with _open(tmp_path / "approval") as core:
+            core.create_session("s-app")
+            parked = core.run("write something", session_id="s-app")
+            assert parked.status == "waiting" and parked.pending_approval is not None
+            request_id = str(parked.pending_approval["request_id"])
+            assert core.cancel_session("s-app", reason="user aborted approval") is True
+            events = core.store.events("s-app")
+            assert any(
+                event.event_type == EventType.APPROVAL_DECIDED
+                and _payload(event).get("request_id") == request_id
+                and _payload(event).get("decision") == "deny"
+                for event in events
+            )
+            assert core.session("s-app").status is SessionStatus.INTERRUPTED

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 from voidcode.config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName
+from voidcode.sdk._client_common import CoreClientError
 
 from .terminal_app import _DEFAULT_BANNER, CoreTuiApp
 
@@ -88,7 +89,7 @@ def run_embedded_tui(
             if active.state.session_id:
                 try:
                     client.cancel(active.state.session_id)
-                except Exception:
+                except CoreClientError, OSError, RuntimeError, ValueError:
                     pass
 
         signals = tuple(sig for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)) if sig is not None)

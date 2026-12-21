@@ -36,12 +36,12 @@ class _ResourceReadCancelGate(Protocol):
     release_read: Event
 
 
-_gate_module = importlib.import_module("voidcode_test_resource_read_cancel_gate")
-if not isinstance(_gate_module, _ResourceReadCancelGate):
-    raise ImportError("voidcode_test_resource_read_cancel_gate does not expose the resource-read cancellation events")
-read_entered = _gate_module.read_entered
-read_page_ready = _gate_module.read_page_ready
-release_read = _gate_module.release_read
+def _load_gate() -> _ResourceReadCancelGate:
+    gate_module = importlib.import_module("voidcode_test_resource_read_cancel_gate")
+    if not isinstance(gate_module, _ResourceReadCancelGate):
+        raise ImportError("voidcode_test_resource_read_cancel_gate does not expose the resource-read cancellation events")
+    return gate_module
+
 
 _LSP_FIXTURE = Path(__file__).resolve().parents[1] / "lsp_echo_server.py"
 
@@ -180,32 +180,36 @@ class FinishService:
         return CommandResult(status="error", error="managed LSP service did not exit after shutdown/exit")
 
 
-def _gated_process_read(
-    request: ResourceReadRequest,
-    caller: ResourceReadCaller,
-    services: ResourceReaderServices,
-) -> ResourcePage | None:
-    if request.scheme != "safetyproc":
-        return None
-    if services.owner != "resource-read-fixture":
-        raise AssertionError(f"unexpected reader owner {services.owner!r}")
-    process_id = request.uri.partition("://")[2].partition("/")[0]
-    if not process_id:
-        return None
-    read_entered.set()
-    page = read_process_resource(replace(request, uri=f"proc://{process_id}"), caller, services)
-    if page is None:
-        return None
-    read_page_ready.set()
-    if not release_read.wait(timeout=30):
-        raise TimeoutError("resource reader cancellation gate was not released")
-    return page
+def _make_gated_process_read(gate: _ResourceReadCancelGate):
+    def _gated_process_read(
+        request: ResourceReadRequest,
+        caller: ResourceReadCaller,
+        services: ResourceReaderServices,
+    ) -> ResourcePage | None:
+        if request.scheme != "safetyproc":
+            return None
+        if services.owner != "resource-read-fixture":
+            raise AssertionError(f"unexpected reader owner {services.owner!r}")
+        process_id = request.uri.partition("://")[2].partition("/")[0]
+        if not process_id:
+            return None
+        gate.read_entered.set()
+        page = read_process_resource(replace(request, uri=f"proc://{process_id}"), caller, services)
+        if page is None:
+            return None
+        gate.read_page_ready.set()
+        if not gate.release_read.wait(timeout=30):
+            raise TimeoutError("resource reader cancellation gate was not released")
+        return page
+
+    return _gated_process_read
 
 
 def create_plugin(config: Mapping[str, object]) -> Plugin:
     del config
+    gate = _load_gate()
     return Plugin(
         tools=(StartService(),),
         commands=(FinishService(),),
-        resource_readers=(ResourceReader("safetyproc", _gated_process_read, detail="Read a job log by byte.", byte_paging=True),),
+        resource_readers=(ResourceReader("safetyproc", _make_gated_process_read(gate), detail="Read a job log by byte.", byte_paging=True),),
     )

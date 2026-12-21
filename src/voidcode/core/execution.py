@@ -474,3 +474,21 @@ def deferred_cancellation_draft(
             "side_effect_state": "unknown",
         }
     return EventDraft(EventType.TOOL_DEFERRED_CANCELLED, "core", "plugin", payload)
+
+
+def parked_ask_request_id(cursor: _Cursor, events: Sequence[StoredEvent]) -> str | None:
+    """Return the pending ask request id from the committed ASK_REQUESTED payload (or cursor fallback)."""
+    if cursor.ask_sequence is None:
+        return None
+    ask = next(
+        (event for event in events if event.sequence == cursor.ask_sequence and event.event_type == EventType.ASK_REQUESTED),
+        None,
+    )
+    if ask is None:
+        return cursor.ask_request_id
+    request = ask.payload.get("request")
+    if isinstance(request, Mapping):
+        raw_id = request.get("request_id")
+        if isinstance(raw_id, str) and raw_id:
+            return raw_id
+    return cursor.ask_request_id

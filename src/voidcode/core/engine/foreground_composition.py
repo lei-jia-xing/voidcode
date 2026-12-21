@@ -22,7 +22,7 @@ from ..background_execution import BackgroundExecution
 from ..cancellation import Cancellation, CancellationCoordinator
 from ..commit_pipeline import CommitPipeline
 from ..events import EventType
-from ..execution import _Cursor, _Execution, bound_session_events, committed_event, pending_tool_call, wire_object
+from ..execution import _Cursor, _Execution, bound_session_events, committed_event, parked_ask_request_id, pending_tool_call, wire_object
 from ..storage.store import (
     BackgroundActionRecord,
     CheckpointKind,
@@ -341,11 +341,7 @@ class ForegroundCompositionManager:
                 prefix_events: list[EventDraft] = []
                 ask_guard: str | None = None
                 if cursor.ask_sequence is not None:
-                    ask = next(
-                        (event for event in events if event.sequence == cursor.ask_sequence and event.event_type == EventType.ASK_REQUESTED),
-                        None,
-                    )
-                    ask_id = cursor.ask_request_id if ask is None else ask.payload.get("request_id")
+                    ask_id = parked_ask_request_id(cursor, events)
                     if isinstance(ask_id, str) and not any(
                         event.event_type == EventType.ASK_ANSWERED and event.payload.get("request_id") == ask_id for event in events
                     ):

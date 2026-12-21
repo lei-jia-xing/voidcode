@@ -19,6 +19,7 @@ from ..execution import (
     bound_session_events,
     committed_event,
     deferred_cancellation_draft,
+    parked_ask_request_id,
     pending_tool_call,
 )
 from ..storage.store import (
@@ -177,12 +178,7 @@ class DeferredCancellationManager:
                             )
                         )
                     if cursor.ask_sequence is not None:
-                        ask = next(
-                            (event for event in events if event.sequence == cursor.ask_sequence and event.event_type == EventType.ASK_REQUESTED),
-                            None,
-                        )
-                        raw_ask_id = None if ask is None else ask.payload.get("request_id")
-                        ask_id = raw_ask_id if isinstance(raw_ask_id, str) else cursor.ask_request_id
+                        ask_id = parked_ask_request_id(cursor, events)
                         if isinstance(ask_id, str) and not any(
                             event.event_type == EventType.ASK_ANSWERED and event.payload.get("request_id") == ask_id for event in events
                         ):

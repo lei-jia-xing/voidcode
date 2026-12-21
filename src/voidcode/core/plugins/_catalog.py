@@ -190,7 +190,11 @@ def _acquire_plugin_module(
             winner_name = existing.mod_name
         else:
             _PLUGIN_MODULE_CACHE[key] = _CachedPluginModule(mod_name=mod_name, module=mod, refcount=1)
-            evicted = _evict_unused_cached_modules_locked()
+            for stale_key, stale_entry in list(_PLUGIN_MODULE_CACHE.items()):
+                if stale_key != key and stale_key[0] == root and stale_key[1] == plugin_id and stale_entry.refcount == 0:
+                    _PLUGIN_MODULE_CACHE.pop(stale_key)
+                    evicted.append(stale_entry.mod_name)
+            evicted.extend(_evict_unused_cached_modules_locked())
             winner = mod
             winner_name = mod_name
     if discard_duplicate:

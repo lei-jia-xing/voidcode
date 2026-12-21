@@ -622,8 +622,8 @@ def _open_browser(url: str) -> None:
 
     try:
         webbrowser.open(url)
-    except Exception:
-        pass
+    except (OSError, webbrowser.Error) as exc:
+        print(f"Could not open browser automatically ({exc}); open {url} manually.", file=sys.stderr)
 
 
 def _auth_login(

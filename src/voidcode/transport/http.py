@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import secrets
+import sqlite3
 from collections.abc import AsyncGenerator, Callable, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -245,8 +247,8 @@ class CoreTransportApp(FastAPI):
                 try:
                     found, _payload, _ = await asyncio.to_thread(inspect_existing_workspace, database, str(self._workspace))
                     revision_id = found or ""
-                except Exception:
-                    pass
+                except (sqlite3.Error, OSError, ValueError) as exc:
+                    logging.getLogger(__name__).warning("health revision lookup failed for %s: %s", database, exc)
         model = None
         if self._core is not None:
             try:
