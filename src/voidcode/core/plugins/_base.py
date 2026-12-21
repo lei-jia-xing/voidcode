@@ -134,6 +134,7 @@ class PluginRuntimeState:
     _artifacts: ArtifactStore | None
     _namespace: str
     _modules: list[str]
+    _cached_module_keys: list[tuple[Path, str, str]]
     _lease_lock: threading.Lock
     _active_leases: dict[str, LeaseContext]
     _claimed_services: dict[str, set[tuple[str, str]]]

@@ -37,6 +37,7 @@ from voidcode.sdk.services import (
 from voidcode.sdk.tools import Change, ToolOutput
 
 from ..services import RuntimeServices
+from ._catalog import release_cached_plugin_modules
 from ._contracts import CallbackChanges
 from ._facts import PluginFacts
 
@@ -542,8 +543,10 @@ class PluginLifecycle(PluginFacts):
                 except BaseException as exc:
                     if first_error is None:
                         first_error = exc
-        # Unimport generation namespaces so reloaded generations avoid stale modules.
+        # Release cached modules (evicting only unused LRU overflow) and unimport uncached namespaces.
         try:
+            release_cached_plugin_modules(self._cached_module_keys)
+            self._cached_module_keys.clear()
             for name in self._modules:
                 self._forget_module(name)
             self._modules.clear()

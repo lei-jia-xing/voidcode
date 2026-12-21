@@ -96,3 +96,40 @@ def test_failed_admission_closes_previous_plugins(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="non-negative integer"):
         PluginRuntime((first, second), workspace=_workspace(tmp_path), revision_id="rev-1")
     assert (tmp_path / "closing" / "closed.txt").read_text(encoding="utf-8") == "closed"
+
+
+def test_plugin_module_cache_reuses_identical_bytes_and_isolates_edits(tmp_path: Path) -> None:
+    workspace = _workspace(tmp_path)
+    root = tmp_path / "cached_mod"
+    root.mkdir()
+    entry = root / "__init__.py"
+    code_v1 = (
+        "from pathlib import Path\n"
+        "from voidcode.sdk import Plugin\n"
+        "MARKER = Path(__file__).with_name('imports.txt')\n"
+        "MARKER.write_text(MARKER.read_text() + '1' if MARKER.exists() else '1')\n"
+        "VERSION = 'v1'\n"
+        "def create_plugin(config): return Plugin()\n"
+    )
+    entry.write_text(code_v1, encoding="utf-8")
+    source = PluginSource(root=root, plugin_id="cached-mod", config={})
+
+    with PluginRuntime((source,), workspace=workspace, revision_id="rev-1") as rt1:
+        first_keys = list(rt1._cached_module_keys)
+        assert len(first_keys) == 1
+        assert (root / "imports.txt").read_text(encoding="utf-8") == "1"
+
+        # Second runtime with identical bytes reuses the cached module (no second import side effect).
+        with PluginRuntime((source,), workspace=workspace, revision_id="rev-2") as rt2:
+            assert rt2._cached_module_keys == first_keys
+            assert (root / "imports.txt").read_text(encoding="utf-8") == "1"
+
+            # Same-second source edit gets a new digest & namespace without disturbing rt1/rt2.
+            entry.write_text(code_v1.replace("VERSION = 'v1'", "VERSION = 'v2'"), encoding="utf-8")
+            with PluginRuntime((source,), workspace=workspace, revision_id="rev-3") as rt3:
+                assert rt3._cached_module_keys != first_keys
+                assert (root / "imports.txt").read_text(encoding="utf-8") == "11"
+
+    # Closing rt1/rt2 keeps the cached entry warm for the next runtime on the edited source.
+    with PluginRuntime((source,), workspace=workspace, revision_id="rev-4"):
+        assert (root / "imports.txt").read_text(encoding="utf-8") == "11"

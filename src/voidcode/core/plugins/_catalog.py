@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import importlib.machinery
 import importlib.util
 import inspect
+import os
 import sys
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
-from types import MappingProxyType
-from typing import get_args
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType, ModuleType
+from typing import Final, get_args
 
 from jsonschema.protocols import Validator
 
@@ -42,6 +48,157 @@ from ._base import (
 from ._contracts import EffectiveTool, PluginSource
 from ._state import PluginState
 
+type PluginModuleCacheKey = tuple[Path, str, str]
+
+_PLUGIN_CACHE_MAX_ENTRIES: Final[int] = 64
+
+
+@dataclass(slots=True)
+class _CachedPluginModule:
+    mod_name: str
+    module: ModuleType
+    refcount: int = 0
+
+
+_PLUGIN_CACHE_LOCK = threading.Lock()
+_PLUGIN_MODULE_CACHE: OrderedDict[PluginModuleCacheKey, _CachedPluginModule] = OrderedDict()
+
+
+def _remove_module_tree(mod_name: str) -> None:
+    prefix = f"{mod_name}."
+    for name in [name for name in sys.modules if name == mod_name or name.startswith(prefix)]:
+        sys.modules.pop(name, None)
+
+
+def _evict_unused_cached_modules_locked() -> list[str]:
+    evicted: list[str] = []
+    if len(_PLUGIN_MODULE_CACHE) <= _PLUGIN_CACHE_MAX_ENTRIES:
+        return evicted
+    for key, entry in list(_PLUGIN_MODULE_CACHE.items()):
+        if len(_PLUGIN_MODULE_CACHE) <= _PLUGIN_CACHE_MAX_ENTRIES:
+            break
+        if entry.refcount == 0:
+            _PLUGIN_MODULE_CACHE.pop(key)
+            evicted.append(entry.mod_name)
+    return evicted
+
+
+def release_cached_plugin_modules(keys: Sequence[PluginModuleCacheKey]) -> None:
+    """Decrement refcounts for cached plugin modules and evict unused LRU overflow."""
+    if not keys:
+        return
+    evicted: list[str] = []
+    with _PLUGIN_CACHE_LOCK:
+        for key in keys:
+            entry = _PLUGIN_MODULE_CACHE.get(key)
+            if entry is not None and entry.refcount > 0:
+                entry.refcount -= 1
+        evicted.extend(_evict_unused_cached_modules_locked())
+    for mod_name in evicted:
+        _remove_module_tree(mod_name)
+
+
+def _hash_plugin_source(root: Path, entry_module: Path) -> tuple[str, bytes]:
+    digest = hashlib.blake2b(digest_size=16)
+    entry_bytes = entry_module.read_bytes()
+    rel_paths: list[tuple[str, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(name for name in dirnames if name != "__pycache__" and not name.startswith("."))
+        base = Path(dirpath)
+        for filename in sorted(filenames):
+            if not filename.endswith(".py"):
+                continue
+            path = base / filename
+            rel_paths.append((path.relative_to(root).as_posix(), path))
+    rel_paths.sort(key=lambda item: item[0])
+    for rel_posix, path in rel_paths:
+        data = entry_bytes if path == entry_module else path.read_bytes()
+        digest.update(rel_posix.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(b"\0")
+        digest.update(data)
+        digest.update(b"\0")
+    return digest.hexdigest(), entry_bytes
+
+
+def _exec_plugin_module(
+    plugin_id: str,
+    root: Path,
+    entry_module: Path,
+    mod_name: str,
+    entry_bytes: bytes,
+) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        mod_name,
+        str(entry_module),
+        submodule_search_locations=[str(root)],
+    )
+    if spec is None or not isinstance(spec.loader, importlib.machinery.SourceFileLoader):
+        raise ValueError(f"Failed to create module spec for plugin {plugin_id}: {entry_module}")
+    loader = spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    try:
+        # Compile from current source bytes: pyc validation is second-granularity,
+        # so a same-second source rewrite would otherwise serve stale code.
+        code = loader.source_to_code(entry_bytes, str(entry_module))
+        exec(code, mod.__dict__)
+    except BaseException:
+        _remove_module_tree(mod_name)
+        raise
+    return mod
+
+
+def _acquire_plugin_module(
+    plugin_id: str,
+    root: Path,
+    entry_module: Path,
+    fallback_namespace: str,
+) -> tuple[ModuleType, PluginModuleCacheKey | None, str]:
+    digest, entry_bytes = _hash_plugin_source(root, entry_module)
+    key: PluginModuleCacheKey = (root, plugin_id, digest)
+    with _PLUGIN_CACHE_LOCK:
+        cached = _PLUGIN_MODULE_CACHE.get(key)
+        if cached is not None:
+            if sys.modules.get(cached.mod_name) is cached.module:
+                _PLUGIN_MODULE_CACHE.move_to_end(key)
+                cached.refcount += 1
+                return cached.module, key, cached.mod_name
+            _PLUGIN_MODULE_CACHE.pop(key)
+
+    # Flat content-addressed module name per (plugin id, source digest): no synthetic
+    # parent package to fabricate, "-" is encoded to avoid collisions, and edited bytes
+    # load into a fresh namespace without disturbing live generations.
+    safe_id = plugin_id.replace("_", "__").replace("-", "_")
+    mod_name = f"voidcode_cached_plugin__{safe_id}__{digest}"
+    if mod_name in sys.modules:
+        unique_name = f"{fallback_namespace}__{safe_id}"
+        mod = _exec_plugin_module(plugin_id, root, entry_module, unique_name, entry_bytes)
+        return mod, None, unique_name
+
+    mod = _exec_plugin_module(plugin_id, root, entry_module, mod_name, entry_bytes)
+    evicted: list[str] = []
+    discard_duplicate = False
+    with _PLUGIN_CACHE_LOCK:
+        existing = _PLUGIN_MODULE_CACHE.get(key)
+        if existing is not None and sys.modules.get(existing.mod_name) is existing.module:
+            _PLUGIN_MODULE_CACHE.move_to_end(key)
+            existing.refcount += 1
+            discard_duplicate = True
+            winner = existing.module
+            winner_name = existing.mod_name
+        else:
+            _PLUGIN_MODULE_CACHE[key] = _CachedPluginModule(mod_name=mod_name, module=mod, refcount=1)
+            evicted = _evict_unused_cached_modules_locked()
+            winner = mod
+            winner_name = mod_name
+    if discard_duplicate:
+        _remove_module_tree(mod_name)
+    for old_name in evicted:
+        _remove_module_tree(old_name)
+    return winner, key, winner_name
+
 
 def _schema_accepts_string(schema: object) -> bool:
     if not isinstance(schema, Mapping):
@@ -64,30 +221,14 @@ class PluginCatalog(PluginState):
         entry_module = root / "__init__.py"
         if not entry_module.is_file():
             raise ValueError(f"Plugin {plugin_id} root is not a package (no __init__.py): {root}")
-        # Flat unique module name per runtime + id: no synthetic parent package to fabricate,
-        # and "-" is encoded so distinct ids can never collide after normalization.
-        safe_id = plugin_id.replace("_", "__").replace("-", "_")
-        mod_name = f"{self._namespace}__{safe_id}"
-        spec = importlib.util.spec_from_file_location(
-            mod_name,
-            str(entry_module),
-            submodule_search_locations=[str(root)],
-        )
-        if spec is None or not isinstance(spec.loader, importlib.machinery.SourceFileLoader):
-            raise ValueError(f"Failed to create module spec for plugin {plugin_id}: {entry_module}")
-        loader = spec.loader
-        mod = importlib.util.module_from_spec(spec)
-        sys.modules[mod_name] = mod
-        self._modules.append(mod_name)
-        try:
-            # Compile from current source bytes: pyc validation is second-granularity,
-            # so a same-second source rewrite would otherwise serve stale code.
-            source_bytes = loader.get_data(str(entry_module))
-            code = loader.source_to_code(source_bytes, str(entry_module))
-            exec(code, mod.__dict__)
-        finally:
+        mod, cache_key, mod_name = _acquire_plugin_module(plugin_id, root, entry_module, self._namespace)
+        if cache_key is not None:
+            self._cached_module_keys.append(cache_key)
+        else:
+            self._modules.append(mod_name)
+            prefix = f"{mod_name}."
             for name in list(sys.modules):
-                if name.startswith(f"{mod_name}.") and name not in self._modules:
+                if name.startswith(prefix) and name not in self._modules:
                     self._modules.append(name)
 
         factory: object = getattr(mod, "create_plugin", None)

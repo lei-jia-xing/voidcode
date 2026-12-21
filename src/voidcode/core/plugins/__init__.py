@@ -146,6 +146,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self._local_root = None if local_root is None else Path(local_root).resolve()
         self._namespace = f"voidcode_runtime_{uuid4().hex}"
         self._modules = []
+        self._cached_module_keys = []
 
         seen: set[str] = set()
         for source in sources:

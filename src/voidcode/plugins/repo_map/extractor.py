@@ -18,11 +18,6 @@ from voidcode.sdk.resources import (
     raise_if_cancelled,
 )
 
-try:
-    import tree_sitter_language_pack as pack
-except ImportError:
-    pack = None
-
 _MAX_FILE_BYTES = 512 * 1024
 _MAX_SIGNATURE_CHARS = 160
 
@@ -39,8 +34,12 @@ class Source:
 
 
 def _syntax():
-    if pack is None:
-        raise ResourceDependencyUnavailable("sym:// requires tree-sitter-language-pack. Install the syntax extra with uv sync --extra syntax.")
+    try:
+        import tree_sitter_language_pack as pack
+    except ImportError:
+        raise ResourceDependencyUnavailable(
+            "sym:// requires tree-sitter-language-pack. Install the syntax extra with uv sync --extra syntax."
+        ) from None
     return pack
 
 

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from voidcode.core.plugins import PluginRuntime, PluginSource
-from voidcode.plugins.repo_map import create_plugin, extractor
+from voidcode.plugins.repo_map import create_plugin
 from voidcode.sdk import ResourceDependencyUnavailable, ResourceEnumRequest, ResourceReadRequest, ResourceSearchRequest, ResourceUnsupported
 from voidcode.sdk.testing import MemoryArtifactStore, make_resource_caller, make_tool_context
 from voidcode.sdk.tools import ToolCall, ToolFailure
@@ -33,7 +33,7 @@ def syntax(monkeypatch: pytest.MonkeyPatch):
         ProcessConfig=dict,
         process=process,
     )
-    monkeypatch.setattr(extractor, "pack", pack)
+    monkeypatch.setitem(sys.modules, "tree_sitter_language_pack", pack)
     return pack
 
 
@@ -94,10 +94,9 @@ def test_sym_unsupported_and_missing_dependencies_are_visible(tmp_path: Path, sy
             service.read_resource(ResourceReadRequest("sym://test.py"))
         assert "Skipped" in service.read_resource(ResourceReadRequest("sym://")).output.text
         assert service.search_resource(ResourceSearchRequest("sym://", "x")).truncated
-    monkeypatch.setattr(extractor, "pack", None)
+    monkeypatch.setitem(sys.modules, "tree_sitter_language_pack", None)
     with pytest.raises(ResourceDependencyUnavailable, match="extra syntax"):
         service.enumerate_resource(ResourceEnumRequest("sym://"))
-    monkeypatch.setitem(sys.modules, "tree_sitter_language_pack", None)
     plugins = tuple(PluginSource(plugin_id=name, root=Path("src/voidcode/plugins", name).resolve(), config={}) for name in ("files", "repo_map"))
     ctx = make_tool_context(workspace=tmp_path)
     with PluginRuntime(plugins, workspace=tmp_path, revision_id=ctx.revision_id) as runtime:
