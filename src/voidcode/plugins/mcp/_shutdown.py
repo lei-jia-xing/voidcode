@@ -33,17 +33,30 @@ class _ShutdownMixin(_ManagerState):
     """Own manager shutdown and the post-close passive snapshot."""
 
     def shutdown(self) -> None:
-        if self._shutdown_called:
-            return
-        self._shutdown_called = True
+        with self._loop_lock:
+            if self._shutdown_called:
+                return
+            self._shutdown_called = True
+            loop = self._loop
+            thread = self._loop_thread
         with self._bridge_lock:
             active_bridges = list(self._elicitation_bridges_by_id.values())
             self._elicitation_bridges_by_id.clear()
             self._claimed_elicitation_ids.clear()
         for bridge in active_bridges:
             bridge.cancel_active("cancel")
+        if loop is None or thread is None:
+            if not self._running_servers and not self._tool_descriptors_by_server and not self._prompt_descriptors_by_server:
+                self._shutdown_snapshot = self._snapshot_owned({})
+                return
+            try:
+                self._shutdown_snapshot = asyncio.run(self._shutdown_owned())
+            except Exception as exc:
+                logger.warning("MCP shutdown did not complete: %s: %s", type(exc).__name__, exc)
+                self._shutdown_snapshot = self._fallback_shutdown_snapshot()
+            return
         try:
-            snapshot = asyncio.run_coroutine_threadsafe(self._shutdown_owned(), self._loop).result(timeout=30.0)
+            snapshot = asyncio.run_coroutine_threadsafe(self._shutdown_owned(), loop).result(timeout=30.0)
         except Exception as exc:
             logger.warning("MCP shutdown did not complete: %s: %s", type(exc).__name__, exc)
         else:
@@ -52,10 +65,10 @@ class _ShutdownMixin(_ManagerState):
             if self._shutdown_snapshot is None:
                 self._shutdown_snapshot = self._fallback_shutdown_snapshot()
             with suppress(RuntimeError):
-                self._loop.call_soon_threadsafe(self._loop.stop)
-            self._loop_thread.join(timeout=30.0)
-            if not self._loop_thread.is_alive() and not self._loop.is_closed():
-                self._loop.close()
+                loop.call_soon_threadsafe(loop.stop)
+            thread.join(timeout=30.0)
+            if not thread.is_alive() and not loop.is_closed():
+                loop.close()
 
     async def _shutdown_owned(self) -> _ShutdownSnapshot:
         surfaces = self._capture_surfaces_owned()

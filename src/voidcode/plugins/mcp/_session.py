@@ -332,7 +332,7 @@ class _SessionMixin(_ManagerState):
             )
         except ValueError as exc:
             return ErrorData(code=INVALID_PARAMS, message=str(exc))
-        response_future = self._loop.create_future()
+        response_future = self._ensure_loop().create_future()
         bridge.post_elicitation(PendingElicitation(ask_args=ask_args, accept_builder=accept_builder, response_future=response_future))
         return await response_future
 

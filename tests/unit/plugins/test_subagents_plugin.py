@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
@@ -53,6 +53,7 @@ def _context(
     *,
     origin_readonly: bool | None = None,
     abort_signal: Cancellation | None = None,
+    emit_tool_progress: Callable[[Mapping[str, object]], None] | None = None,
 ) -> ToolContext:
     return ToolContext(
         workspace=workspace,
@@ -64,6 +65,7 @@ def _context(
         logical_turn="turn-1",
         origin_readonly=origin_readonly,
         abort_signal=abort_signal,
+        emit_tool_progress=emit_tool_progress,
     )
 
 
@@ -295,7 +297,7 @@ def test_synchronous_spawn_joins_and_returns_the_child_outcome(tmp_path: Path) -
     services = FakeServices()
     res = _task(services, tmp_path, {"prompt": "do the work", "run_in_background": False, "timeout": 2_500})
     assert isinstance(res, ToolSuccess)
-    assert services.join_calls == [("child-1", 1.0)]
+    assert services.join_calls == [("child-1", 2.5)]
     payload = _payload(res)
     assert payload["status"] == "completed"
     assert payload["output"] == "result of do the work"
@@ -304,9 +306,10 @@ def test_synchronous_spawn_joins_and_returns_the_child_outcome(tmp_path: Path) -
     assert _stored(services).children == {"child-1": ChildRecord()}
 
 
-def test_synchronous_join_slices_preserve_the_caller_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_synchronous_join_slices_preserve_the_caller_timeout_with_progress_sink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     services = FakeServices()
     calls: list[float] = []
+    progress: list[Mapping[str, object]] = []
 
     def join_slices(child_id: str, *, timeout_seconds: float) -> ChildOutcome:
         calls.append(timeout_seconds)
@@ -319,16 +322,21 @@ def test_synchronous_join_slices_preserve_the_caller_timeout(tmp_path: Path, mon
         )
 
     monkeypatch.setattr(services, "join_child", join_slices)
-    res = _task(services, tmp_path, {"prompt": "work", "run_in_background": False, "timeout": 2_500})
+    res = _task_with_context(
+        services,
+        _context(tmp_path, emit_tool_progress=progress.append),
+        {"prompt": "work", "run_in_background": False, "timeout": 2_500},
+    )
     assert isinstance(res, ToolSuccess)
     assert calls == [1.0, 1.0, 0.5]
     assert _payload(res)["status"] == "completed"
+    assert progress
 
 
-def test_synchronous_spawn_without_timeout_uses_short_slices(tmp_path: Path) -> None:
+def test_synchronous_spawn_without_timeout_uses_full_timeout_without_progress_sink(tmp_path: Path) -> None:
     services = FakeServices()
     _task(services, tmp_path, {"prompt": "work", "run_in_background": False})
-    assert services.join_calls == [("child-1", 1.0)]
+    assert services.join_calls == [("child-1", 300.0)]
 
 
 # --- task: profile selection ---
@@ -623,7 +631,7 @@ def test_output_join_observes_parent_stop_between_slices(tmp_path: Path, monkeyp
     monkeypatch.setattr(services, "join_child", join_then_stop)
     result = _task_with_context(
         services,
-        _context(tmp_path, abort_signal=abort),
+        _context(tmp_path, abort_signal=abort, emit_tool_progress=lambda _p: None),
         {"operation": "output", "task_id": "child-1", "timeout": 10_000},
     )
 
@@ -1740,3 +1748,31 @@ def test_pending_text_marks_a_parked_followup_but_keeps_an_ordinary_queue_waitab
     assert "parked follow-up; resume or cancel the child" in lines[0]
     assert "parked_followup" not in entries[1]
     assert "parked follow-up" not in lines[1]
+
+
+def test_join_child_abortable_uses_single_call_without_progress_sink_and_handles_cancel(tmp_path: Path) -> None:
+    from concurrent.futures import CancelledError
+
+    from voidcode.plugins.subagents.child import _join_child_abortable
+
+    calls: list[float] = []
+
+    class _RecordingServices(FakeServices):
+        def __init__(self, *, cancel: bool = False) -> None:
+            super().__init__()
+            self._cancel = cancel
+
+        def join_child(self, child_session_id: str, *, timeout_seconds: float = 300.0) -> ChildOutcome:
+            calls.append(timeout_seconds)
+            if self._cancel:
+                raise CancelledError("child join was cancelled")
+            return ChildOutcome(child_session_id=child_session_id, status="completed", run_id="run-1")
+
+    ctx = _context(tmp_path)
+    outcome = _join_child_abortable(_RecordingServices(), "child-1", 12.0, ctx)
+    assert outcome is not None and outcome.status == "completed"
+    assert calls == [12.0]
+
+    calls.clear()
+    assert _join_child_abortable(_RecordingServices(cancel=True), "child-1", 12.0, ctx) is None
+    assert calls == [12.0]

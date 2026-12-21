@@ -7,8 +7,6 @@ from collections.abc import Mapping
 SCHEMA_VERSION = 1
 DEFAULT_JOIN_TIMEOUT_MS = 300_000
 DEFAULT_JOIN_TIMEOUT_SECONDS = DEFAULT_JOIN_TIMEOUT_MS / 1000.0
-#: One join slice keeps a parent stop observable without waiting out the caller's whole bound.
-JOIN_SLICE_SECONDS = 1.0
 MAX_BATCH_SIZE = 100
 CANCEL_REASON = "parent cancellation via task tool"
 #: One output page keeps the result body + text well under the core's 50 KiB projection.

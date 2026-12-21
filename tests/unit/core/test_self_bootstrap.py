@@ -399,10 +399,13 @@ def test_reload_refuses_state_version_changes_without_losing_the_live_plugin(tmp
         assert core.run("count", session_id="s").status == "completed"
         revision = core.revision_id
         before = core.store.plugin_state_rows("session", "s")
+        private_dir = tmp_path / "state" / "private"
+        snapshots_before = sorted(p.name for p in private_dir.iterdir())
         entry.write_text(_HELLO_V2.replace("version=1", f"version={candidate}"), encoding="utf-8")
         refused = core.invoke_command("s", "reload", {}, expected_revision=revision)
         assert refused.status == "error" and f"stored v{stored}, declared v{candidate}" in (refused.error or "")
         assert core.revision_id == revision
         assert core.store.plugin_state_rows("session", "s") == before
+        assert sorted(p.name for p in private_dir.iterdir()) == snapshots_before
         assert core.run("again", session_id="s").status == "completed"
         assert _tool_result(core, "s", "hello_add") == {"count": 3}

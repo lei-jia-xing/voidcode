@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping
+from concurrent.futures import CancelledError
 
 from voidcode.capabilities.agent_queries import AgentDefinition, apply_agent_profile, resolve_agent_model
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ChildOutcome, ChildServices, PluginServices
-
-from .constants import JOIN_SLICE_SECONDS
 
 _PROGRESS_HEARTBEAT_SECONDS = 1.0
 
@@ -79,11 +78,21 @@ def _join_child_abortable(
     timeout_seconds: float,
     context: ToolContext,
 ) -> ChildOutcome | None:
-    """Join one child run in short slices; ``None`` means the parent was stopped.
+    """Wait on one child run; ``None`` means the parent was stopped.
 
-    The slice bounds sum to the caller's timeout, so a parent stop is observed within one
-    slice and never held for the whole default 300-second wait.
+    Core's ``join_child`` wakes immediately on parent cancellation via its lease
+    ``admission_guard``. Without a progress sink, block in a single call; with a
+    progress sink, slice at ``_PROGRESS_HEARTBEAT_SECONDS`` solely to emit notes.
     """
+    if _parent_stopped(context):
+        return None
+    if context.emit_tool_progress is None:
+        try:
+            outcome = services.join_child(child_id, timeout_seconds=timeout_seconds)
+        except CancelledError:
+            return None
+        return None if _parent_stopped(context) else outcome
+
     remaining = timeout_seconds
     started_at = time.monotonic()
     last_progress = started_at
@@ -91,8 +100,11 @@ def _join_child_abortable(
     while True:
         if _parent_stopped(context):
             return None
-        slice_seconds = min(JOIN_SLICE_SECONDS, remaining)
-        outcome = services.join_child(child_id, timeout_seconds=slice_seconds)
+        slice_seconds = min(_PROGRESS_HEARTBEAT_SECONDS, remaining)
+        try:
+            outcome = services.join_child(child_id, timeout_seconds=slice_seconds)
+        except CancelledError:
+            return None
         slices += 1
         if _parent_stopped(context):
             return None

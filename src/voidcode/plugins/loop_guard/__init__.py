@@ -188,7 +188,8 @@ class _LoopGuardRuntime:
             action: LoopGuardAction | None = None
             batches: dict[int, list[InvocationFinishedFact]] = {}
             while True:
-                page = services.read_facts(after_sequence=state.cursor, limit=200)
+                prev_cursor = state.cursor
+                page = services.read_facts(after_sequence=prev_cursor, limit=200)
                 for fact in page.facts:
                     if fact.run_id != context.run_id:
                         continue
@@ -203,6 +204,8 @@ class _LoopGuardRuntime:
                 state.cursor = page.next_sequence
                 if not page.has_more:
                     break
+                if page.next_sequence <= prev_cursor:
+                    raise ValueError("loop_guard fact paging did not advance")
 
             for batch_seq, items in batches.items():
                 state.tracker.last_batch = batch_seq

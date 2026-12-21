@@ -57,9 +57,9 @@ class ManagedMcpManager(
         self._startup_lock = asyncio.Lock()
         self._shutdown_called = False
         self._shutdown_snapshot: _ShutdownSnapshot | None = None
-        self._loop = asyncio.new_event_loop()
-        self._loop_thread = threading.Thread(target=self._serve_loop, name="mcp-loop", daemon=True)
-        self._loop_thread.start()
+        self._loop_lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._loop_thread: threading.Thread | None = None
         self._bridge_lock = threading.Lock()
         self._elicitation_bridges_by_id = {}
         self._claimed_elicitation_ids = set()

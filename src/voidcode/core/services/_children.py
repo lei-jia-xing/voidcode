@@ -302,7 +302,7 @@ class ChildServices(ServiceLease):
         if callback is None:
             raise RuntimeError("child joining is unavailable")
         timeout = float(timeout_seconds) if isinstance(timeout_seconds, (int, float)) and not isinstance(timeout_seconds, bool) else 300.0
-        return callback(lease.identity.session_id, str(child_session_id), timeout)
+        return callback(lease.identity.session_id, str(child_session_id), timeout, self._runtime.admission_guard(lease))
 
     def cancel_child(self, child_session_id: str, reason: str = "owner cancellation") -> bool:
         lease = self._active_lease()

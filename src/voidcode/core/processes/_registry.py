@@ -15,12 +15,14 @@ from voidcode.sdk.services import EvictedJob, ProcessAlreadyRunningError, Proces
 
 from ._background import (
     _Background,
+    _cancel_entries,
     _cancel_entry,
     _close_entry_input,
     _drain_bucket,
     _entry_settled,
     _read_entry_output,
     _refresh_tree,
+    _session_entries,
     _write_entry,
 )
 from ._capture import _RawCaptureSpec
@@ -366,31 +368,16 @@ class ProcessRegistry:
             return background
         with self._lock:
             svc_ids = tuple(
-                entry.process_id
-                for entry in self._services.values()
-                if entry.session_id == session_id
-                and not entry.query_service
-                and entry.running()
-                and (after_sequence is None or entry.spawn_sequence is None or entry.spawn_sequence > after_sequence)
+                entry.process_id for entry in _session_entries(self._services, session_id, after_sequence=after_sequence, exclude_query_services=True)
             )
         return (*background, *svc_ids)
 
     def cancel_session_processes(self, session_id: str, *, after_sequence: int | None = None) -> tuple[str, ...]:
         """Stop active non-query processes bound to ``session_id`` started after ``after_sequence``."""
-        cancelled = list(self._host.cancel_session_processes(session_id, after_sequence=after_sequence))
+        cancelled = self._host.cancel_session_processes(session_id, after_sequence=after_sequence)
         with self._lock:
-            svc_targets = [
-                entry
-                for entry in self._services.values()
-                if entry.session_id == session_id
-                and not entry.query_service
-                and entry.running()
-                and (after_sequence is None or entry.spawn_sequence is None or entry.spawn_sequence > after_sequence)
-            ]
-        for entry in svc_targets:
-            if _cancel_entry(entry):
-                cancelled.append(entry.process_id)
-        return tuple(cancelled)
+            svc_targets = _session_entries(self._services, session_id, after_sequence=after_sequence, exclude_query_services=True)
+        return (*cancelled, *_cancel_entries(svc_targets))
 
     def stop_services(self) -> None:
         """Stop every service process this generation started, plus its recorded descendants.

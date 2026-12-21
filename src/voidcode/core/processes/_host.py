@@ -17,10 +17,12 @@ from voidcode.sdk.services import EvictedJob, ProcessHandle
 from ._background import (
     MAX_EXITED_BACKGROUND_PER_SESSION,
     _Background,
+    _cancel_entries,
     _cancel_entry,
     _drain_bucket,
     _entry_settled,
     _read_entry_output,
+    _session_entries,
     _write_entry,
 )
 from ._spool import mark_spool_pair, open_spool_log
@@ -126,29 +128,13 @@ class ProcessHost:
     def running_session_processes(self, session_id: str, *, after_sequence: int | None = None) -> tuple[str, ...]:
         """Ids of currently running background jobs bound to ``session_id`` (optionally past ``after_sequence``)."""
         with self._lock:
-            return tuple(
-                entry.process_id
-                for entry in self._jobs.values()
-                if entry.session_id == session_id
-                and entry.running()
-                and (after_sequence is None or entry.spawn_sequence is None or entry.spawn_sequence > after_sequence)
-            )
+            return tuple(entry.process_id for entry in _session_entries(self._jobs, session_id, after_sequence=after_sequence))
 
     def cancel_session_processes(self, session_id: str, *, after_sequence: int | None = None) -> tuple[str, ...]:
         """Stop running background jobs for ``session_id`` started after ``after_sequence`` (or all when None)."""
         with self._lock:
-            targets = [
-                entry
-                for entry in self._jobs.values()
-                if entry.session_id == session_id
-                and entry.running()
-                and (after_sequence is None or entry.spawn_sequence is None or entry.spawn_sequence > after_sequence)
-            ]
-        cancelled: list[str] = []
-        for entry in targets:
-            if _cancel_entry(entry):
-                cancelled.append(entry.process_id)
-        return tuple(cancelled)
+            targets = _session_entries(self._jobs, session_id, after_sequence=after_sequence)
+        return _cancel_entries(targets)
 
     def list_background(self, *, owner: str, session_id: str) -> tuple[ProcessHandle, ...]:
         with self._lock:

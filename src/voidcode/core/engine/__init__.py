@@ -72,7 +72,7 @@ from .generation import CapabilityGeneration
 from .governance import ToolGovernance
 from .interactive_ask import AskBinding, AskOutcome, InteractiveAskManager
 from .model_query import ModelQueryRuntime
-from .reload import ReloadManager, RevisionLoader
+from .reload import ReloadManager, RevisionLoader, RevisionPersister
 from .run_coordinator import RunCoordinator
 from .session_reports import SessionReports, TraceProjectorPort, UsageProjectorPort
 from .session_rewind import SessionRewindManager
@@ -107,6 +107,7 @@ class Core(
         auto_drain: bool = True,
         admission: Admission | None = None,
         load_revision: RevisionLoader | None = None,
+        persist_revision: RevisionPersister | None = None,
         sandbox: Sandbox | None = None,
         usage_projector_factory: Callable[[SqliteStore], UsageProjectorPort],
         trace_projector_factory: Callable[[SqliteStore], TraceProjectorPort],
@@ -179,7 +180,7 @@ class Core(
                 usage_projector=usage_projector_factory(self.store),
                 trace_projector=trace_projector_factory(self.store),
             )
-            self.reload_manager = ReloadManager(self, load_revision) if load_revision is not None else None
+            self.reload_manager = ReloadManager(self, load_revision, persist=persist_revision) if load_revision is not None else None
             self._session_rewind = SessionRewindManager(self)
             self._deferred_cancellation = DeferredCancellationManager(self)
             self._foreground_composition = ForegroundCompositionManager(self)
@@ -705,8 +706,15 @@ class Core(
         """The child one parent spawned under one owner key; a read-only mapping lookup."""
         return self._delegation.find_keyed_child(parent_session_id, owner, idempotency_key)
 
-    def join_child(self, parent_session_id: str, child_id: str, *, timeout_seconds: float = 300.0) -> ChildOutcome:
-        return self._delegation.join_child(parent_session_id, child_id, timeout_seconds=timeout_seconds)
+    def join_child(
+        self,
+        parent_session_id: str,
+        child_id: str,
+        *,
+        timeout_seconds: float = 300.0,
+        admission_guard: Callable[[], bool] | None = None,
+    ) -> ChildOutcome:
+        return self._delegation.join_child(parent_session_id, child_id, timeout_seconds=timeout_seconds, admission_guard=admission_guard)
 
     def send_child(
         self,

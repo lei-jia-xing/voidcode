@@ -210,7 +210,7 @@ def _session(services: ResourceReaderServices) -> str:
     local_files: list[str] = []
     if local_dir is not None and local_dir.is_dir():
         for path in sorted(local_dir.rglob("*")):
-            if path.is_file():
+            if not path.is_symlink() and path.is_file():
                 rel = path.relative_to(local_dir).as_posix()
                 local_files.append(f"local://{rel} ({path.stat().st_size} B)")
     lines.extend(("", f"## Session scratch files ({len(local_files)})", ""))

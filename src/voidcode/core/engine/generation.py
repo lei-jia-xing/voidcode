@@ -41,7 +41,12 @@ def _build_runtime(host: CoreLifecycle, sources: tuple[PluginSource, ...], *, re
         budget_callback=host.store.owner_budget,
         spawn_child_callback=host.delegation.spawn_child,
         find_child_callback=host.delegation.find_keyed_child,
-        join_child_callback=lambda parent, child, timeout: host.delegation.join_child(parent, child, timeout_seconds=timeout),
+        join_child_callback=lambda parent, child, timeout, guard: host.delegation.join_child(
+            parent,
+            child,
+            timeout_seconds=timeout,
+            admission_guard=guard,
+        ),
         wait_children_callback=lambda _owner, parent, children, guard: host.delegation.wait_children(parent, children, admission_guard=guard),
         acknowledge_child_completion_callback=lambda _owner, parent, child, run: host.delegation.acknowledge_child_completion(parent, child, run),
         send_child_callback=lambda parent, child, prompt, label, notify, guard: host.delegation.send_child(

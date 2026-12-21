@@ -389,15 +389,28 @@ class _DelegationWait(_DelegationCancellation):
                 self._active_waits.pop(parent_session_id, None)
                 self._child_finished_lock.notify_all()
 
-    def join_child(self, parent_session_id: str, child_id: str, *, timeout_seconds: float = 300.0) -> ChildOutcome:
+    def join_child(
+        self,
+        parent_session_id: str,
+        child_id: str,
+        *,
+        timeout_seconds: float = 300.0,
+        admission_guard: Callable[[], bool] | None = None,
+    ) -> ChildOutcome:
         """Wait for the child's CURRENT run; never satisfy a newer join with an older fact."""
         self.core.ensure_open()
+        if admission_guard is not None and not admission_guard():
+            raise CancelledError("child join was cancelled")
         child_record = self._owned_child(parent_session_id, child_id)
         child_id = child_record.session_id
         deadline = time.monotonic() + max(0.0, float(timeout_seconds))
         with self._child_finished_lock:
             generation = self._child_finished_generation
         parent_seen_sequence: int | None = None
+
+        def check_guard() -> None:
+            if admission_guard is not None and not admission_guard():
+                raise CancelledError("child join was cancelled")
 
         def published_fact(run_id: str | None) -> dict[str, object] | None:
             """This run's published fact: memory cache first, then the parent history past its cursor."""
@@ -415,6 +428,7 @@ class _DelegationWait(_DelegationCancellation):
             return self._durable_child_fact(parent_session_id, child_id, run_id)
 
         while True:
+            check_guard()
             child = self.core.store.session(child_id)
             if child.status is SessionStatus.WAITING:
                 # Approval is not terminal and not something a parent wait can resolve.
@@ -441,6 +455,7 @@ class _DelegationWait(_DelegationCancellation):
                 if not publishing and not terminal:
                     return self._child_status_outcome(child)
             if deadline - time.monotonic() <= 0:
+                check_guard()
                 return self._child_wait_outcome(child)
             generation = self._await_child_wake(deadline, generation)
 

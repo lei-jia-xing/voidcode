@@ -92,7 +92,7 @@ def _lsp_context(
                 exts += ", ..."
             entries.append(f"{name} ({exts})" if exts else name)
         return ContextContribution(
-            content=f"Configured LSP servers for workspace: {'; '.join(entries)}. Inspect runtime status via /lsp.",
+            content=f"Configured LSP servers for workspace: {'; '.join(entries)}. Use the lsp tool to query symbols and diagnostics.",
             role="system",
             cache_scope="static",
         )

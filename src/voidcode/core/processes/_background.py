@@ -46,7 +46,7 @@ class _Background:
     _settlement_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     #: Live stdout tee for services spawned with ``live_stdio=True``.
     live: _LiveStdio | None = None
-    #: Session event tip when spawned, used to identify processes started after a `/rewind` cut.
+    #: Session event tip when spawned, used to scope ``after_sequence`` queries and cancellations.
     spawn_sequence: int | None = None
 
     def running(self) -> bool:
@@ -258,6 +258,29 @@ def _entry_settled(entry: _Background) -> bool:
         return False
     entry.settle_report()
     return True
+
+
+def _session_entries(
+    entries: dict[str, _Background],
+    session_id: str,
+    *,
+    after_sequence: int | None = None,
+    exclude_query_services: bool = False,
+) -> tuple[_Background, ...]:
+    """Snapshot running entries for ``session_id`` matching sequence and query-service filters."""
+    return tuple(
+        entry
+        for entry in entries.values()
+        if entry.session_id == session_id
+        and (not exclude_query_services or not entry.query_service)
+        and entry.running()
+        and (after_sequence is None or entry.spawn_sequence is None or entry.spawn_sequence > after_sequence)
+    )
+
+
+def _cancel_entries(targets: tuple[_Background, ...]) -> tuple[str, ...]:
+    """Stop each target entry and return the ids confirmed stopped."""
+    return tuple(entry.process_id for entry in targets if _cancel_entry(entry))
 
 
 def _drain_bucket(lock: threading.Lock, bucket: dict[str, _Background]) -> list[_Background]:

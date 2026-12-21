@@ -28,9 +28,9 @@
 ### 状态、配置与观察者统一
 
 - [ ] **状态管理与 `StateSchema` 单源化**：让 `skills`、`plan`、`snapshots`、`eval`、`mcp` 统一走扩展后的 [`capabilities/plugin_state.py`](../capabilities/plugin_state.py)（支持 `scope="workspace"` 与统一 CAS 重试）；用严格 Pydantic `BaseModel` 统一生成 `StateSchema`、解码与序列化，替换手写 Draft 2020-12 字典与 `from_payload`/`to_payload`/`from_dict`/`to_dict`/`parse_state` 四种命名分裂（同步消除 `todo/__init__.py:59-71` `maxLength` 字节/码点错配）。
-- [ ] **配置解析统一为 `parse_plugin_config`**：迁移手动克隆实现的 `mcp/__init__.py:60-61`、`lsp/lsp_types.py:84-85` 与手写解析的 `skills/config.py:52-100`、`todo/reminders.py:144-171`、`hooks/hooks_plugin.py:53-180`。
+- [ ] **配置解析统一为 `parse_plugin_config`**：迁移手动克隆实现的 `mcp/__init__.py:60-61`、`lsp/lsp_types.py:84-85` 与手写解析的 `todo/reminders.py:144-171`、`hooks/hooks_plugin.py:53-180`（`skills/config.py` 已迁移）。
 - [ ] **消除 `skills` 双重 `enabled` 开关**：[`bootstrap.py`](../bootstrap.py#L69) 已默认启用 `skills` 插件，但 [`SkillsConfig.enabled`](skills/config.py#L39) 默认仍为 `False`；改为插件启用即发现技能（如需单独开关规则请用语义清晰的独立字段）。
-- [ ] **收尾观察者去游标**：[`loop_guard`](loop_guard/__init__.py#L145-L215) 迁移为推送 `observer`（当前每轮 `read_facts` 轮询且缺少 `next_sequence <= after_sequence` 防护）；评估移除 [`compaction`](compaction/compaction_plugin.py#L116) 的 `cursor_sequence`，为 [`handoff.py`](compaction/handoff.py#L138-L154) 增加游标停滞显式报错（对齐 `context_stats.py:67-77`）。
+- [ ] **收尾观察者去游标**：[`loop_guard`](loop_guard/__init__.py#L145-L215) 已补齐 `next_sequence <= prev_cursor` 停滞显式报错，待评估迁移为推送 `observer`；[`handoff.py`](compaction/handoff.py#L152-L156) 已补齐游标停滞显式报错（对齐 `context_stats.py`），待评估移除 [`compaction`](compaction/compaction_plugin.py#L116) 的 `cursor_sequence`。
 - [ ] **补齐缺失的插件 `README.md`**：`archive`、`loop_guard`、`sqlite`、`ssh`。
 
 ### 上下文缓存与工具首包瘦身

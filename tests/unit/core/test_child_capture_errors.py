@@ -109,7 +109,11 @@ def test_join_child_parser_preserves_capture_causes() -> None:
         output_error="RuntimeError: boom-output",
         history_error="RuntimeError: boom-history",
     )
-    runtime = SimpleNamespace(closed=False, join_child_callback=lambda _parent, _child, _timeout: wire)
+    runtime = SimpleNamespace(
+        closed=False,
+        admission_guard=lambda _lease: lambda: True,
+        join_child_callback=lambda _parent, _child, _timeout, _guard: wire,
+    )
     outcome = RuntimeServices(cast(Any, runtime), _lease()).join_child("child-1", timeout_seconds=1)
     assert outcome.run_id == "run-1" and outcome.output_sha256 is None
     assert outcome.output_preview == "partial…"

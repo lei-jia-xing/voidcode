@@ -128,12 +128,9 @@ Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 
 
 ##### 第二阶段 · 合并重复的执行路径
 
-- [ ] **P0 简化插件加载与整批热更新**。梳理 [启动与恢复](bootstrap.py)、[插件加载](core/plugins/_catalog.py)和 [reload](core/engine/reload.py) 的重复装配步骤。保留源码热更新，明确首次启动、重启恢复和已审批 reload 各自的配置来源。评估将线程、进程和远程连接推迟到首次使用，确保 `close` 可重复调用。
-  - 验收时覆盖源码修改后生效、审批后配置再次变化、候选加载失败仍可使用旧版本、移除插件时执行停用处理，以及连续重载后没有重复注册或遗留服务。遇到无法安全切换的在途调用，明确报告阻塞原因。保留 SDK 和运行镜像变更必须重启的限制。
-- [ ] **P0 合并子 Agent 等待循环**。由 [Core](core/delegation/_wait.py) 统一处理唤醒、超时和父任务取消，评估删除 [插件分片轮询](plugins/subagents/child.py)及批量任务的重复探测。插件保留进度展示。
-  - 验证 `join_child` 只返回当前运行的结果，`wait_children` 不漏交或重复交付完成事件。覆盖零超时、父任务取消、等待审批或提问、重启恢复和回退后旧子会话只读拒绝。
-- [ ] **P1 合并进程操作的重复实现**。对照 [ProcessHost](core/processes/_host.py) 和 [ProcessRegistry](core/processes/_registry.py) 的读写、取消与回收路径，删除多余转发。保留一次性命令、插件服务和后台任务各自的存活期限。
-  - 验证 reload 后后台任务及日志仍可访问，旧插件服务随旧运行时关闭，Core 关闭时回收后台进程树。覆盖跨会话访问拒绝、只读限制、显式取消与取消未确认的错误。
+- [x] **P0 简化插件加载与整批热更新**。已修复失败的客户端 `reload` 提前落盘 private snapshot 与翻转 `implicit_default` 的问题：[`reload.py`](core/engine/reload.py) 从已提交 revision 派生 `implicit_default`（移除 [`bootstrap.py`](bootstrap.py) 的 `nonlocal implicit_default`），仅在候选构建与状态校验通过后、提交前调用 `persist_revision`（`pin()` 仍立即落盘供审批）。[`ManagedMcpManager`](plugins/mcp/mcp_manager.py) 改为懒启动事件循环线程（`lsp/owner.py`、`eval`、`browser` 原本已懒启动），[`shutdown()`](plugins/mcp/_shutdown.py) 幂等且未启用循环时不拉起线程（注入服务器状态时在当前线程直接收尾）。其余重复装配（`adopt_generation` 无 `Core` 且拒绝移除有状态插件，与热重载语义不同）维持显式边界。
+- [x] **P0 合并子 Agent 等待循环**。Core 的 [`join_child`](core/delegation/_wait.py) 已透传 `admission_guard`（经 `Core` / `generation.py` / `PluginRuntime` / `ChildServices`），取消时立即唤醒并抛 `CancelledError`；[`plugins/subagents/child.py`](plugins/subagents/child.py) 移除 `JOIN_SLICE_SECONDS` 常量，无进度接收器时改为单次 `join_child` 调用（有进度接收器时仅按心跳间隔切分）；保留 [`task_batch_tool.py`](plugins/subagents/task_batch_tool.py) 零超时 `current` 探测以支持重读已交付组结果。
+- [x] **P1 合并进程操作的重复实现**。[`core/processes/_background.py`](core/processes/_background.py) 提取 `_session_entries` 与 `_cancel_entries`，消除 [`ProcessHost`](core/processes/_host.py) 与 [`ProcessRegistry`](core/processes/_registry.py) 中 4 处重复过滤与 2 处重复取消循环；保留一次性命令、插件服务和后台任务各自的存活期限与错误语义。
 
 ##### 第三阶段 · 缩小 Core 的职责
 

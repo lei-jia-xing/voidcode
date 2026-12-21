@@ -601,3 +601,15 @@ def test_pre_send_validation_failure_is_not_in_flight(monkeypatch, tmp_path):
         assert caught.value.cancelled is False
     finally:
         manager.shutdown()
+
+
+def test_managed_mcp_manager_starts_loop_lazily_and_closes_idempotently(tmp_path):
+    manager = ManagedMcpManager(_mcp_config({"servers": {"demo": {"command": ["unused"]}}}))
+    assert manager._loop is None and manager._loop_thread is None
+    assert manager.current_state().mode == "managed"
+    assert manager.cached_surface(workspace=tmp_path, session_id="s").servers == {}
+    assert manager.descriptor_for(server_name="demo", tool_name="x", session_id="s") is None
+    assert manager._loop is None and manager._loop_thread is None
+    manager.shutdown()
+    manager.shutdown()
+    assert manager._loop is None and manager._loop_thread is None

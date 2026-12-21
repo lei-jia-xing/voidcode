@@ -539,7 +539,6 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
     else:
         if current_payload is None or recorded_schema is None:
             raise ValueError(f"workspace revision {current_revision} disappeared from the database")
-        implicit_default = bool(current_payload.get("implicit_default_config"))
         snapshot = snapshots.load(current_revision)
         config = config_from_snapshot(snapshot)
         admission = restore_admission(
@@ -555,12 +554,11 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
     if current_revision is None:
         snapshots.write(admission.revision_id, admission.private_snapshot)
 
-    def load_revision(target: str | None) -> tuple[Admission, Sandbox | None]:
+    def load_revision(target: str | None, allow_missing: bool) -> tuple[Admission, Sandbox | None]:
         """Use the approved configuration when one is pinned, reading current plugin source."""
-        nonlocal implicit_default
         if target is None:
-            cfg = load_config(workspace, allow_missing=implicit_default)
-            next_implicit = implicit_default and not config_file.exists()
+            cfg = load_config(workspace, allow_missing=allow_missing)
+            next_implicit = allow_missing and not config_file.exists()
         else:
             cfg = config_from_snapshot(snapshots.load(target))
             next_implicit = False
@@ -573,10 +571,10 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
             implicit_default_config=next_implicit,
         )
         backend = _sandbox_for(cfg, workspace, state_dir, candidate)
-        if target is None:
-            snapshots.write(candidate.revision_id, candidate.private_snapshot)
-            implicit_default = next_implicit
         return candidate, backend
+
+    def persist_revision(candidate: Admission) -> None:
+        snapshots.write(candidate.revision_id, candidate.private_snapshot)
 
     process_host = ProcessHost(spool_dir=state_dir / "process-spool")
     return Core(
@@ -588,6 +586,7 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
         revision_payload=admission.revision_payload,
         admission=admission,
         load_revision=load_revision,
+        persist_revision=persist_revision,
         sandbox=sandbox,
         usage_projector_factory=UsageProjector,
         trace_projector_factory=TraceProjector,

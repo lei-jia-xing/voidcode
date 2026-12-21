@@ -21,7 +21,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-type RevisionLoader = Callable[[str | None], tuple[Admission, Sandbox | None]]
+type RevisionLoader = Callable[[str | None, bool], tuple[Admission, Sandbox | None]]
+type RevisionPersister = Callable[[Admission], None]
 
 
 def pending_reload(execution: _Execution) -> StoredEvent | None:
@@ -37,13 +38,20 @@ def pending_reload(execution: _Execution) -> StoredEvent | None:
 
 
 class ReloadManager:
-    def __init__(self, host: CoreLifecycle, load: RevisionLoader) -> None:
+    def __init__(self, host: CoreLifecycle, load: RevisionLoader, *, persist: RevisionPersister | None = None) -> None:
         self._host = host
         self._load = load
+        self._persist = persist
+
+    def _implicit_default(self) -> bool:
+        admission = self._host.snapshot.admission
+        return bool(admission.revision_payload.get("implicit_default_config")) if admission is not None else False
 
     def pin(self) -> str:
         """Record the proposed configuration before asking for approval."""
-        admission, _ = self._load(None)
+        admission, _ = self._load(None, self._implicit_default())
+        if self._persist is not None:
+            self._persist(admission)
         return admission.revision_id
 
     def apply(self, session: SessionRecord, request: StoredEvent | None = None) -> CommandResult:
@@ -61,7 +69,7 @@ class ReloadManager:
         try:
             if blockers:
                 raise StoreConflict(f"activation blocked: {'; '.join(blockers)}")
-            admission, backend = self._load(target)
+            admission, backend = self._load(target, self._implicit_default())
             with host.activation_fence():
                 previous = host.snapshot
                 if session.active_revision_id != previous.revision_id:
@@ -86,6 +94,9 @@ class ReloadManager:
                                 updates.append(update)
                         else:
                             candidate.plugin_runtime.validate_stored_state(row)
+                    # Persist only after candidate build and state validation pass; commit still requires the snapshot on disk.
+                    if target is None and self._persist is not None:
+                        self._persist(admission)
                     host.store.commit_revision(
                         Reload(session, request_id, source, tuple(updates)),
                         workspace=workspace,

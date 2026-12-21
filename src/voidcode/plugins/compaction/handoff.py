@@ -149,8 +149,10 @@ def _collect_touched_files(services: PluginServices) -> tuple[tuple[str, ...], t
                 if obs.path and obs.path not in read_seen:
                     read_seen.add(obs.path)
                     read_paths.append(obs.path)
-        if not page.has_more or page.next_sequence <= after_sequence:
+        if not page.has_more:
             break
+        if page.next_sequence <= after_sequence:
+            raise ValueError("handoff fact paging did not advance")
         after_sequence = page.next_sequence
 
     trimmed_modified = tuple(modified[-_MAX_MODIFIED_FILES:])

@@ -111,7 +111,7 @@ class PluginRuntimeState:
     budget_callback: Callable[[str, str], PluginBudget | None] | None
     spawn_child_callback: Callable[[ChildSpawnRequest], str] | None
     find_child_callback: Callable[[str, str, str], str | None] | None
-    join_child_callback: Callable[[str, str, float], ChildOutcome] | None
+    join_child_callback: Callable[[str, str, float, Callable[[], bool] | None], ChildOutcome] | None
     wait_children_callback: Callable[[str, str, tuple[str, ...], Callable[[], bool]], tuple[ChildWaitDelivery, ...]] | None
     acknowledge_child_completion_callback: Callable[[str, str, str, str], ChildCompletionReceipt | None] | None
     send_child_callback: Callable[[str, str, str, str, bool, Callable[[], bool]], ChildSendReceipt] | None

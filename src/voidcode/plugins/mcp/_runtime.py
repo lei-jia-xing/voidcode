@@ -220,8 +220,9 @@ class _ManagerState:
     _startup_lock: asyncio.Lock
     _shutdown_called: bool
     _shutdown_snapshot: _ShutdownSnapshot | None
-    _loop: asyncio.AbstractEventLoop
-    _loop_thread: threading.Thread
+    _loop_lock: threading.Lock
+    _loop: asyncio.AbstractEventLoop | None
+    _loop_thread: threading.Thread | None
     _bridge_lock: threading.Lock
     _elicitation_bridges_by_id: dict[str, ElicitationBridge]
     _claimed_elicitation_ids: set[str]
@@ -321,23 +322,45 @@ class _ManagerState:
 
         def _teardown_timeout_seconds(self) -> float: ...
 
+        def _ensure_loop(self) -> asyncio.AbstractEventLoop: ...
+
+        def _snapshot_owned(self, surfaces: dict[_ServerKey, Any]) -> _ShutdownSnapshot: ...
+
 
 class _ServerRuntimeMixin(_ManagerState):
     """Serve the manager loop and own connection replacement/teardown."""
 
-    def _serve_loop(self) -> None:
-        asyncio.set_event_loop(self._loop)
-        self._loop.run_forever()
+    def _serve_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        asyncio.set_event_loop(loop)
+        loop.run_forever()
+
+    def _ensure_loop(self) -> asyncio.AbstractEventLoop:
+        loop = self._loop
+        if loop is not None:
+            return loop
+        with self._loop_lock:
+            if self._shutdown_called:
+                raise RuntimeError("MCP manager is shut down")
+            if self._loop is None:
+                created = asyncio.new_event_loop()
+                thread = threading.Thread(target=self._serve_loop, args=(created,), name="mcp-loop", daemon=True)
+                self._loop = created
+                self._loop_thread = thread
+                thread.start()
+            return self._loop
 
     def _submit(self, coro: Coroutine[Any, Any, _T]) -> _T:
         """Run one coroutine on the owned loop and return its result (sync callers only)."""
-        return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
+        return asyncio.run_coroutine_threadsafe(coro, self._ensure_loop()).result()
 
     def _passive(self, make_coro: Callable[[], Coroutine[Any, Any, _T]], project: Callable[[_ShutdownSnapshot], _T]) -> _T:
-        """Serve a passive state read from the loop, or from the shutdown snapshot afterwards."""
+        """Serve a passive state read without starting a loop thread before first use."""
         snapshot = self._shutdown_snapshot
         if snapshot is not None:
             return project(snapshot)
+        with self._loop_lock:
+            if self._loop is None:
+                return project(self._snapshot_owned({}))
         try:
             return self._submit(make_coro())
         except RuntimeError:

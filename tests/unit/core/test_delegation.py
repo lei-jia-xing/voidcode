@@ -351,3 +351,18 @@ def test_child_question_resolution_has_no_in_process_cap(tmp_path: Path) -> None
         core.close()
         restarted = open_core_for_test(tmp_path, auto_drain=False)
         assert restarted.delegation.unresolved_parent_awaits("parent") == {}
+
+
+def test_join_child_wakes_and_cancels_on_admission_guard(tmp_path: Path) -> None:
+    from concurrent.futures import CancelledError
+
+    source = tmp_path / "plugin"
+    write_reload_plugin(source, tool_output="v1")
+    with loopback_server() as server:
+        server.before_reply = lambda _payload, _idx: _turn(output="ack")
+        write_loopback_config(tmp_path / "workspace", server, source, plugin_id=PLUGIN_ID)
+        core = open_core_for_test(tmp_path, auto_drain=False)
+        core.create_session("parent")
+        child = core.spawn_child("parent", "guarded child")
+        with pytest.raises(CancelledError, match="cancelled"):
+            core.join_child("parent", child, timeout_seconds=30.0, admission_guard=lambda: False)

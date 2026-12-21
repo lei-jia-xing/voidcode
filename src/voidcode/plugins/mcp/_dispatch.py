@@ -254,6 +254,7 @@ class _DispatchMixin(_ManagerState):
             abort_signal=abort_signal,
             operation="tools/call",
         )
+        loop = self._ensure_loop()
         attempt = _CallAttempt()
         bridge = ElicitationBridge(
             call_id=uuid4().hex,
@@ -261,7 +262,7 @@ class _DispatchMixin(_ManagerState):
             remote_tool_name=tool_name,
             public_tool_name=public_tool_name,
             allow_elicitation=True,
-            loop=self._loop,
+            loop=loop,
         )
         with self._bridge_lock:
             self._elicitation_bridges_by_id[bridge.call_id] = bridge
@@ -284,7 +285,7 @@ class _DispatchMixin(_ManagerState):
                 bridge.set_terminal_result(result)
 
         try:
-            future = asyncio.run_coroutine_threadsafe(_run_bridged_call(), self._loop)
+            future = asyncio.run_coroutine_threadsafe(_run_bridged_call(), loop)
         except Exception as exc:
             self.release_elicitation_bridge(bridge.call_id)
             raise McpCallError(
@@ -397,7 +398,7 @@ class _DispatchMixin(_ManagerState):
         )
         attempt = _CallAttempt()
         try:
-            future = asyncio.run_coroutine_threadsafe(make_coroutine(attempt), self._loop)
+            future = asyncio.run_coroutine_threadsafe(make_coroutine(attempt), self._ensure_loop())
         except Exception as exc:
             raise McpCallError(
                 f"MCP[{target}]: {operation} could not be scheduled: {exc}",
