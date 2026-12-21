@@ -32,11 +32,13 @@ from .formatting import (
 from .input_catalog import PrefixMatch, TuiControl
 from .themes import theme_entries
 from .views import (
+    InteractiveChoices,
     InteractiveConfirmation,
     InteractiveForm,
     InteractiveModelPicker,
     InteractiveThemePicker,
     ThemeEntry,
+    TuiOverlayAction,
 )
 
 if TYPE_CHECKING:
@@ -352,10 +354,34 @@ class CommandCoordinator:
         )
 
     def tui_effort(self, arg: str) -> None:
-        """Show current + supported levels, or set one (declared capability, idle only)."""
+        """Open a picker locally when reasoning levels are declared, or show/set effort."""
         app = self._app
         model = app.state.upgrade.model if app.state.upgrade is not None else None
         if not arg:
+            if app.client.capabilities.supports(ClientCapability.THINKING_SWITCH) and model is not None and model.reasoning_levels:
+                target = self._model_switch_target(ClientCapability.THINKING_SWITCH)
+                if target is None:
+                    return
+                _workspace, revision = target
+                from voidcode.sdk.views import ChoiceOption, ChoicesViewData
+
+                current = _effort_segment(model)
+                options = tuple(
+                    ChoiceOption(
+                        id=level,
+                        label=f"{level} [current]" if level == current else level,
+                        recommended=level == current,
+                    )
+                    for level in (*model.reasoning_levels, "off")
+                )
+                app.state.overlays.show(
+                    InteractiveChoices(
+                        ChoicesViewData(options=options, action=TuiOverlayAction.SELECT_EFFORT, argument_name="level"),
+                        revision_id=revision,
+                        title="Select reasoning effort",
+                    )
+                )
+                return
             app.terminal.commit_rows(
                 [
                     app.styles.render("accent", "=== Effort (admitted) ==="),

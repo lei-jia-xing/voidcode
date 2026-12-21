@@ -157,6 +157,24 @@ def test_remote_arm_still_shows_the_admitted_model_and_levels() -> None:
     assert "Unknown command: /exit" in text
 
 
+def test_local_bare_effort_opens_picker_when_levels_declared(tmp_path: Path) -> None:
+    from voidcode.tui.views import InteractiveChoices, TuiOverlayAction
+
+    terminal = _Terminal()
+    client = _Client(ClientCapabilities(frozenset({ClientCapability.THINKING_SWITCH})))
+    app = CoreTuiApp(client, session_id="s1", terminal=terminal, workspace_dir=tmp_path)
+    app.state.upgrade = _health("/srv/ws")
+    catalog.cache(app, (), "rev-1")
+    app._tui_effort("")
+    assert isinstance(app.state.overlays.active, InteractiveChoices)
+    assert app.state.overlays.active.view.action == TuiOverlayAction.SELECT_EFFORT
+    assert [opt.id for opt in app.state.overlays.active.view.options] == ["low", "high", "off"]
+    app._handle_overlay_key(Key("down"))
+    app._handle_overlay_key(Key("enter"))
+    _settle(app)
+    assert "Model switched: revision rev-2 admitted" in _plain(terminal.committed)
+
+
 @pytest.mark.parametrize(
     ("config", "notice"),
     [

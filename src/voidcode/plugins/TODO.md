@@ -28,7 +28,7 @@
 ### 状态、配置与观察者统一
 
 - [ ] **状态管理与 `StateSchema` 单源化**：让 `skills`、`plan`、`snapshots`、`eval`、`mcp` 统一走扩展后的 [`capabilities/plugin_state.py`](../capabilities/plugin_state.py)（支持 `scope="workspace"` 与统一 CAS 重试）；用严格 Pydantic `BaseModel` 统一生成 `StateSchema`、解码与序列化，替换手写 Draft 2020-12 字典与 `from_payload`/`to_payload`/`from_dict`/`to_dict`/`parse_state` 四种命名分裂（同步消除 `todo/__init__.py:59-71` `maxLength` 字节/码点错配）。
-- [ ] **配置解析统一为 `parse_plugin_config`**：迁移手动克隆实现的 `mcp/__init__.py:60-61`、`lsp/lsp_types.py:84-85` 与手写解析的 `todo/reminders.py:144-171`、`hooks/hooks_plugin.py:53-180`（`skills/config.py` 已迁移）。
+- [x] **配置解析统一为 `parse_plugin_config`**：`mcp/__init__.py`、`lsp/lsp_types.py`、`todo/reminders.py`、`hooks/hook_config.py` 与 `skills/config.py` 均已复用 `parse_plugin_config`。
 - [ ] **消除 `skills` 双重 `enabled` 开关**：[`bootstrap.py`](../bootstrap.py#L69) 已默认启用 `skills` 插件，但 [`SkillsConfig.enabled`](skills/config.py#L39) 默认仍为 `False`；改为插件启用即发现技能（如需单独开关规则请用语义清晰的独立字段）。
 - [ ] **收尾观察者去游标**：[`loop_guard`](loop_guard/__init__.py#L145-L215) 已补齐 `next_sequence <= prev_cursor` 停滞显式报错，待评估迁移为推送 `observer`；[`handoff.py`](compaction/handoff.py#L152-L156) 已补齐游标停滞显式报错（对齐 `context_stats.py`），待评估移除 [`compaction`](compaction/compaction_plugin.py#L116) 的 `cursor_sequence`。
 - [x] **补齐缺失的插件 `README.md`**：`archive`、`loop_guard`、`sqlite`、`ssh`。
@@ -53,6 +53,6 @@
 - [ ] **改善 `shell_exec`、`background_process`、`wait` 与 `task`**：
   - `shell_exec` 非零退出时已附加有界 `stdout`/`stderr` 尾部摘要（[`shell_exec.py`](../capabilities/exec/shell_exec.py#L530-L540)）；待评估 `cwd`/`env`/`stdin`、`auto_background` 结果类型统一与 `wait(process_ids=...)` 条件提示。
   - 将 `background_process` 13 字段扁平 schema 与 `task` 16 字段扁平 schema 改为清晰的可辨识结构/动作参数；为 `task_batch` 补齐 `cancel`/`send`/`timeout`；解耦 `wait(process_ids=[...])` 对子会话的隐式阻塞（增加 `process_only` 或独立入口）。
-  - 子 Agent 自定义配置增加 `.voidcode/agents` 发现（对齐 `.voidcode/skills`），对未知 frontmatter 键（如 Claude Code 的 `tools:`）改为告警而非直接拒绝加载。
-- [ ] **收口其余工具小瑕疵**：补齐 `ask` 工具字段 `description`、`manual` 与 `@expected_failures`；移除 `ast_grep_replace` 仪式性的 `apply: Literal[True]` 与空转的 `include_hidden`/`respect_gitignore` 参数并将 `targets` 简化为 `list[str]`；补齐 `lsp` 工具描述与结构化 `ToolDiagnosticError`；补齐 `todo` 的 `edit`/`move`/`rename` 并对齐 manual 与 schema；为 `/compact` 增加 focus/preserve 可选参数；修复 `lsp/rendering.py` 的 `file://` 双重 unquote。
+  - [x] 子 Agent 自定义配置增加 `.voidcode/agents` 发现（[`registry.py`](subagents/profiles/registry.py)，覆盖 `.claude/agents`）；按仓库严格校验约定，未知 frontmatter 键继续显式报错拒绝加载。
+- [ ] **收口其余工具小瑕疵**：补齐 `ask` 工具字段 `description`、`manual` 与 `@expected_failures`；移除 `ast_grep_replace` 仪式性的 `apply: Literal[True]` 与空转的 `include_hidden`/`respect_gitignore` 参数并将 `targets` 简化为 `list[str]`；补齐 `lsp` 工具描述与结构化 `ToolDiagnosticError`；补齐 `todo` 的 `edit`/`move`/`rename` 并对齐 manual 与 schema；为 `/compact` 增加 focus/preserve 可选参数。
 - [x] **清理 `subagents` / `find` / `ast_grep` 兼容路径**：已删除 `awaiting_approval` 兼容字段与 `find_tool.py`/`ast_grep_tool.py`/`subagents/tools.py` 三个纯转发门面。（`hooks` 的 `pre_tool`/`post_tool` 为现有配置面，删改前需先确认是否淘汰扁平配置。）

@@ -355,6 +355,13 @@ class OverlayCoordinator:
             if model is not None:
                 app._commands.tui_switch_model("model", model, expected_revision=overlay.revision_id)
             return
+        if isinstance(overlay, InteractiveChoices) and action == TuiOverlayAction.SELECT_EFFORT:
+            level = arguments.get("level")
+            app.state.overlays.clear_active()
+            self.present_queued_confirmation()
+            if isinstance(level, str) and level:
+                app._commands.tui_switch_model("reasoning_effort", level, expected_revision=overlay.revision_id)
+            return
         if isinstance(overlay, InteractiveChoices) and action == TuiOverlayAction.SWITCH_SESSION:
             app.state.overlays.clear_active()
             target_id = str(arguments.get("session_id", ""))

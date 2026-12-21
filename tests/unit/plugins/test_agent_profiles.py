@@ -6,7 +6,13 @@ import pytest
 
 from voidcode.plugins.subagents import create_plugin
 from voidcode.plugins.subagents.profiles.builtin import list_builtin_agents
-from voidcode.plugins.subagents.profiles.registry import agent_from_markdown, load_agent_registry, project_agent_dir, user_agent_dir
+from voidcode.plugins.subagents.profiles.registry import (
+    agent_from_markdown,
+    load_agent_registry,
+    project_agent_dir,
+    user_agent_dir,
+    voidcode_agent_dir,
+)
 
 
 def _document(name="helper", extra="", body="Help locally."):
@@ -78,13 +84,15 @@ def test_project_overrides_user_and_builtin_and_discovers_nested_files(tmp_path)
     user = tmp_path / "user"
     assert user_agent_dir({"CLAUDE_CONFIG_DIR": str(user)}) == user / "agents"
     assert project_agent_dir(workspace) == workspace.resolve() / ".claude/agents"
+    assert voidcode_agent_dir(workspace) == workspace.resolve() / ".voidcode/agents"
     _write(user / "agents", "different-filename.md", _document("helper", body="user body"))
     _write(project_agent_dir(workspace), "nested/work.md", _document("helper", body="project body"))
     _write(project_agent_dir(workspace), "override.md", _document("explore", body="custom explore"))
+    _write(voidcode_agent_dir(workspace), "vc.md", _document("helper", body="voidcode body"))
     registry = load_agent_registry(workspace, env={"CLAUDE_CONFIG_DIR": str(user)})
     helper = registry.get("helper")
     assert helper is not None
-    assert helper.prompt == "project body"
+    assert helper.prompt == "voidcode body"
     assert helper.source_scope == "project"
     explore = registry.get("explore")
     assert explore is not None

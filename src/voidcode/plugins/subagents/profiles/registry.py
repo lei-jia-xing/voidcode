@@ -35,11 +35,16 @@ def project_agent_dir(workspace: Path) -> Path:
     return workspace.resolve() / ".claude" / "agents"
 
 
+def voidcode_agent_dir(workspace: Path) -> Path:
+    return workspace.resolve() / ".voidcode" / "agents"
+
+
 def load_agent_registry(workspace: Path, *, env: Mapping[str, str] | None = None) -> AgentRegistry:
     agents = {agent.name: agent for agent in list_builtin_agents()}
     layers: list[tuple[Path, AgentSourceScope]] = [
         (user_agent_dir(env), "user"),
         (project_agent_dir(workspace), "project"),
+        (voidcode_agent_dir(workspace), "project"),
     ]
     for directory, scope in layers:
         if not directory.exists():

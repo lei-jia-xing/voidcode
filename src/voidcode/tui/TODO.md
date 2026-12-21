@@ -30,7 +30,8 @@
 - [ ] **合并 `@path` 与 `@<scheme>://` 补全通道并支持裸 `@`**：将 [`completion.py`](completion.py) 收敛为单一状态机（消除 `_PathCompletionRound`/`_ResourceCompletionRound` 与 `apply`/`apply_resource` 镜像），支持裸 `@` 分类面板，并按需扩展 `info://`、`tool://`、`sym://`、`git://`、`agent://`、`proc://`。
 - [ ] **补全可见性与一致性**：
   - 公开或文档说明 `/permissions`、`/hotkeys`、`/views`（当前 `slash_visible=False`）并补齐 `docs/command-ux.md` 缺失的 `/palette`/`/edit`/`/views` 与快捷键 `alt+p`/`ctrl+g`/`alt+l`/`alt+up`。
-  - `/effort` 无参改为交互 picker（对齐 `/model`/`/theme`/`/session`/`/rewind`）；补齐 `/session search` 与 `/session ?` 的 usage/补全、TUI `/session prune`、以及多参数补全（`/session archive <id>`、`/export md <path>`）。
+  - [x] `/effort` 无参改为交互 picker（本地具备 `THINKING_SWITCH` 且声明 `reasoning_levels` 时打开，复用 `TuiOverlayAction.SELECT_EFFORT`）。
+  - [ ] 补齐 `/session search` 与 `/session ?` 的 usage/补全、TUI `/session prune`、以及多参数补全（`/session archive <id>`、`/export md <path>`）。
   - 解决 `/plan list <text>` 焦点词与子命令碰撞；改进 `/edit` 与工具重名、`/palette` 术语与缺失快捷键徽章、`/skills` 100 项无搜索分页上限；为 `theme.picker`/`copy.picker` 评估默认快捷键。
 - [ ] **降低结果噪音与增加高频视图**：
   - 精简 [`_tool_render.py`](_tool_render.py#L319-L320) 每次必出的 `"Artifacts: Ctrl+O ..."` 固定文案。
