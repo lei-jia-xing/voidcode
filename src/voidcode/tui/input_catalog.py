@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
@@ -66,6 +67,7 @@ class SlashSuggestion:
     path: str
     detail: str
     has_children: bool
+    replacement: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,8 +232,13 @@ class InputCatalog:
             if target.name == "edit":
                 return PathArgumentHint(query=partial)
             raw_options = list((local_choices or {}).get(target.name, ()))
-        elif not preceding and isinstance(target, CommandDescriptor) and isinstance(target.entry, SlashEntry) and target.entry.argument is not None:
-            raw_options = _schema_argument_choices(target.argument_schema, target.entry.argument)
+        elif isinstance(target, CommandDescriptor):
+            if tail.lstrip().startswith("{"):
+                return _json_object_key_completion(tail, target.argument_schema)
+            if not preceding and isinstance(target.entry, SlashEntry) and target.entry.argument is not None:
+                raw_options = _schema_argument_choices(target.argument_schema, target.entry.argument)
+            else:
+                return None
         else:
             return None
 
@@ -294,3 +301,164 @@ def _schema_argument_choices(schema: Mapping[str, object], arg_name: str) -> lis
 
     _collect(prop)
     return choices
+
+
+def _schema_type_summary(node: Mapping[str, object]) -> str:
+    declared = node.get("type")
+    if isinstance(declared, str):
+        return declared
+    if isinstance(declared, (list, tuple)):
+        types = [str(item) for item in declared if isinstance(item, str)]
+        if types:
+            return " | ".join(types)
+    for branch_key in ("anyOf", "oneOf"):
+        branches = node.get(branch_key)
+        if isinstance(branches, (list, tuple)):
+            parts: list[str] = []
+            for branch in branches:
+                if isinstance(branch, Mapping):
+                    summary = _schema_type_summary(branch)
+                    if summary and summary not in parts:
+                        parts.append(summary)
+            if parts:
+                return " | ".join(parts)
+    if "enum" in node:
+        return "enum"
+    return "any"
+
+
+def _scan_json_key_position(raw: str) -> tuple[str, str, set[str]] | None:
+    """Return ``(partial_token, key_prefix, used_keys)`` when caret expects a top-level JSON key."""
+    start = raw.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    in_string = False
+    escape = False
+    string_start = -1
+    expect = "root"
+    pending_key: str | None = None
+    used_keys: set[str] = set()
+    bare_start: int | None = None
+
+    index = start
+    length = len(raw)
+    while index < length:
+        ch = raw[index]
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+                if depth == 1 and expect in {"key_or_end", "key"}:
+                    try:
+                        decoded = json.loads(raw[string_start : index + 1])
+                    except json.JSONDecodeError:
+                        decoded = raw[string_start + 1 : index]
+                    pending_key = decoded if isinstance(decoded, str) else None
+                    expect = "colon"
+            index += 1
+            continue
+
+        if ch.isspace():
+            if depth == 1 and bare_start is not None:
+                return None
+            index += 1
+            continue
+        if ch == '"':
+            if depth == 1 and bare_start is not None:
+                return None
+            in_string = True
+            escape = False
+            string_start = index
+            if depth == 1 and expect == "value":
+                expect = "comma_or_end"
+            index += 1
+            continue
+        if ch == "{":
+            if depth == 0:
+                depth = 1
+                expect = "key_or_end"
+            else:
+                depth += 1
+            index += 1
+            continue
+        if ch == "[":
+            depth += 1
+            index += 1
+            continue
+        if ch in "}]":
+            depth -= 1
+            if depth <= 0:
+                return None
+            if depth == 1 and expect == "value":
+                expect = "comma_or_end"
+            index += 1
+            continue
+        if depth == 1:
+            if expect == "colon":
+                if ch != ":":
+                    return None
+                if pending_key is not None:
+                    used_keys.add(pending_key)
+                pending_key = None
+                expect = "value"
+            elif expect in {"key_or_end", "key"}:
+                if bare_start is None:
+                    if not (ch.isalnum() or ch in "_-"):
+                        return None
+                    bare_start = index
+                elif not (ch.isalnum() or ch in "_-"):
+                    return None
+            elif expect == "value":
+                if ch == ",":
+                    return None
+                expect = "comma_or_end"
+            elif expect == "comma_or_end":
+                if ch == ",":
+                    expect = "key"
+                    bare_start = None
+        index += 1
+
+    if depth != 1 or expect not in {"key_or_end", "key"}:
+        return None
+    if in_string:
+        partial = raw[string_start:]
+        return partial, raw[string_start + 1 :], used_keys
+    if bare_start is not None:
+        partial = raw[bare_start:]
+        return partial, partial, used_keys
+    return "", "", used_keys
+
+
+def _json_object_key_completion(tail: str, schema: Mapping[str, object]) -> ArgumentSuggestions | None:
+    """Suggest unused top-level JSON object field names from a command's argument schema."""
+    properties = schema.get("properties")
+    if not isinstance(properties, Mapping) or not properties:
+        return None
+    position = _scan_json_key_position(tail)
+    if position is None:
+        return None
+    partial, key_prefix, used_keys = position
+    raw_required = schema.get("required")
+    required = {item for item in raw_required if isinstance(item, str)} if isinstance(raw_required, (list, tuple, set, frozenset)) else set()
+    lowered = key_prefix.casefold()
+    ordered_names = sorted((name for name in properties if isinstance(name, str)), key=lambda name: name not in required)
+    suggestions: list[SlashSuggestion] = []
+    for name in ordered_names:
+        if name in used_keys or not name.casefold().startswith(lowered):
+            continue
+        spec = properties[name]
+        if isinstance(spec, Mapping):
+            req_label = "required" if name in required else "optional"
+            type_label = _schema_type_summary(spec)
+            desc = spec.get("description")
+            detail = f"{req_label}, {type_label} — {desc}" if isinstance(desc, str) and desc else f"{req_label}, {type_label}"
+        else:
+            detail = "required" if name in required else "optional"
+        suggestions.append(SlashSuggestion(name, detail, False, replacement=f"{json.dumps(name)}: "))
+    if not suggestions:
+        return None
+    return ArgumentSuggestions(suggestions, partial)

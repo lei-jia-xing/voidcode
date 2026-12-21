@@ -236,7 +236,7 @@ class CompletionController:
             index=candidates.index(selected) if selected in candidates else 0,
             target_range=target_range,
         )
-        self._replacements = {}
+        self._replacements = {suggestion.path: suggestion.replacement for suggestion in suggestions if suggestion.replacement is not None}
         self._composer.completion_descriptions = {suggestion.path: suggestion.detail for suggestion in suggestions}
         self._composer.completion_groups = {suggestion.path for suggestion in suggestions if suggestion.has_children}
 

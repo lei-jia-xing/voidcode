@@ -403,6 +403,47 @@ def test_append_rm_and_view_semantics(tmp_path: Path) -> None:
     assert cleared.output.text.startswith("Todo rm applied.\n- [removed] extra (More)\n- [removed] keep (More)\nNext active: none\nSummary: 0 total;")
 
 
+def test_edit_rewrites_task_and_renames_phase(tmp_path: Path) -> None:
+    services = FakeServices()
+    _invoke(services, tmp_path, {"op": "init", "list": [{"phase": "Setup", "items": ["old task"]}, {"phase": "Empty", "items": ["drop me"]}]})
+    _invoke(services, tmp_path, {"op": "block", "task": "old task", "reason": "waiting on API"})
+    original_id = _stored(services).phases[0]["tasks"][0]["id"]
+
+    edited = _invoke(services, tmp_path, {"op": "edit", "task": "old task", "content": "  new task  "})
+    assert isinstance(edited, ToolSuccess)
+    task_after = _stored(services).phases[0]["tasks"][0]
+    assert task_after == {"id": original_id, "content": "new task", "status": "blocked", "blocker": "waiting on API"}
+    assert "- [blocked] new task (Setup)" in edited.output.text
+
+    renamed = _invoke(services, tmp_path, {"op": "edit", "phase": "Setup", "content": "Prep"})
+    assert isinstance(renamed, ToolSuccess)
+    assert _stored(services).phases[0]["name"] == "Prep"
+    assert "- [removed]" not in renamed.output.text
+    assert "- [blocked] new task (Prep)" in renamed.output.text
+
+    _invoke(services, tmp_path, {"op": "rm", "phase": "Empty"})
+    renamed_empty = _invoke(services, tmp_path, {"op": "edit", "phase": "Empty", "content": "Archive"})
+    assert isinstance(renamed_empty, ToolSuccess)
+    assert _stored(services).phases[1]["name"] == "Archive"
+    assert "- [renamed] Empty -> Archive" in renamed_empty.output.text
+
+    duplicate = _invoke(services, tmp_path, {"op": "edit", "phase": "Archive", "content": "Prep"})
+    assert isinstance(duplicate, ToolFailure)
+    assert duplicate.error == 'Phase "Prep" already exists'
+
+    blank = _invoke(services, tmp_path, {"op": "edit", "task": "new task", "content": "   "})
+    assert isinstance(blank, ToolFailure)
+    assert blank.error == "edit requires non-empty content"
+
+    both = _invoke(services, tmp_path, {"op": "edit", "task": "new task", "phase": "Prep", "content": "x"})
+    assert isinstance(both, ToolFailure)
+    assert both.error == "edit accepts either task or phase, not both"
+
+    no_target = _invoke(services, tmp_path, {"op": "edit", "content": "x"})
+    assert isinstance(no_target, ToolFailure)
+    assert no_target.error == "edit requires a task or phase target"
+
+
 def test_view_is_read_only_and_does_not_normalize(tmp_path: Path) -> None:
     services = FakeServices()
     phases = [{"name": "A", "tasks": [{"content": "x", "status": "pending"}, {"content": "y", "status": "pending"}]}]

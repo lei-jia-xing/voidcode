@@ -788,3 +788,66 @@ def test_multi_argument_completion_for_export_edit_thinking_and_sessions(tmp_pat
     app.composer.set_text("")
     _type(app, "/thinking ")
     assert app.composer.completion == ("on", "off", "toggle")
+
+
+def test_plugin_slash_command_json_key_completion() -> None:
+    terminal = _StubTerminal()
+    client = _StubClient()
+    descriptor = CommandDescriptor(
+        name="demo.run",
+        owner="demo",
+        description="Run demo command.",
+        effects=("read",),
+        argument_schema={
+            "type": "object",
+            "required": ["target"],
+            "properties": {
+                "notes": {"type": "string", "description": "Optional notes"},
+                "target": {"type": "string", "description": "Target name"},
+                "retries": {"type": ["integer", "null"], "description": "Retry count"},
+            },
+            "additionalProperties": False,
+        },
+        entry=SlashEntry(("demo", "run")),
+    )
+    app = CoreTuiApp(client, session_id="s1", terminal=terminal)
+    cache_catalog(app, (descriptor,), "rev-json")
+
+    _type(app, "/demo run {")
+    assert app.composer.completion == ("target", "notes", "retries")
+    assert app.composer.completion_descriptions["target"] == "required, string — Target name"
+    assert app.composer.completion_descriptions["notes"] == "optional, string — Optional notes"
+    assert app.composer.completion_descriptions["retries"] == "optional, integer | null — Retry count"
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    assert app.composer.value == '/demo run {"target": '
+    assert app.composer.completion == ()
+
+    # After finishing the first field value, used keys are excluded and prefix filtering works.
+    app.composer.set_text("")
+    _type(app, '/demo run {"target": "a{b}", "n')
+    assert app.composer.completion == ("notes",)
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    assert app.composer.value == '/demo run {"target": "a{b}", "notes": '
+
+    # Nested arrays/objects do not break top-level key tracking; closed objects clear popup.
+    app.composer.set_text("")
+    _type(app, '/demo run {"target": "x", "retries": [1, 2], ')
+    assert app.composer.completion == ("notes",)
+    app.composer.set_text("")
+    _type(app, '/demo run {"target": "x"}')
+    assert app.composer.completion == ()
+
+    # Value position never offers key names.
+    app.composer.set_text("")
+    _type(app, '/demo run {"target": ')
+    assert app.composer.completion == ()
+
+    # Bare unquoted prefix replaces cleanly with a quoted JSON key.
+    app.composer.set_text("")
+    _type(app, "/demo run {re")
+    assert app.composer.completion == ("retries",)
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    assert app.composer.value == '/demo run {"retries": '

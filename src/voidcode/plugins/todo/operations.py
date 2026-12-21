@@ -20,12 +20,13 @@ class TodoOp(StrEnum):
     BLOCK = "block"
     UNBLOCK = "unblock"
     APPEND = "append"
+    EDIT = "edit"
     RM = "rm"
     VIEW = "view"
 
 
 #: Ops that only need a task/phase target and never create text.
-TARGET_OPS: frozenset[TodoOp] = frozenset({TodoOp.START, TodoOp.DONE, TodoOp.DROP, TodoOp.BLOCK, TodoOp.UNBLOCK, TodoOp.RM})
+TARGET_OPS: frozenset[TodoOp] = frozenset({TodoOp.START, TodoOp.DONE, TodoOp.DROP, TodoOp.BLOCK, TodoOp.UNBLOCK, TodoOp.EDIT, TodoOp.RM})
 #: Ops exposed as per-task operations in the interactive editor.
 TASK_UPDATE_OPS: tuple[TodoOp, ...] = (TodoOp.START, TodoOp.DONE, TodoOp.DROP, TodoOp.BLOCK, TodoOp.UNBLOCK, TodoOp.RM)
 #: Ops that explicitly replace or remove plan structure, so queued nudges are stale.
@@ -41,6 +42,7 @@ class _TodoArgs:
     phase: str | None = None
     items: tuple[str, ...] | None = None
     reason: str | None = None
+    content: str | None = None
 
 
 def _optional_str(value: object, *, field: str) -> str | None:
@@ -86,6 +88,7 @@ def parse_args(arguments: Mapping[str, object]) -> _TodoArgs:
         phase=_optional_str(arguments.get("phase"), field="phase"),
         items=None if raw_items is None else _item_strings(raw_items),
         reason=_optional_str(arguments.get("reason"), field="reason"),
+        content=_optional_str(arguments.get("content"), field="content"),
     )
 
 
@@ -308,6 +311,29 @@ def _op_append(args: _TodoArgs, phases: list[TodoPhase]) -> None:
     target["tasks"].extend(new_tasks)
 
 
+def _op_edit(args: _TodoArgs, phases: list[TodoPhase]) -> None:
+    new_text = (args.content or "").strip()
+    if not new_text:
+        raise ValueError("edit requires non-empty content")
+    if (args.task is not None or args.task_id is not None) and args.phase is not None:
+        raise ValueError("edit accepts either task or phase, not both")
+    if args.task is not None or args.task_id is not None:
+        target = _target_tasks(phases, task=args.task, task_id=args.task_id, phase=None)[0]
+        text.require_text_bytes(new_text, field="task content", limit=limits.MAX_TODO_TASK_CONTENT_BYTES)
+        target["content"] = new_text
+        return
+    if args.phase is not None:
+        target_phase = _phase_by_name(phases, args.phase)
+        if target_phase is None:
+            raise ValueError(f'Phase "{args.phase}" not found')
+        text.require_text_bytes(new_text, field="phase name", limit=limits.MAX_TODO_PHASE_NAME_BYTES)
+        if new_text != target_phase["name"] and _phase_by_name(phases, new_text) is not None:
+            raise ValueError(f'Phase "{new_text}" already exists')
+        target_phase["name"] = new_text
+        return
+    raise ValueError("edit requires a task or phase target")
+
+
 _TODO_HANDLERS: Mapping[TodoOp, Callable[[_TodoArgs, list[TodoPhase]], None]] = {
     TodoOp.INIT: _op_init,
     TodoOp.START: _op_start,
@@ -316,6 +342,7 @@ _TODO_HANDLERS: Mapping[TodoOp, Callable[[_TodoArgs, list[TodoPhase]], None]] = 
     TodoOp.BLOCK: _op_block,
     TodoOp.UNBLOCK: _op_unblock,
     TodoOp.APPEND: _op_append,
+    TodoOp.EDIT: _op_edit,
     TodoOp.RM: _op_rm,
     TodoOp.VIEW: _op_view,
 }

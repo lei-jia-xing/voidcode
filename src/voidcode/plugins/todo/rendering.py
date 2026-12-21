@@ -52,18 +52,24 @@ def render_phases(
         return f"{prelude}\n{text.untrusted_todo_block(headline, body, remaining)}"
     if format == "tool" and op not in {"view", "init"}:
         lines = [f"Todo {op} applied."]
-        old_tasks = {(phase["name"], task["id"]): (phase["name"], task) for phase in original for task in phase["tasks"]}
-        new_tasks = {(phase["name"], task["id"]): (phase["name"], task) for phase in phases for task in phase["tasks"]}
+        old_tasks = {task["id"]: (phase["name"], task) for phase in original for task in phase["tasks"]}
+        new_tasks = {task["id"]: (phase["name"], task) for phase in phases for task in phase["tasks"]}
+        changed_any = False
         for key in dict.fromkeys((*old_tasks, *new_tasks)):
             old = old_tasks.get(key)
             new = new_tasks.get(key)
             if old == new:
                 continue
+            changed_any = True
             if new is None:
                 assert old is not None
                 lines.append(f"- [removed] {old[1]['content']} ({old[0]})")
             else:
                 lines.append(f"- [{new[1]['status']}] {new[1]['content']} ({new[0]})")
+        if not changed_any and len(original) == len(phases):
+            for old_phase, new_phase in zip(original, phases, strict=True):
+                if old_phase["name"] != new_phase["name"]:
+                    lines.append(f"- [renamed] {old_phase['name']} -> {new_phase['name']}")
         active = next((task["content"] for phase in phases for task in phase["tasks"] if task["status"] == "in_progress"), None)
         summary = todo_summary(phases)
         lines.append(f"Next active: {active or 'none'}")

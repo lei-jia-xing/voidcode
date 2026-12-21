@@ -43,12 +43,13 @@ class TodoResultBody:
         }
 
 
-TODO_DESCRIPTION = "Manage the runtime todo list (init, start, done, drop, block, unblock, append, rm, view)."
+TODO_DESCRIPTION = "Manage the runtime todo list (init, start, done, drop, block, unblock, append, edit, rm, view)."
 TODO_MANUAL = (
-    "- Operations: init, start, done, drop, block, unblock, append, rm, view.\n"
+    "- Operations: init, start, done, drop, block, unblock, append, edit, rm, view.\n"
     "- init creates the plan with list=[{phase, items}] or items (+ optional phase), never both.\n"
     "- Use exact task content (or task_id if shown) and exact phase names for targeting.\n"
-    "- start requires task; done, drop, block, unblock, and rm require task or phase (there is no implicit all-task op).\n"
+    "- start requires task; done, drop, block, unblock, edit, and rm require task or phase (there is no implicit all-task op).\n"
+    "- edit requires non-empty content to rewrite a task's text or rename a phase.\n"
     "- Only one task can be in_progress at once; start before implementing and mark done right after.\n"
     "- block accepts optional reason; view reads without mutating state."
 )
@@ -61,6 +62,7 @@ class _TodoToolArgs(Arguments):
     phase: Any = None
     items: Any = None
     reason: Any = None
+    content: Any = None
 
 
 class TodoTool(PydanticTool[_TodoToolArgs]):
@@ -132,6 +134,13 @@ class TodoTool(PydanticTool[_TodoToolArgs]):
                         {"type": "null"},
                     ],
                     "description": "Optional reason for op='block'; null otherwise.",
+                },
+                "content": {
+                    "anyOf": [
+                        {"type": "string", "maxLength": limits.MAX_TODO_TASK_CONTENT_BYTES},
+                        {"type": "null"},
+                    ],
+                    "description": "Replacement task content or phase name for op='edit'; null otherwise.",
                 },
             },
             "required": ["op"],
