@@ -7,7 +7,7 @@ inherit these declarations so every concern is checked against one contract.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -145,7 +145,7 @@ class PluginRuntimeState:
     _providers: dict[str, tuple[TurnProvider, str]]
     _commands: dict[str, tuple[Command, str]]
     _views: dict[str, tuple[PluginView, str]]
-    _context_callbacks: dict[str, Callable[[ToolContext, PluginServices], ContextContribution | None]]
+    _context_callbacks: dict[str, Callable[[ToolContext, PluginServices], ContextContribution | Sequence[ContextContribution] | None]]
     _context_transform_callbacks: dict[
         str, Callable[[tuple[DynamicContextSegment, ...], ToolContext, PluginServices], tuple[DynamicContextSegment, ...] | None]
     ]

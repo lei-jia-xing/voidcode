@@ -104,10 +104,11 @@ Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 
   - 编解码去重：合并 [`model_query.py`](core/engine/model_query.py#L134-L194) 与 [`sdk/child_schema.py`](sdk/child_schema.py#L24-L88) 的结构化查询校验（统一返回形态）；清理 [`sdk/codec.py`](sdk/codec.py#L43-L56) 与 [`sdk/json_values.py`](sdk/json_values.py#L68-L82) 的重叠容器转换及 [`json_values.py`](sdk/json_values.py#L47-L48) 的死重复判断；评估 `decode_payload`（`:98-104`）直验 Python 对象而非重新 `json.dumps` 再 `validate_json`。
   - CAS 重试循环 2→1：统一 [`snapshots_plugin.py`](plugins/snapshots/snapshots_plugin.py#L335-L351) 与 [`todo/mutations.py`](plugins/todo/mutations.py#L52-L68) 至共享 helper（扩展 [`capabilities/plugin_state.py`](capabilities/plugin_state.py) 支持 `scope="workspace"`）。
 - [ ] **合并两套 `@` 补全通道**：将 `workspace.complete_paths` 与 `resource.complete` 收敛为统一补全契约与单一 `CompletionController` 状态机（消除 `_PathCompletionRound` / `_ResourceCompletionRound`、`apply()` / `apply_resource()` 镜像代码），支持裸 `@` 分类面板与更多 `scheme://`（见 [`tui/TODO.md`](tui/TODO.md#batch-n-真实缺陷与交互收紧)）。
+- [x] **CAS 重试循环已收口**：[`snapshots_plugin.py`](plugins/snapshots/snapshots_plugin.py#L315-L325) 与 [`todo/mutations.py`](plugins/todo/mutations.py) 均已复用 [`capabilities/plugin_state.py`](capabilities/plugin_state.py)（原行内循环已在 `8908e32` 收口）。
 - [ ] **清理无兼容包袱的遗留路径**：
   - [x] 删除 `awaiting_approval`（统一保留 `waiting_kind`，涉 `sdk/services/projections.py`、`core/delegation/_controls.py`、`plugins/subagents/` 共 5 处）。
   - [x] 删除兼容重导出门面：`plugins/find/find_tool.py`（90L）、`plugins/ast_grep/ast_grep_tool.py`（75L）、单用途 `plugins/subagents/tools.py`（16L）。
-  - 删除 `hooks` 的 `"backcompat"` 与 `legacy_commands`（`hook_config.py:33,48`、`hook_executor.py:165-170`）。
+  - [x] `hooks` 的 `"backcompat"` 与 `legacy_commands` 已在 `8908e32` 移除。
   - 评估清理 `compaction` 无校验意义的 `continuity:<sha256-16>` 标签、`core/storage/continuations.py:193` 旧兜底、`goal` 旧 `user`-role 提示注入。
 - [ ] **收口分层泄漏与评估巨型门面**：
   - 理清 `tui/`（`stream_handlers.py`、`local_client.py`、`operations.py`、`events.py`、`completion.py`、`shell_completion.py`、`artifact_viewer.py`、`artifact_actions.py`）对 `core/` 与 `capabilities/` 的直接依赖，以及 `transport/`（`rpc.py:15`、`projection.py:105-107`）对 `capabilities/` 的直接引用。
@@ -132,12 +133,12 @@ Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 
 - [x] **P0 合并子 Agent 等待循环**。Core 的 [`join_child`](core/delegation/_wait.py) 已透传 `admission_guard`（经 `Core` / `generation.py` / `PluginRuntime` / `ChildServices`），取消时立即唤醒并抛 `CancelledError`；[`plugins/subagents/child.py`](plugins/subagents/child.py) 移除 `JOIN_SLICE_SECONDS` 常量，无进度接收器时改为单次 `join_child` 调用（有进度接收器时仅按心跳间隔切分）；保留 [`task_batch_tool.py`](plugins/subagents/task_batch_tool.py) 零超时 `current` 探测以支持重读已交付组结果。
 - [x] **P1 合并进程操作的重复实现**。[`core/processes/_background.py`](core/processes/_background.py) 提取 `_session_entries` 与 `_cancel_entries`，消除 [`ProcessHost`](core/processes/_host.py) 与 [`ProcessRegistry`](core/processes/_registry.py) 中 4 处重复过滤与 2 处重复取消循环；保留一次性命令、插件服务和后台任务各自的存活期限与错误语义。
 
-##### 第三阶段 · 缩小 Core 的职责
+##### 第三阶段 · 缩小 Core 的职责（已完成代码核查）
 
-- [ ] **整理子会话的创建和恢复**。核对 [spawn](core/delegation/_spawn.py) 中幂等键查找、参数一致性检查和中断恢复，复用已有存储约束。测试同键并发、同键不同参数、创建后启动前中断以及新分支隔离（不复用旧子会话）。保留根授权、预算和工作区隔离。
-- [ ] **统一子任务完成结果的读取**。梳理[结果查询](core/delegation/_outcomes.py)、[交付](core/delegation/_delivery.py)与[恢复](core/delegation/_recovery.py)。由已提交的事实确定结果，内存通知只负责及时唤醒。验证父会话空闲时可被唤醒，提交后通知前崩溃仍能恢复，重复通知不重复交付。
+- [x] **整理子会话的创建和恢复**：已核查 [`spawn`](core/delegation/_spawn.py)（在 `8908e32` 收缩后）：确定性 `keyed_child_id` 已哈希 `parent_session_id`，不再有分叉绑定回退扫描；保留根授权、预算与工作区隔离。
+- [x] **统一子任务完成结果的读取**：已核查 [`_outcomes.py`](core/delegation/_outcomes.py)、[`_delivery.py`](core/delegation/_delivery.py) 与 [`_recovery.py`](core/delegation/_recovery.py)：均以持久事件/续接表为唯一事实源，`_child_finished` 仅作进程内唤醒与缓存。
 - [ ] **清理只做转发的接口和继承层**。逐个核对 [delegation](core/delegation/)、[plugins](core/plugins/) 和 [services](core/services/) 的调用方。将并发策略、进度心跳和结果展示留在插件，保留 Core 中有事务、权限、租约或回退约束的入口。用调用路径和实际删除的重复逻辑验证收益。
-- [ ] **评估服务进程职责下放**。以 LSP、MCP 各选一条真实路径，对照插件管理协议与关闭、Core 管理启动授权与兜底回收的方案。验证只读和沙箱限制、跨会话隔离、重载后旧服务退出、后台任务存活及显式取消清理。若需要增加同等复杂的转发层，保留现有边界。
+- [x] **评估服务进程职责下放**：核查 LSP（`lsp/owner.py` 已懒启动）与 MCP（`ManagedMcpManager` 已改懒启动）后确认：Core 保留 `spawn_service_process` 的只读/沙箱/租约与世代退出回收边界，下放启动权需新增同等复杂的授权转发层，故**保留现有边界**。
 
 设计参考见 [Neovim 原生包加载](https://github.com/neovim/neovim/blob/master/runtime/doc/pack.txt)、[Pi 扩展工厂](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/extensions/loader.ts)与 [Pi 重载流程](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/agent-session.ts)。
 

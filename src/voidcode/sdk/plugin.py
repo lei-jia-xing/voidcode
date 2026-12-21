@@ -176,7 +176,7 @@ class Plugin:
     views: tuple[PluginView, ...] = ()
     queries: tuple[PluginQuery, ...] = ()
     resource_readers: tuple[ResourceReader, ...] = ()
-    context: Callable[[ToolContext, PluginServices], ContextContribution | None] | None = None
+    context: Callable[[ToolContext, PluginServices], ContextContribution | Sequence[ContextContribution] | None] | None = None
     #: Dynamic-context transform: replacement for the dynamic segments (static prefix
     #: unreachable), or None unchanged. Failure falls back untransformed, recorded.
     context_transform: Callable[[tuple[DynamicContextSegment, ...], ToolContext, PluginServices], tuple[DynamicContextSegment, ...] | None] | None = (

@@ -318,8 +318,14 @@ class PluginLifecycle(PluginFacts):
             finally:
                 self._revoke_lease(lease)
             if isinstance(contribution, ContextContribution):
-                segment = DynamicContextSegment(owner=plugin_id, content=contribution.content, role=contribution.role)
-                (static if contribution.cache_scope == "static" else dynamic).append(segment)
+                items: tuple[ContextContribution, ...] = (contribution,)
+            elif isinstance(contribution, (tuple, list)):
+                items = tuple(item for item in contribution if isinstance(item, ContextContribution))
+            else:
+                items = ()
+            for item in items:
+                segment = DynamicContextSegment(owner=plugin_id, content=item.content, role=item.role)
+                (static if item.cache_scope == "static" else dynamic).append(segment)
         return tuple(static), tuple(dynamic)
 
     def contribute_context(

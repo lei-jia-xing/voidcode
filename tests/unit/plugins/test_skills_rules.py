@@ -459,23 +459,21 @@ def test_observer_ignores_other_facts_and_keeps_the_most_recent_paths(tmp_path: 
 # --- Context assembly ---
 
 
-def test_context_contribution_orders_skills_then_file_rules_then_rulebook(tmp_path: Path) -> None:
+def test_context_contribution_splits_static_catalogs_and_dynamic_file_rules(tmp_path: Path) -> None:
     _write(tmp_path / RULE_FILE_NAME, "root rules")
     _write(tmp_path / ".voidcode" / "rules" / "style.md", _rule_document(name="style", body="Use tabs."))
     skill = tmp_path / ".voidcode" / "skills" / "alpha"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").write_text("---\nname: alpha\ndescription: a\n---\n\nA\n", encoding="utf-8")
 
-    contribution = SkillsContextProvider(SkillsConfig(enabled=True))(_context(tmp_path), FakeServices())
-    assert contribution is not None
-    assert contribution.role == "system"
-    assert (
-        contribution.content.index("<available_skills>")
-        < contribution.content.index(FILE_RULE_PREFIX)
-        < contribution.content.index("Runtime rulebook always-apply rules")
-    )
-    assert f"{FILE_RULE_PREFIX}\nRule file: AGENTS.md\nroot rules" in contribution.content
-    assert "Rule style (scope=workspace, precedence=100):\nUse tabs." in contribution.content
+    result = SkillsContextProvider(SkillsConfig(enabled=True))(_context(tmp_path), FakeServices())
+    assert isinstance(result, tuple) and len(result) == 2
+    static_part, dynamic_part = result
+    assert static_part.role == "system" and static_part.cache_scope == "static"
+    assert dynamic_part.role == "system" and dynamic_part.cache_scope == "dynamic"
+    assert static_part.content.index("<available_skills>") < static_part.content.index("Runtime rulebook always-apply rules")
+    assert "Rule style (scope=workspace, precedence=100):\nUse tabs." in static_part.content
+    assert f"{FILE_RULE_PREFIX}\nRule file: AGENTS.md\nroot rules" in dynamic_part.content
 
 
 def test_context_contribution_keeps_rules_when_skills_are_disabled(tmp_path: Path) -> None:
@@ -490,22 +488,21 @@ def test_context_contribution_keeps_rules_when_skills_are_disabled(tmp_path: Pat
 
     services = FakeServices()
     services.seed_state(state)
-    contribution = plugin.context(_context(tmp_path), services)
-    assert contribution is not None
-    assert "<available_skills>" not in contribution.content
-    assert contribution.content == (
-        f"{FILE_RULE_PREFIX}\n"
-        "Rule file: AGENTS.md\n"
-        "root rules\n"
-        "\n"
-        f"{FILE_RULE_PREFIX}\n"
-        "Rule file: sub/AGENTS.md\n"
-        "sub rules\n"
-        "\n"
+    result = plugin.context(_context(tmp_path), services)
+    assert isinstance(result, tuple) and len(result) == 2
+    static_part, dynamic_part = result
+    assert static_part.cache_scope == "static"
+    assert dynamic_part.cache_scope == "dynamic"
+    assert "<available_skills>" not in static_part.content
+    assert "<available_skills>" not in dynamic_part.content
+    assert static_part.content == (
         "Runtime rulebook always-apply rules are workspace guidance only; runtime policy remains authoritative.\n"
         "\n"
         "Rule style (scope=workspace, precedence=100):\n"
         "Use tabs."
+    )
+    assert dynamic_part.content == (
+        f"{FILE_RULE_PREFIX}\nRule file: AGENTS.md\nroot rules\n\n{FILE_RULE_PREFIX}\nRule file: sub/AGENTS.md\nsub rules"
     )
     assert plugin.observer is skills_observer
     assert plugin.tools == ()

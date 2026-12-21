@@ -35,7 +35,7 @@
 
 ### 上下文缓存与工具首包瘦身
 
-- [ ] **拆分 [`SkillsContextProvider`](skills/context.py#L28-L59) 静态/动态段**：将稳定的工作区 `AGENTS.md`、rulebook 与 skills catalog 移入 `cache_scope="static"`，仅 `touched_paths` 触发的规则保留 `cache_scope="dynamic"`；并清理 [`lsp/__init__.py`](lsp/__init__.py#L95) 向模型暴露人类斜杠命令 `/lsp` 的无效指令。
+- [x] **拆分 [`SkillsContextProvider`](skills/context.py#L29-L65) 静态/动态段**：`Plugin.context` 支持返回 `ContextContribution | Sequence[ContextContribution] | None`；skills catalog 与 rulebook 移入 `cache_scope="static"`，`file_rules` 与诊断保留 `cache_scope="dynamic"`（共享 `MAX_SKILL_CONTEXT_BYTES` 预算）；[`lsp/__init__.py`](lsp/__init__.py#L95) 已改为提示使用 `lsp` 工具。
 - [ ] **统一不同 Provider 间的 `cache_scope="dynamic"` 语义**：排查 Anthropic/Google 转为 `user` 消息（且在 Anthropic 合并进上一条用户轮）与 OpenAI Responses 转为 `developer` 消息的差异；排查 `goal/context.py:140` 与 `background_tool.py:767` 的裸 `role="user"` 注入。
 - [ ] **扩充 `deferred=True` 并精简默认插件集**：评估将低频/专业工具（`ast_grep`、`ast_grep_replace`、`lsp`、`lsp_apply`、`web_search`、`web_fetch`、`find`、`background_process`、`get_goal`/`create_goal`/`update_goal`、`mcp_*_resource*`）标为延迟加载，以及将 `find`（1,446L + 两条专用 `workspace.find_*` 查询）、`goal`（合并 3 工具为 1）等评估移入 `OPTIONAL_BUNDLED_PLUGIN_IDS` 或收敛边界；统一 `goal`/`todo`/`plan`（合计 4,972L）分工。
 - [x] **修正 `info://session` 与工具描述遗漏**：[`info.py`](../capabilities/files/info.py#L212-L215) 跳过符号链接；补齐 [`read_tool.py`](../capabilities/files/read_tool.py#L113-L116) 描述中的插件 URI schemes；区分重复图标（`grep` `⌕` / `ast_grep` `◈` / `ast_grep_replace` `◆` / `web_search` `⊕` / `web_fetch` `↓`）。

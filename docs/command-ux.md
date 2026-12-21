@@ -61,7 +61,7 @@ Do not replace the catalog with a client-side list of plugin command names.
 
 The client-owned routes include `/session [id]`, `/new`, `/rewind [turn|last]`, `/model
 [provider/model]`, `/effort [level|off]`, `/permissions`, `/theme [name]`,
-`/hotkeys`, `/trace`, `/copy`, `/export [md|jsonl] [path]`, and `/quit`.
+`/palette`, `/edit [path]`, `/hotkeys`, `/trace`, `/copy`, `/export [md|jsonl] [path]`, and `/quit`.
 Use `/session archive [id]` to archive a settled branch and `/session unarchive [id]` to restore it. `/session --include-archived` includes archived branches in the picker.
 
 Bare
@@ -72,7 +72,7 @@ directly, `/trace` opens a read-only span timing, TTFT, `tok/s`, cost, and
 truncation-recovery overlay over `session.trace`, `/copy` browses and copies
 code blocks, diffs, or replies to OSC 52 clipboard, and `/export` writes the
 committed transcript as Markdown or JSONL without overwriting existing files. Artifact browsing stays on `Ctrl+O` (paging newest-first across session tool artifacts with `Tab`/`Shift+Tab`); image attachment uses
-`Alt+I`/`Alt+V`, with `Alt+R` removing the last pending image (customizable via
+`Alt+I`/`Alt+V`, with `Alt+R` removing the last pending image, `Alt+P` opening the command palette, `Ctrl+G` editing the composer draft in `$VISUAL`/`$EDITOR`, `Alt+Up` withdrawing a queued follow-up, and `Alt+L` opening a live plugin view (customizable via
 `[tui.keys]`). `Esc` cancels active work. Live plugin views continue to refresh
 through admitted activity; they do not need an explicit `/views` request.
 
