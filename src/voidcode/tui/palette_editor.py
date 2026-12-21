@@ -108,6 +108,8 @@ def open_palette(app: CoreTuiApp) -> None:
             if control.name == "copy"
             else app._action_chords.get("composer.edit")
             if control.name == "edit"
+            else app._action_chords.get("thinking.toggle")
+            if control.name == "thinking"
             else None
         )
         entries.append(

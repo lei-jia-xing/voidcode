@@ -168,6 +168,9 @@ class InputRouter:
         if client_action == "artifacts.open":
             app._artifacts.show_truncated_output()
             return
+        if client_action == "thinking.toggle":
+            app._sessions.toggle_thinking()
+            return
         if client_action == "followup.withdraw":
             app._commands.withdraw_last_followup()
             return

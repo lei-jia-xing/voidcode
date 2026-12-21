@@ -60,12 +60,14 @@ CLIENT_ACTION_IDS: Final[frozenset[str]] = frozenset(
         "live_view.open",
         "palette.open",
         "theme.picker",
+        "thinking.toggle",
     }
 )
 
 DEFAULT_CLIENT_SHORTCUTS: Final[dict[str, str]] = {
     "ctrl+o": "artifacts.open",
     "ctrl+g": "composer.edit",
+    "ctrl+t": "thinking.toggle",
     "alt+up": "followup.withdraw",
     "alt+i": "image.attach_path",
     "alt+l": "live_view.open",

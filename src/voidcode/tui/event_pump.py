@@ -71,6 +71,8 @@ from ._pump_session import (  # noqa: F401
     _handle_sessions_failed,
     _handle_sessions_loaded,
     _handle_theme_saved,
+    _handle_thinking_blocks_failed,
+    _handle_thinking_blocks_loaded,
     _handle_trace_failed,
     _handle_trace_loaded,
     _handle_transcript_export_failed,
@@ -136,6 +138,8 @@ from .events import (
     StreamEventEvent,
     StreamHeadEvent,
     ThemeSavedEvent,
+    ThinkingBlocksFailedEvent,
+    ThinkingBlocksLoadedEvent,
     TraceFailedEvent,
     TraceLoadedEvent,
     TranscriptExportedEvent,
@@ -286,6 +290,10 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_copy_snippets_loaded(app, frame)
             case CopySnippetsFailedEvent():
                 _handle_copy_snippets_failed(app, frame, rows_to_commit)
+            case ThinkingBlocksLoadedEvent():
+                _handle_thinking_blocks_loaded(app, frame)
+            case ThinkingBlocksFailedEvent():
+                _handle_thinking_blocks_failed(app, frame, rows_to_commit)
             case TranscriptExportedEvent():
                 _handle_transcript_exported(app, frame, rows_to_commit)
             case TranscriptExportFailedEvent():

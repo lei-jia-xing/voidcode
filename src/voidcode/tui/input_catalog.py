@@ -36,6 +36,7 @@ _TUI_CONTROLS = (
     TuiControl("edit", "edit [path]", "Edit composer draft or file in $VISUAL/$EDITOR."),
     TuiControl("views", "views [owner.name]", "Inspect all admitted plugin views for this session.", slash_visible=False),
     TuiControl("trace", "trace", "Inspect span timing, TTFT, token speed, cost, and truncation metrics."),
+    TuiControl("thinking", "thinking [on|off|toggle]", "Browse committed reasoning blocks or toggle inline expansion."),
     TuiControl("copy", "copy", "Browse and copy code blocks, diffs, or replies to clipboard."),
     TuiControl("export", "export [md|markdown|jsonl] [path]", "Export session transcript to Markdown or JSONL."),
     TuiControl("quit", "quit", "Exit the TUI."),
@@ -65,6 +66,34 @@ class SlashSuggestion:
     path: str
     detail: str
     has_children: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ArgumentSuggestions:
+    suggestions: list[SlashSuggestion]
+    partial: str
+
+
+@dataclass(frozen=True, slots=True)
+class PathArgumentHint:
+    query: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionArgumentHint:
+    query: str
+    include_archived: bool = False
+    only_archived: bool = False
+
+
+type ArgumentCompletion = ArgumentSuggestions | PathArgumentHint | SessionArgumentHint
+
+_EXPORT_FORMATS = frozenset({"md", "markdown", "jsonl"})
+_SESSION_ID_SUBCOMMANDS: Mapping[str, tuple[bool, bool]] = {
+    "archive": (False, False),
+    "unarchive": (True, True),
+    "prune-plan": (True, True),
+}
 
 
 class InputCatalog:
@@ -171,8 +200,8 @@ class InputCatalog:
         prefix: str,
         *,
         local_choices: Mapping[str, Sequence[tuple[str, str]]] | None = None,
-    ) -> tuple[list[SlashSuggestion], str] | None:
-        """Complete first-argument options from local client state or command schema."""
+    ) -> ArgumentCompletion | None:
+        """Complete first- or second-argument options from local state, paths, sessions, or schema."""
         if not prefix or not any(ch.isspace() for ch in prefix):
             return None
         match = self.resolve(prefix)
@@ -186,15 +215,25 @@ class InputCatalog:
             words = tail.split()
             preceding = tuple(words[:-1])
             partial = words[-1]
-        if preceding:
-            return None
 
         target = match.target
-        raw_options: list[tuple[str, str]] = []
         if isinstance(target, TuiControl):
-            raw_options.extend((local_choices or {}).get(target.name, ()))
-        elif isinstance(target, CommandDescriptor) and isinstance(target.entry, SlashEntry) and target.entry.argument is not None:
-            raw_options.extend(_schema_argument_choices(target.argument_schema, target.entry.argument))
+            if preceding:
+                if len(preceding) == 1:
+                    sub = preceding[0].casefold()
+                    if target.name == "export" and sub in _EXPORT_FORMATS:
+                        return PathArgumentHint(query=partial)
+                    if target.name == "session" and sub in _SESSION_ID_SUBCOMMANDS:
+                        include_archived, only_archived = _SESSION_ID_SUBCOMMANDS[sub]
+                        return SessionArgumentHint(query=partial, include_archived=include_archived, only_archived=only_archived)
+                return None
+            if target.name == "edit":
+                return PathArgumentHint(query=partial)
+            raw_options = list((local_choices or {}).get(target.name, ()))
+        elif not preceding and isinstance(target, CommandDescriptor) and isinstance(target.entry, SlashEntry) and target.entry.argument is not None:
+            raw_options = _schema_argument_choices(target.argument_schema, target.entry.argument)
+        else:
+            return None
 
         if not raw_options:
             return None
@@ -202,7 +241,7 @@ class InputCatalog:
         suggestions = [SlashSuggestion(value, detail, False) for value, detail in raw_options if value.casefold().startswith(lowered)]
         if not suggestions:
             return None
-        return suggestions, partial
+        return ArgumentSuggestions(suggestions, partial)
 
     def namespace_hint(self, text: str) -> str | None:
         words = tuple(text.split(maxsplit=self._depth))

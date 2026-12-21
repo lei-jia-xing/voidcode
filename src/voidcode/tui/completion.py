@@ -15,7 +15,7 @@ from voidcode.sdk.resources import RESOURCE_COMPLETION_SCHEMES, ResourceCompleti
 from . import events, operations
 from .composer import SHELL_ESCAPE_PREFIX, Composer
 from .formatting import notice_row
-from .input_catalog import InputCatalog
+from .input_catalog import ArgumentSuggestions, InputCatalog, PathArgumentHint, SessionArgumentHint
 from .shell_completion import ShellPathToken, shell_path_replacement, shell_path_token
 from .styles import Styles
 from .work import WorkGroup
@@ -47,7 +47,7 @@ def _format_preview(preview: ResourcePreview) -> str:
 
 @dataclass(frozen=True, slots=True)
 class _CompletionRound:
-    request: PathCompletionRequest | str
+    request: PathCompletionRequest | events.SessionCompletionRequest | str
     target_range: tuple[int, int]
     draft: str
     cursor: int
@@ -192,10 +192,40 @@ class CompletionController:
         if not suggestions and any(ch.isspace() for ch in prefix) and not self._composer.value[:slash_idx].strip():
             resolved_choices = local_choices if local_choices is None or isinstance(local_choices, Mapping) else local_choices()
             arg_match = catalog.complete_arguments(prefix, local_choices=resolved_choices)
-            if arg_match is not None:
-                suggestions, partial = arg_match
-                arg_start = slash_idx + 1 + len(prefix) - len(partial)
+            if isinstance(arg_match, ArgumentSuggestions):
+                suggestions = arg_match.suggestions
+                arg_start = slash_idx + 1 + len(prefix) - len(arg_match.partial)
                 target_range = (arg_start, token_end)
+            elif isinstance(arg_match, PathArgumentHint):
+                arg_start = slash_idx + 1 + len(prefix) - len(arg_match.query)
+                try:
+                    request: PathCompletionRequest | events.SessionCompletionRequest = self.path_request(arg_match.query)
+                except ValueError as exc:
+                    message = f"@path completion unavailable: {exc}"
+                    if self._failure_reported != message:
+                        self._failure_reported = message
+                        self._event_queue.put(events.NoticeEvent(text=message, tone="warning", session_id=session_id, generation=generation))
+                    self._clear_popup()
+                    return
+                self._queue_completion(
+                    request,
+                    (arg_start, token_end),
+                    catalog_revision=catalog.revision,
+                    session_id=session_id,
+                    generation=generation,
+                )
+                return
+            elif isinstance(arg_match, SessionArgumentHint):
+                arg_start = slash_idx + 1 + len(prefix) - len(arg_match.query)
+                session_req = events.SessionCompletionRequest(
+                    query=arg_match.query,
+                    include_archived=arg_match.include_archived,
+                    only_archived=arg_match.only_archived,
+                )
+                self._queue_completion(
+                    session_req, (arg_start, token_end), catalog_revision=catalog.revision, session_id=session_id, generation=generation
+                )
+                return
         if not suggestions:
             self._clear_popup()
             return
@@ -238,6 +268,8 @@ class CompletionController:
         if isinstance(result, events.CompletionFailure):
             if active.shell_token is not None:
                 prefix = "Shell path completion unavailable"
+            elif isinstance(active.request, events.SessionCompletionRequest):
+                prefix = f"Session completion {_FAILURE_DESCRIPTIONS[result.kind]}"
             else:
                 source = "@resource" if isinstance(active.request, str) else "@path"
                 prefix = f"{source} completion {_FAILURE_DESCRIPTIONS[result.kind]}"
@@ -417,7 +449,7 @@ class CompletionController:
 
     def _queue_completion(
         self,
-        request: PathCompletionRequest | str,
+        request: PathCompletionRequest | events.SessionCompletionRequest | str,
         target_range: tuple[int, int],
         *,
         catalog_revision: str,
@@ -457,11 +489,19 @@ class CompletionController:
             ),
         )
 
-    def _render_completion(self, result: PathCompletionResult | ResourceCompletionResult, active: _CompletionRound) -> None:
+    def _render_completion(
+        self,
+        result: PathCompletionResult | ResourceCompletionResult | events.SessionCompletionResult,
+        active: _CompletionRound,
+    ) -> None:
         descriptions: dict[str, str] = {}
         replacements: dict[str, str] = {}
         groups: set[str] = set()
         for entry in result.entries:
+            if isinstance(entry, events.SessionCompletionEntry):
+                descriptions[entry.session_id] = entry.detail
+                replacements[entry.session_id] = f"{entry.session_id} "
+                continue
             if isinstance(entry, ResourceCompletionEntry):
                 descriptions[entry.uri] = entry.label or f"{_resource_scheme(entry.uri)} resource"
                 replacements[entry.uri] = f"{entry.uri} "

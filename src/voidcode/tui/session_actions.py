@@ -42,6 +42,7 @@ from .formatting import (
     unknown_key_overrides as _unknown_key_overrides,
 )
 from .output_reuse import CopyableSnippet, InteractiveCopyPicker, parse_export_args
+from .term_text import escape_terminal_controls
 from .trace_view import build_trace_view
 from .views import (
     InteractiveChoices,
@@ -256,6 +257,61 @@ class SessionCoordinator:
             app.terminal.commit_rows([app.styles.fg("dim", "No copyable code blocks, diffs, or replies in this session yet.")])
             return
         app.state.overlays.show(InteractiveCopyPicker(snippets))
+
+    def _set_thinking_expanded(self, expanded: bool) -> None:
+        app = self._app
+        app.state.thinking_expanded = expanded
+        if expanded:
+            app.terminal.commit_rows([app.styles.fg("dim", "Reasoning expanded (future turns; /thinking to browse earlier blocks).")])
+        else:
+            app.terminal.commit_rows([app.styles.fg("dim", "Reasoning collapsed to one line (future turns; /thinking to browse earlier blocks).")])
+
+    def toggle_thinking(self) -> None:
+        self._set_thinking_expanded(not self._app.state.thinking_expanded)
+
+    def handle_thinking_command(self, arg: str) -> None:
+        lowered = arg.casefold()
+        if not lowered:
+            self.show_thinking()
+        elif lowered == "on":
+            self._set_thinking_expanded(True)
+        elif lowered == "off":
+            self._set_thinking_expanded(False)
+        elif lowered == "toggle":
+            self.toggle_thinking()
+        else:
+            self._app.terminal.commit_rows([self._app.styles.fg("error", "Usage: /thinking [on|off|toggle] (use /effort for reasoning level)")])
+
+    def show_thinking(self) -> None:
+        """Load committed reasoning blocks off the UI thread and open the scrollable viewer."""
+        app = self._app
+        session_id, generation = app.state.session_id, app._generation
+        app.set_loading_status("Loading reasoning trace...")
+        client = app.client
+        app._work.submit(
+            "CoreThinking",
+            lambda: app.event_queue.put(operations.load_thinking_blocks(client, session_id=session_id, generation=generation)),
+        )
+
+    def present_thinking(self, blocks: Sequence[events.ThinkingBlock]) -> None:
+        app = self._app
+        if not blocks:
+            app.terminal.commit_rows([app.styles.fg("dim", "No reasoning blocks recorded in this session yet.")])
+            return
+        sections = [
+            f"## Turn event #{block.sequence} ({len(block.reasoning)} chars)\n\n"
+            f"{escape_terminal_controls(block.reasoning, preserve_newlines=True, preserve_tabs=True)}"
+            for block in reversed(blocks)
+        ]
+        state_note = "expanded" if app.state.thinking_expanded else "collapsed"
+        content = f"_Inline mode: {state_note} (press Ctrl+T or run /thinking on|off to toggle future turns)._\n\n" + "\n\n---\n\n".join(sections)
+        app.state.overlays.show(
+            InteractiveMarkdown(
+                MarkdownViewData(content=content),
+                revision_id=catalog.displayed_revision(app),
+                title=f"Reasoning trace (/thinking · {len(blocks)} block(s))",
+            )
+        )
 
     def export_transcript(self, arg: str) -> None:
         """Parse /export args and export committed transcript off the UI thread."""

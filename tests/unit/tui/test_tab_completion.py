@@ -696,3 +696,95 @@ def test_hidden_inspectors_omit_slash_completion_yet_remain_in_palette(tmp_path:
     for inspector in ("/hotkeys", "/permissions", "/views"):
         assert inspector in palette_labels
     assert "/state-gc" not in palette_labels
+
+
+def test_multi_argument_completion_for_export_edit_thinking_and_sessions(tmp_path: Path) -> None:
+    from voidcode.sdk._session_row import SessionRow
+
+    (tmp_path / "notes.md").write_text("hi", encoding="utf-8")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "out.jsonl").write_text("{}", encoding="utf-8")
+
+    class _SessionStubClient(_StubClient):
+        def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
+            del limit
+            rows = [
+                SessionRow(
+                    session_id="active-alpha",
+                    workspace=str(self.workspace_path),
+                    status="completed",
+                    active_revision_id="rev-1",
+                    run_id=None,
+                    turn=2,
+                    last_event_sequence=4,
+                    summary="fix login bug",
+                ),
+            ]
+            if include_archived:
+                rows.append(
+                    SessionRow(
+                        session_id="archived-beta",
+                        workspace=str(self.workspace_path),
+                        status="completed",
+                        active_revision_id="rev-1",
+                        run_id=None,
+                        turn=1,
+                        last_event_sequence=2,
+                        summary="old draft",
+                        archived_at=123456,
+                    )
+                )
+            return rows
+
+    terminal = _StubTerminal()
+    client = _SessionStubClient(tmp_path)
+    app = CoreTuiApp(client, session_id="s1", terminal=terminal)
+    shown = client.command_catalog()
+    cache_catalog(app, shown.commands, shown.revision_id)
+
+    # /export md <path> completes workspace paths (directories first) and replaces only the 2nd argument.
+    _type_path(app, "/export md ")
+    assert app.composer.completion == ("sub/", "notes.md")
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    assert app.composer.value == "/export md sub/"
+
+    # /export md sub/<prefix> keeps the prefix and drills into sub/.
+    app.composer.set_text("")
+    _type_path(app, "/export md sub/o")
+    assert app.composer.completion == ("sub/out.jsonl",)
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    assert app.composer.value == "/export md sub/out.jsonl "
+
+    # /edit <path> completes workspace paths at argument position 1.
+    app.composer.set_text("")
+    _type_path(app, "/edit no")
+    assert app.composer.completion == ("notes.md",)
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    assert app.composer.value == "/edit notes.md "
+
+    # /session archive <id> offers only active root sessions.
+    app.composer.set_text("")
+    _type_path(app, "/session archive ")
+    assert app.composer.completion == ("active-alpha",)
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    assert app.composer.value == "/session archive active-alpha "
+
+    # /session unarchive <id> and prune-plan <id> offer only archived sessions.
+    app.composer.set_text("")
+    _type_path(app, "/session unarchive ")
+    assert app.composer.completion == ("archived-beta",)
+    app.composer.set_text("")
+    _type_path(app, "/session prune-plan ar")
+    assert app.composer.completion == ("archived-beta",)
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    assert app.composer.value == "/session prune-plan archived-beta "
+
+    # /thinking offers on/off/toggle.
+    app.composer.set_text("")
+    _type(app, "/thinking ")
+    assert app.composer.completion == ("on", "off", "toggle")

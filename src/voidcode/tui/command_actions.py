@@ -206,6 +206,8 @@ class CommandCoordinator:
             sessions.show_views(arg_str.strip())
         elif name == "trace":
             sessions.show_trace()
+        elif name == "thinking":
+            sessions.handle_thinking_command(arg_str.strip())
         elif name == "copy":
             sessions.show_copy_picker()
         elif name == "export":
@@ -233,6 +235,11 @@ class CommandCoordinator:
             ("jsonl", "Export raw transcript entries as JSONL"),
         )
         choices["rewind"] = (("last", "Fork back to before your latest prompt"),)
+        choices["thinking"] = (
+            ("on", "Expand reasoning on future turns"),
+            ("off", "Collapse reasoning to one line"),
+            ("toggle", "Toggle inline reasoning expansion"),
+        )
         choices["session"] = (
             ("search", "Full-text search across session transcripts"),
             ("archive", "Archive the current branch or a root session ID"),

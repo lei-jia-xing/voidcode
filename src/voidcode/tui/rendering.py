@@ -312,6 +312,7 @@ def content_rows(
     styles: Styles,
     *,
     include_tool_header: bool = True,
+    thinking_collapsed: bool = True,
 ) -> list[str]:
     """Render one typed transcript content into settled rows."""
     if isinstance(content, ProviderMessage):
@@ -332,7 +333,7 @@ def content_rows(
     if isinstance(content, ProviderTurnResult):
         rows = []
         if isinstance(content.reasoning, str) and content.reasoning:
-            rows.extend(render_thinking(content.reasoning, width, styles))
+            rows.extend(render_thinking(content.reasoning, width, styles, collapsed=thinking_collapsed))
         if isinstance(content.output, str) and content.output:
             rows.extend(render_assistant_markdown(content.output, width, styles))
         return rows

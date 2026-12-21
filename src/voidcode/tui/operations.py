@@ -17,6 +17,7 @@ from voidcode.capabilities.files.path_queries import PATH_COMPLETION, PathComple
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
 from voidcode.config import CONFIG_FILE_NAME, ModelField, load_config, resolve_providers, update_model_section, update_tui_section
 from voidcode.sdk._client_protocol import SessionClient
+from voidcode.sdk.provider import ProviderTurnResult
 from voidcode.sdk.resources import (
     ResourceCompletionResult,
     ResourceContractError,
@@ -52,6 +53,9 @@ from .events import (
     RewindFilePreviewEvent,
     RewindPointsFailedEvent,
     RewindPointsLoadedEvent,
+    SessionCompletionEntry,
+    SessionCompletionRequest,
+    SessionCompletionResult,
     SessionCreatedEvent,
     SessionCreateFailedEvent,
     SessionRewindFailedEvent,
@@ -59,6 +63,9 @@ from .events import (
     SessionsFailedEvent,
     SessionsLoadedEvent,
     ThemeSavedEvent,
+    ThinkingBlock,
+    ThinkingBlocksFailedEvent,
+    ThinkingBlocksLoadedEvent,
     TraceFailedEvent,
     TraceLoadedEvent,
     TranscriptExportedEvent,
@@ -89,13 +96,30 @@ def complete(
     *,
     session_id: str,
     generation: int,
-    request: PathCompletionRequest | str,
+    request: PathCompletionRequest | SessionCompletionRequest | str,
     token: AbortToken,
 ) -> CompletionEvent:
-    """Ask for workspace paths or resource URIs using their respective wire contracts."""
-    result: PathCompletionResult | ResourceCompletionResult | CompletionFailure
+    """Ask for workspace paths, resource URIs, or session IDs using their typed contracts."""
+    result: PathCompletionResult | ResourceCompletionResult | SessionCompletionResult | CompletionFailure
     try:
-        if isinstance(request, str):
+        if isinstance(request, SessionCompletionRequest):
+            rows = client.list_sessions(limit=50, include_archived=request.include_archived)
+            needle = request.query.casefold()
+            entries: list[SessionCompletionEntry] = []
+            for row in rows:
+                if request.only_archived and row.archived_at is None:
+                    continue
+                if needle and needle not in row.session_id.casefold() and needle not in (row.summary or "").casefold():
+                    continue
+                detail = f"{row.status} · {row.turn}t"
+                if row.summary:
+                    excerpt = " ".join(row.summary.split())
+                    if len(excerpt) > 48:
+                        excerpt = excerpt[:45] + "…"
+                    detail = f"{detail} · {excerpt}"
+                entries.append(SessionCompletionEntry(session_id=row.session_id, detail=detail))
+            result = SessionCompletionResult(query=request.query, entries=tuple(entries))
+        elif isinstance(request, str):
             limit = 50
             raw = client.complete_resources(session_id, request, limit=limit)
             result = ResourceCompletionResult.from_payload(raw, expected_query=request, limit=limit)
@@ -424,6 +448,20 @@ def load_copy_snippets(client: SessionClient, *, session_id: str, generation: in
     except Exception as exc:
         return CopySnippetsFailedEvent(error=str(exc), session_id=session_id, generation=generation)
     return CopySnippetsLoadedEvent(snippets=snippets, session_id=session_id, generation=generation)
+
+
+def load_thinking_blocks(client: SessionClient, *, session_id: str, generation: int) -> ThinkingBlocksLoadedEvent | ThinkingBlocksFailedEvent:
+    """Read committed reasoning blocks for the current session off the UI thread."""
+    try:
+        entries = _read_full_transcript(client, session_id)
+    except Exception as exc:
+        return ThinkingBlocksFailedEvent(error=str(exc), session_id=session_id, generation=generation)
+    blocks = tuple(
+        ThinkingBlock(sequence=entry.sequence, reasoning=entry.content.reasoning)
+        for entry in entries
+        if isinstance(entry.content, ProviderTurnResult) and isinstance(entry.content.reasoning, str) and entry.content.reasoning.strip()
+    )
+    return ThinkingBlocksLoadedEvent(blocks=blocks, session_id=session_id, generation=generation)
 
 
 def export_transcript(

@@ -41,6 +41,8 @@ from .events import (
     SessionsFailedEvent,
     SessionsLoadedEvent,
     ThemeSavedEvent,
+    ThinkingBlocksFailedEvent,
+    ThinkingBlocksLoadedEvent,
     TraceFailedEvent,
     TraceLoadedEvent,
     TranscriptExportedEvent,
@@ -157,6 +159,16 @@ def _handle_copy_snippets_loaded(app: CoreTuiApp, frame: CopySnippetsLoadedEvent
 def _handle_copy_snippets_failed(app: CoreTuiApp, frame: CopySnippetsFailedEvent, rows: list[str]) -> None:
     app.clear_loading_status()
     rows.append(app.styles.fg("error", f"Failed to load copyable snippets: {safe(frame.error or 'unknown error')}"))
+
+
+def _handle_thinking_blocks_loaded(app: CoreTuiApp, frame: ThinkingBlocksLoadedEvent) -> None:
+    app.clear_loading_status()
+    app._sessions.present_thinking(frame.blocks)
+
+
+def _handle_thinking_blocks_failed(app: CoreTuiApp, frame: ThinkingBlocksFailedEvent, rows: list[str]) -> None:
+    app.clear_loading_status()
+    rows.append(app.styles.fg("error", f"Failed to load reasoning trace: {safe(frame.error or 'unknown error')}"))
 
 
 def _handle_transcript_exported(app: CoreTuiApp, frame: TranscriptExportedEvent, rows: list[str]) -> None:

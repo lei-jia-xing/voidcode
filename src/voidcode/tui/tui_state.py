@@ -214,6 +214,7 @@ class TuiState:
     cumulative_cost_usd: float | None = None
     has_unknown_cost: bool = False
     latest_output_tps: float | None = None
+    thinking_expanded: bool = False
     latest_tool_artifacts: tuple[str, tuple[ArtifactSource, ...]] | None = None
     tool_artifact_history: list[tuple[str, tuple[ArtifactSource, ...]]] = field(default_factory=list)
     quit_armed_at: float = float("-inf")

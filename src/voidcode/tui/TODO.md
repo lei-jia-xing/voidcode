@@ -34,7 +34,7 @@
   - [x] 补齐 `/session search` usage、空查询明确报错与 `local_argument_choices["session"]` 补全（[`input_catalog.py`](input_catalog.py)、[`command_actions.py`](command_actions.py)）；破坏性 `session prune` 保留 CLI-only，TUI 保持只读 `prune-plan`。
   - [x] 裸 `@` 补全追加 `local://`、`artifact://`、`skill://` 资源分组入口（[`completion.py`](completion.py)）；`/skills` 支持 `query`/`page`/`page_size` 搜索与分页（[`skills/commands.py`](../plugins/skills/commands.py)）。
   - [x] `/palette` 徽章核查：[`palette_editor.py`](palette_editor.py#L104-L140) 已展示所有可绑定动作（`theme.picker`/`copy.picker`/`composer.edit` 与插件命令）的有效快捷键；`/plan list` 沿用 [`input_catalog.py`](input_catalog.py#L136-L144) 最长前缀匹配语义，不加启发式特判。
-  - [ ] 暂缓 · 其余导航增强：多参数补全、`theme.picker`/`copy.picker` 默认快捷键。
+  - [x] **补齐多参数补全**（[`input_catalog.py`](input_catalog.py#L198)、[`completion.py`](completion.py#L192)、[`operations.py`](operations.py#L94)）：`/session archive|unarchive|prune-plan <id>` 异步补全根会话 ID（自动按归档状态过滤），`/export md|markdown|jsonl <path>` 与 `/edit <path>` 复用 `workspace.path_completion`。（`theme.picker`/`copy.picker` 默认快捷键仍保留给 `[tui.keys]` 与 `/palette`。）
 - [x] **降低结果噪音与多文件 Diff Card**：
   - [x] 精简 [`_tool_render.py`](_tool_render.py#L319-L320) 固定文案为 `"Artifacts: Ctrl+O"`。
   - [x] 状态栏默认常驻 `ctx%` 与可选 `cache%`（[`model_usage.py`](../projections/model_usage.py) → [`HeadHydration`](../sdk/_client_frames.py) → [`statusline.py`](statusline.py)）；标签由 `thm:`/`ui:` 改为 `theme:`/`style:`；`classic+native+transparent` 复用同一 `_format_context_text`（保留无底色视觉约定）。
@@ -42,7 +42,7 @@
   - [x] [`_diff_render.py`](_diff_render.py) 已支持单文件与多文件 `files[]` diff card（接通 `range_edit` 与多文件 `ast_grep_replace`）。
   - [x] 澄清队列提示文案为 `"· after run · Alt+Up edit"`（Core 仅在当前 run 结束后执行 follow-up，无批间 steer）。
   - [x] **一键 `/diff` 视图**：通过插件命令 [`snapshots.diff`](../plugins/snapshots/snapshots_plugin.py)（`SlashEntry(("diff",))`）提供，无客户端命令表耦合（`alt+d` 保留给 composer `delete-word-forward`）。
-  - [ ] 暂缓 · `render_thinking(..., collapsed=False)` 展开切换（受限于内联 scrollback 一次性提交模型，无 alt-screen 重绘缓冲）。
+  - [x] **支持 reasoning 展开切换与历史浏览**（[`tui_state.py`](tui_state.py#L217)、[`rendering.py`](rendering.py#L309)、[`session_actions.py`](session_actions.py#L260)）：`Ctrl+T`（`thinking.toggle`）与 `/thinking on|off|toggle` 切换未来回合内联展开，`/thinking` 打开可滚动浮层浏览当前会话全部历史思考块（不破坏 inline append-only scrollback）。
 
 ### 浮层、审批与表单修复
 

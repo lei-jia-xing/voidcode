@@ -153,7 +153,7 @@ def test_remote_arm_still_shows_the_admitted_model_and_levels() -> None:
     assert "=== Effort (admitted) ===" in text
     assert "openai/gpt" in text
     assert "low, high" in text
-    assert "Unknown command: /thinking high" in text
+    assert "Usage: /thinking [on|off|toggle] (use /effort for reasoning level)" in text
     assert "Unknown command: /exit" in text
 
 

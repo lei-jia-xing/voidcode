@@ -61,7 +61,7 @@ Do not replace the catalog with a client-side list of plugin command names.
 
 The client-owned routes include `/session [id]`, `/new`, `/rewind [turn|last]`, `/model
 [provider/model]`, `/effort [level|off]`, `/permissions`, `/theme [name]`,
-`/palette`, `/edit [path]`, `/hotkeys`, `/trace`, `/copy`, `/export [md|markdown|jsonl] [path]`, and `/quit`.
+`/palette`, `/edit [path]`, `/hotkeys`, `/trace`, `/thinking [on|off|toggle]`, `/copy`, `/export [md|markdown|jsonl] [path]`, and `/quit`.
 Use `/session archive [id]` to archive a settled branch and `/session unarchive [id]` to restore it. `/session --include-archived` includes archived branches in the picker.
 
 Bare

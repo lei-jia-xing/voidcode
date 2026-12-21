@@ -249,12 +249,31 @@ class CompletionFailure:
     message: str
 
 
+@dataclass(frozen=True, slots=True)
+class SessionCompletionRequest:
+    query: str
+    include_archived: bool = False
+    only_archived: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class SessionCompletionEntry:
+    session_id: str
+    detail: str
+
+
+@dataclass(frozen=True, slots=True)
+class SessionCompletionResult:
+    query: str
+    entries: tuple[SessionCompletionEntry, ...]
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CompletionEvent(TuiEvent):
     """The token identifies the controller's original draft and replacement range."""
 
     token: AbortToken
-    result: PathCompletionResult | ResourceCompletionResult | CompletionFailure
+    result: PathCompletionResult | ResourceCompletionResult | SessionCompletionResult | CompletionFailure
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -448,6 +467,22 @@ class CopySnippetsFailedEvent(TuiEvent):
     error: str
 
 
+@dataclass(frozen=True, slots=True)
+class ThinkingBlock:
+    sequence: int
+    reasoning: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ThinkingBlocksLoadedEvent(TuiEvent):
+    blocks: tuple[ThinkingBlock, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ThinkingBlocksFailedEvent(TuiEvent):
+    error: str
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TranscriptExportedEvent(TuiEvent):
     path: str
@@ -582,6 +617,8 @@ type TuiFrame = (
     | TraceFailedEvent
     | CopySnippetsLoadedEvent
     | CopySnippetsFailedEvent
+    | ThinkingBlocksLoadedEvent
+    | ThinkingBlocksFailedEvent
     | TranscriptExportedEvent
     | TranscriptExportFailedEvent
     | ModelChoicesLoadedEvent

@@ -556,7 +556,13 @@ def _transcript_entry(
         if tool_rows:
             app.state.working.last_committed_kind = kind
         return
-    emitted = content_rows(content, app.terminal.width, app.styles, include_tool_header=True)
+    emitted = content_rows(
+        content,
+        app.terminal.width,
+        app.styles,
+        include_tool_header=True,
+        thinking_collapsed=not app.state.thinking_expanded,
+    )
     if emitted:
         app.state.working.last_committed_kind = "other"
     rows.extend(emitted)

@@ -29,6 +29,7 @@ _CLIENT_ACTION_LABELS: Mapping[str, str] = {
     "live_view.open": "Open active live view",
     "palette.open": "Open fuzzy command palette (M-x)",
     "theme.picker": "Open theme picker",
+    "thinking.toggle": "Toggle expanded reasoning blocks",
 }
 
 
