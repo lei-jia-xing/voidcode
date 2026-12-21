@@ -226,11 +226,15 @@ def interrupt_tool_batch(
     budget_exhaustion: BudgetExhaustion | None = None,
     pinned_run_id: str | None = None,
     enforce_pin: bool = False,
+    prefix_events: tuple[EventDraft, ...] = (),
+    ask_answer_guard: str | None = None,
 ) -> None:
     """Settle remaining tools in the active batch with unconfirmed stop failure."""
     first = execution.cursor.intent_sequence is not None
     bridge_request = execution.cursor.composition_id is not None and execution.cursor.deferred_sequence is not None
     execution.cursor.abandon_batch = True
+    pending_prefix = prefix_events
+    pending_ask_guard = ask_answer_guard
     while execution.cursor.batch_sequence is not None or execution.cursor.deferred_sequence is not None:
         _, call = pending_tool_call(execution)
         message = (
@@ -254,5 +258,9 @@ def interrupt_tool_batch(
             budget_exhaustion=budget_exhaustion if bridge_request and first else None,
             pinned_run_id=pinned_run_id,
             enforce_pin=enforce_pin,
+            prefix_events=pending_prefix,
+            ask_answer_guard=pending_ask_guard,
         )
+        pending_prefix = ()
+        pending_ask_guard = None
         first = False

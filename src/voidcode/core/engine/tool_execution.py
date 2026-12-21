@@ -509,6 +509,8 @@ class ToolExecutionManager:
         budget_exhaustion: BudgetExhaustion | None = None,
         pinned_run_id: str | None = None,
         enforce_pin: bool = False,
+        prefix_events: tuple[EventDraft, ...] = (),
+        ask_answer_guard: str | None = None,
     ) -> None:
         interrupt_tool_batch(
             self._host,
@@ -516,4 +518,6 @@ class ToolExecutionManager:
             budget_exhaustion=budget_exhaustion,
             pinned_run_id=pinned_run_id,
             enforce_pin=enforce_pin,
+            prefix_events=prefix_events,
+            ask_answer_guard=ask_answer_guard,
         )

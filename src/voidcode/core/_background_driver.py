@@ -223,6 +223,11 @@ def drive_foreground_composition(
     result = context._terminal
     if result is None:
         raise StoreConflict(f"foreground composition {action_id!r} has no terminal result")
+    if any(
+        event.event_type == EventType.COMPOSITION_SETTLED and event.payload.get("composition_id") == action_id
+        for event in host.store.events(claimed.session_id)
+    ):
+        return ContinuationStatus.CANCELLED, None, False
     payload = {
         "composition_id": action_id,
         "owner": claimed.owner,

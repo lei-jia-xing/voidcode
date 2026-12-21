@@ -11,7 +11,14 @@ from ...sdk.json_values import json_wire_object
 from ...sdk.tools import ToolFailure
 from ..cancellation import CancelTarget, RunBoundTarget
 from ..events import EventType
-from ..execution import _Cursor, _Execution, bound_session_events
+from ..execution import (
+    DeferredToolRequest,
+    _Cursor,
+    _Execution,
+    bound_session_events,
+    committed_event,
+    deferred_cancellation_draft,
+)
 from ..storage.store import (
     Checkpoint,
     CheckpointKind,
@@ -72,17 +79,21 @@ def cancel_session_run(host: CoreLifecycle, session_id: str, reason: str, *, cau
     selection = host._cancellations.signal(session_id, target, reason=reason, cause=cause)
     if selection.blocked:
         return False
+    composition: tuple[str, str] | None = None
     checkpoint = host.store.checkpoint(session_id)
     if checkpoint is not None and checkpoint.kind is not CheckpointKind.TERMINAL and isinstance(checkpoint.payload, Mapping):
         cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
         if cursor.composition_id is not None and cursor.composition_owner is not None:
-            host._background.cancel_action(session_id, cursor.composition_owner, cursor.composition_id, reason)
+            composition = (cursor.composition_owner, cursor.composition_id)
     host.store.cancel_pending_continuations(session_id, "core")
     host._delegation.notify_child_state_changed()
-    # A bound call with no live abort for the bound run falls through to
-    # the pinned parked settle; an unbound call settles whatever parked
-    # work the session currently holds.
+    # Settle parked state before cancelling the composition's background action:
+    # cancel_foreground_tool_requests restores a WAITING/READY parent cursor with
+    # COMPOSITION_SETTLED, which would let the background driver adopt and drive
+    # the turn to COMPLETED before parked cancel commits INTERRUPTION.
     settled = settle_parked_cancel(host, session_id, reason, cause, expected_run_id=bound, is_bound=is_bound) if selection.abort is None else False
+    if composition is not None:
+        host._background.cancel_action(session_id, composition[0], composition[1], reason)
     return bool(selection.signalled) or settled
 
 
@@ -125,6 +136,64 @@ def _settle_foreground_composition(
     ]
 
 
+def _nested_parked_cancel_events(
+    host: CoreLifecycle,
+    execution: _Execution,
+    *,
+    reason: str,
+) -> tuple[list[EventDraft], str | None]:
+    """Settlement events for an un-dispatched nested foreground tool call."""
+    cursor = execution.cursor
+    events = execution.events
+    drafts: list[EventDraft] = []
+    ask_guard: str | None = None
+    if cursor.ask_sequence is not None:
+        ask = next(
+            (event for event in events if event.sequence == cursor.ask_sequence and event.event_type == EventType.ASK_REQUESTED),
+            None,
+        )
+        raw_ask_id = cursor.ask_request_id if ask is None else ask.payload.get("request_id")
+        if isinstance(raw_ask_id, str) and not any(
+            event.event_type == EventType.ASK_ANSWERED and event.payload.get("request_id") == raw_ask_id for event in events
+        ):
+            ask_guard = raw_ask_id
+            drafts.append(EventDraft(EventType.ASK_ANSWERED, "core", "core", {"request_id": raw_ask_id, "status": "cancelled", "values": {}}))
+    if cursor.approval_sequence is not None:
+        approval = next(
+            (event for event in events if event.sequence == cursor.approval_sequence and event.event_type == EventType.APPROVAL_REQUESTED),
+            None,
+        )
+        approval_id = None if approval is None else approval.payload.get("request_id")
+        if isinstance(approval_id, str) and not any(
+            event.event_type == EventType.APPROVAL_DECIDED and event.payload.get("request_id") == approval_id for event in events
+        ):
+            drafts.append(
+                EventDraft(
+                    EventType.APPROVAL_DECIDED,
+                    "core",
+                    "core",
+                    {"request_id": approval_id, "decision": "deny", "reason": reason},
+                )
+            )
+    if cursor.deferred_sequence is not None and cursor.composition_id is not None:
+        deferred = committed_event(execution, cursor.deferred_sequence, EventType.TOOL_DEFERRED)
+        decoded = DeferredToolRequest.from_event(deferred)
+        if decoded.request_id is not None and decoded.request_id not in host.background_execution.terminal_request_ids(events):
+            drafts.append(
+                deferred_cancellation_draft(
+                    decoded,
+                    action_key="foreground_composition_id",
+                    action_id=cursor.composition_id,
+                    request_id=decoded.request_id,
+                    status="cancelled",
+                    reason=reason,
+                    stop_cause="owner_cancel",
+                    dispatched_without_completion=False,
+                )
+            )
+    return drafts, ask_guard
+
+
 def settle_parked_cancel(
     host: CoreLifecycle,
     session_id: str,
@@ -150,10 +219,14 @@ def settle_parked_cancel(
     execution = _Execution(session, cursor, bound_session_events(host.store, session), parked)
     pinned = expected_run_id if is_bound else None
     try:
+        nested_prefix: list[EventDraft] = []
+        ask_guard: str | None = None
         if cursor.foreground_resume_payload is not None:
             parent_payload = cursor.foreground_resume_payload
             cursor.stop_cause = cause
-            if cursor.batch_sequence is not None or cursor.deferred_sequence is not None:
+            if cursor.intent_sequence is None and cursor.deferred_sequence is not None:
+                nested_prefix, ask_guard = _nested_parked_cancel_events(host, execution, reason=reason)
+            elif cursor.batch_sequence is not None or cursor.deferred_sequence is not None:
                 host.tool_execution.interrupt_batch(execution, pinned_run_id=pinned, enforce_pin=is_bound)
             cursor = _Cursor.model_validate(parent_payload)
             execution.cursor = cursor
@@ -166,22 +239,32 @@ def settle_parked_cancel(
             if cursor.continuation_id is not None
             else None
         )
-        if cursor.batch_sequence is not None or cursor.deferred_sequence is not None:
-            # The parked batch is never replayed: report its members as interrupted first.
-            host.tool_execution.interrupt_batch(execution, pinned_run_id=pinned, enforce_pin=is_bound)
-        lifecycle_events = host._governance.lifecycle_events(execution, host.snapshot, "session_end", status="interrupted", error=reason)
-        cursor = execution.cursor
-        terminal_events: list[EventDraft] = []
-        if composition_id is not None and composition_sequence is not None:
-            terminal_events.extend(
-                _settle_foreground_composition(
-                    execution,
-                    composition_id=composition_id,
-                    composition_sequence=composition_sequence,
-                    reason=reason,
-                    cause=cause,
-                )
+        composition_events = (
+            _settle_foreground_composition(
+                execution,
+                composition_id=composition_id,
+                composition_sequence=composition_sequence,
+                reason=reason,
+                cause=cause,
             )
+            if composition_id is not None and composition_sequence is not None
+            else []
+        )
+        prefix_events = tuple((*nested_prefix, *composition_events))
+        terminal_events: list[EventDraft] = []
+        if cursor.batch_sequence is not None or cursor.deferred_sequence is not None:
+            # The parked batch is never replayed: report its members as interrupted first,
+            # carrying nested and composition settlement in the same first commit.
+            host.tool_execution.interrupt_batch(
+                execution,
+                pinned_run_id=pinned,
+                enforce_pin=is_bound,
+                prefix_events=prefix_events,
+                ask_answer_guard=ask_guard,
+            )
+        else:
+            terminal_events.extend(prefix_events)
+        lifecycle_events = host._governance.lifecycle_events(execution, host.snapshot, "session_end", status="interrupted", error=reason)
         if not any(event.event_type == EventType.RUN_INTERRUPTED and event.run_id == parked for event in execution.events):
             interruption: dict[str, object] = {
                 "reason": reason,
@@ -202,6 +285,7 @@ def settle_parked_cancel(
             ),
             pinned_run_id=pinned,
             enforce_pin=is_bound,
+            ask_answer_guard=ask_guard if not (cursor.batch_sequence is not None or cursor.deferred_sequence is not None) else None,
         )
     except StoreConflict:
         # The parked session moved on under another writer; settling is moot.
