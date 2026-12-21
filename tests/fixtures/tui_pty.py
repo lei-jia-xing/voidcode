@@ -132,7 +132,10 @@ class TuiPty:
         *,
         width: int = 80,
         height: int = 24,
+        palette: str = "15;0",
         session_id: str | None = None,
+        server: str | None = None,
+        token: str | None = None,
     ) -> None:
         master, slave = os.openpty()
         self.master = master
@@ -140,8 +143,13 @@ class TuiPty:
         env = dict(os.environ)
         env.pop("NO_COLOR", None)
         env.pop("COLORTERM", None)
-        env.update({"TERM": "ansi", "COLORFGBG": "15;0", "PYTHONPATH": str(_ROOT / "src")})
-        args = [sys.executable, "-m", "voidcode", "--workspace", str(workspace), "--state-dir", str(state)]
+        env.update({"TERM": "ansi", "COLORFGBG": palette, "PYTHONPATH": str(_ROOT / "src")})
+        if server is not None:
+            args = [sys.executable, "-m", "voidcode", "--server", server]
+            if token is not None:
+                args.extend(["--token", token])
+        else:
+            args = [sys.executable, "-m", "voidcode", "--workspace", str(workspace), "--state-dir", str(state)]
         if session_id:
             args.extend(["--session", session_id])
         try:
@@ -172,6 +180,23 @@ class TuiPty:
 
     def send(self, data: bytes) -> None:
         os.write(self.master, data)
+
+    def type_and_move_left(self, text: str, count: int, *, timeout: float = 20.0) -> None:
+        """Type ``text`` and confirm the hardware caret moved left ``count`` cells."""
+        self.send(text.encode("utf-8"))
+
+        def _at_end(screen: AnsiScreen) -> bool:
+            row, col = screen.cursor_cell
+            lines = screen.visible().splitlines()
+            if row >= len(lines):
+                return False
+            idx = lines[row].find(text)
+            return idx >= 0 and col == idx + len(text)
+
+        self.until_screen(_at_end, f"caret at end of {text!r}", timeout=timeout)
+        target_col = self.screen.cursor_cell[1] - count
+        self.send(b"\x1b[D" * count)
+        self.until_screen(lambda screen: screen.cursor_cell[1] == target_col, f"caret moved left {count} after {text!r}", timeout=timeout)
 
     # -- waiting -----------------------------------------------------------
 

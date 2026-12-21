@@ -18,6 +18,7 @@ import uvicorn
 from tests.fixtures.cli import run_cli
 from tests.fixtures.core_factory import loopback_server as _provider
 from tests.fixtures.narrowing import as_mapping, as_sequence, at_path
+from tests.fixtures.network import free_port
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from tests.rpc_client import request as _request
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS
@@ -205,16 +206,10 @@ def _with_displayed_revision(workspace: Path, state: Path, arguments: tuple[str,
     return (*arguments, "--expected-revision", revision)
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 @contextmanager
 def _listening_http(workspace: Path, state: Path, token: str) -> Generator[str]:
     app = create_core_app(workspace=workspace, state_dir=state, bearer_token=token)
-    port = _free_port()
+    port = free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     worker = threading.Thread(target=server.run, daemon=True)
     worker.start()

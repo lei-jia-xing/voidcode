@@ -20,6 +20,7 @@ import uvicorn
 
 from tests.fixtures.cli import run_cli
 from tests.fixtures.core_factory import loopback_server as _provider
+from tests.fixtures.network import free_port
 from tests.provider_loopback import OpenAILoopbackServer, _OpenAILoopbackHandler, openai_response
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS
 from voidcode.config import dumps_toml
@@ -757,16 +758,10 @@ def _cli(workspace: Path, state: Path, *arguments: str, code: int = 0) -> dict[s
     return json.loads(stdout)
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 @contextmanager
 def _listening_http(workspace: Path, state: Path, token: str) -> Generator[str]:
     app = create_core_app(workspace=workspace, state_dir=state, bearer_token=token)
-    port = _free_port()
+    port = free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     worker = threading.Thread(target=server.run, daemon=True)
     worker.start()

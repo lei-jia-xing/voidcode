@@ -2,25 +2,21 @@
 
 from __future__ import annotations
 
-import errno
 import json
 import os
-import select
-import socket
-import struct
 import subprocess
 import sys
 import threading
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 from tests.fixtures.narrowing import as_mapping
+from tests.fixtures.network import free_port
 from tests.fixtures.polling import wait_for
-from tests.fixtures.tui_pty import AnsiScreen
+from tests.fixtures.tui_pty import TuiPty
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
@@ -31,127 +27,6 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="requires POSIX PTY s
 
 _CHILD_LABEL = "pty-alpha"
 _GRANDCHILD_LABEL = "pty-beta"
-
-
-class _TerminalProcess:
-    def __init__(
-        self,
-        workspace: Path,
-        state: Path,
-        *,
-        width: int,
-        height: int,
-        palette: str,
-        session_id: str | None = None,
-        server: str | None = None,
-        token: str | None = None,
-    ):
-        import fcntl
-        import termios
-
-        master, slave = os.openpty()
-        self.master = master
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
-        env = dict(os.environ)
-        env.pop("NO_COLOR", None)
-        env.pop("COLORTERM", None)
-        env.update({"TERM": "ansi", "COLORFGBG": palette, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")})
-        if server is not None:
-            args = [sys.executable, "-m", "voidcode", "--server", server]
-            if token is not None:
-                args.extend(["--token", token])
-        else:
-            args = [sys.executable, "-m", "voidcode", "--workspace", str(workspace), "--state-dir", str(state)]
-        if session_id:
-            args.extend(["--session", session_id])
-        try:
-            self.process = subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True, cwd=workspace)
-        finally:
-            os.close(slave)
-        self.output = bytearray()
-        self.screen = AnsiScreen(width, height)
-
-    def _pump(self, timeout: float = 0.05) -> bool:
-        readable, _, _ = select.select([self.master], [], [], timeout)
-        if not readable:
-            return self.process.poll() is None
-        try:
-            chunk = os.read(self.master, 65536)
-        except OSError as exc:
-            if exc.errno != errno.EIO:
-                raise
-            return False
-        if not chunk:
-            return False
-        self.output.extend(chunk)
-        self.screen.feed(chunk)
-        return True
-
-    def send(self, data: bytes) -> None:
-        os.write(self.master, data)
-
-    def until(self, marker: str, *, timeout: float = 20) -> None:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if marker in self.screen.visible():
-                return
-            if not self._pump():
-                break
-        raise AssertionError(f"Terminal never displayed {marker!r}; exit={self.process.poll()}, tail={self.screen.visible()[-3000:]!r}")
-
-    def until_gone(self, marker: str, *, timeout: float = 20) -> None:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            self._pump(timeout=0.05)
-            if marker not in self.screen.visible():
-                return
-        raise AssertionError(f"Terminal still displayed {marker!r}; exit={self.process.poll()}, tail={self.screen.visible()[-3000:]!r}")
-
-    def until_screen(self, predicate: Callable[[AnsiScreen], bool], what: str, *, timeout: float = 20) -> None:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if predicate(self.screen):
-                return
-            if not self._pump():
-                break
-        raise AssertionError(f"Terminal never reached {what}; exit={self.process.poll()}, tail={self.screen.visible()[-3000:]!r}")
-
-    def type_and_move_left(self, text: str, count: int) -> None:
-        """Type ``text`` and confirm the hardware caret actually moved left ``count`` cells."""
-        self.send(text.encode("utf-8"))
-
-        def _at_end(screen: AnsiScreen) -> bool:
-            row, col = screen.cursor_cell
-            lines = screen.visible().splitlines()
-            if row >= len(lines):
-                return False
-            idx = lines[row].find(text)
-            return idx >= 0 and col == idx + len(text)
-
-        self.until_screen(_at_end, f"caret at end of {text!r}")
-        target_col = self.screen.cursor_cell[1] - count
-        self.send(b"\x1b[D" * count)
-        self.until_screen(lambda screen: screen.cursor_cell[1] == target_col, f"caret moved left {count} after {text!r}")
-
-    def settle(self, seconds: float = 0.15) -> str:
-        deadline = time.monotonic() + seconds
-        while time.monotonic() < deadline:
-            self._pump(timeout=0.05)
-        return self.screen.visible()
-
-    def quit(self) -> None:
-        self.send(b"\x03\x03")
-        assert self.process.wait(timeout=8) == 0
-
-    def close(self) -> None:
-        if self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait(timeout=3)
-        os.close(self.master)
 
 
 def _write_config(workspace: Path, server: OpenAILoopbackServer, *, subagents: bool = True) -> None:
@@ -169,12 +44,6 @@ def _write_config(workspace: Path, server: OpenAILoopbackServer, *, subagents: b
             }
         )
     )
-
-
-def _free_port() -> int:
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return int(listener.getsockname()[1])
 
 
 _LIVEMON_FIXTURE = """
@@ -247,7 +116,7 @@ def test_monitor_shortcut_opens_restored_roster_and_restores_draft(tmp_path: Pat
             wait_for(lambda: core.session(child).status == "completed", what="child completion")
             grandchild = core.spawn_child(child, "pty grandchild work", label=_GRANDCHILD_LABEL, notify_on_completion=False)
             wait_for(lambda: core.session(grandchild).status == "completed", what="grandchild completion")
-        terminal = _TerminalProcess(workspace, state, width=width, height=height, palette=palette, session_id=root)
+        terminal = TuiPty(workspace, state, width=width, height=height, palette=palette, session_id=root)
         try:
             terminal.until("exact-mode")
             # Draft abcd with the caret at offset 2: close must restore it, so Z
@@ -289,7 +158,7 @@ def test_monitor_empty_roster_stays_open_and_refreshable(tmp_path: Path) -> None
         _write_config(workspace, server)
         with open_core(workspace, state_dir=state) as core:
             root = core.create_session("pty-empty").session_id
-        terminal = _TerminalProcess(workspace, state, width=80, height=24, palette="15;0", session_id=root)
+        terminal = TuiPty(workspace, state, width=80, height=24, palette="15;0", session_id=root)
         try:
             terminal.until("exact-mode")
             terminal.send(b"\x1ba")
@@ -322,7 +191,7 @@ def test_monitor_open_view_invalidates_on_remote_plugin_disable(tmp_path: Path) 
         workspace.mkdir()
         state = tmp_path / "state"
         _write_config(workspace, server)
-        port = _free_port()
+        port = free_port()
         token = "pty-disable-token"
         env = dict(os.environ)
         env.update({"PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"), "PYTHONUNBUFFERED": "1"})
@@ -361,7 +230,7 @@ def test_monitor_open_view_invalidates_on_remote_plugin_disable(tmp_path: Path) 
         wait_for(_healthy, what="served core health")
         with CoreRpcClient(base, token=token) as client:
             root = client.create_session("pty-remote-disable").session_id
-            terminal = _TerminalProcess(workspace, state, width=80, height=24, palette="15;0", session_id=root, server=base, token=token)
+            terminal = TuiPty(workspace, state, width=80, height=24, palette="15;0", session_id=root, server=base, token=token)
             try:
                 terminal.until("exact-mode")
                 terminal.send(b"\x1ba")
@@ -492,7 +361,7 @@ class _LiveServer:
         self._plugin_dir.mkdir(parents=True, exist_ok=True)
         (self._plugin_dir / "__init__.py").write_text(_LIVEMON_FIXTURE, encoding="utf-8")
         _write_live_config(self.workspace, self.server, self._plugin_dir)
-        port = _free_port()
+        port = free_port()
         env = dict(os.environ)
         env.update({"PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src"), "PYTHONUNBUFFERED": "1"})
         self.proc = subprocess.Popen(
@@ -624,11 +493,12 @@ def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[_LiveServe
         yield server
 
 
+@pytest.mark.xdist_group("live_monitor")
 def test_live_remote_tui_browses_gated_roster_and_detail(live_server: _LiveServer) -> None:
     """Remote TUI browses a gated live scene: roster labels, detail, draft restore, no cancel yet."""
     prefix = "LIVEBROWSE"
     with live_server.scene(prefix=prefix, root_name="pty-live-browse") as scene:
-        terminal = _TerminalProcess(
+        terminal = TuiPty(
             scene.workspace, scene.state, width=80, height=24, palette="15;0", session_id=scene.root, server=scene.base, token=scene.token
         )
         try:
@@ -666,12 +536,13 @@ def test_live_remote_tui_browses_gated_roster_and_detail(live_server: _LiveServe
         scene.release_and_join_root()
 
 
+@pytest.mark.xdist_group("live_monitor")
 def test_live_remote_tui_cancel_deny_preserves_and_allow_settles(live_server: _LiveServer) -> None:
     """Remote TUI cancels the child subtree: deny leaves work running, allow settles with requested wording."""
     prefix = "LIVECANCEL"
     with live_server.scene(prefix=prefix, root_name="pty-live-cancel") as scene:
         client = scene.client
-        terminal = _TerminalProcess(
+        terminal = TuiPty(
             scene.workspace, scene.state, width=80, height=24, palette="15;0", session_id=scene.root, server=scene.base, token=scene.token
         )
         try:
