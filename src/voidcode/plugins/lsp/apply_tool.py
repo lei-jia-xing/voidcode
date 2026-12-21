@@ -61,6 +61,7 @@ class LspApplyTool(PydanticTool[_LspApplyArgs]):
         icon=Icon(glyph="λ"),
         description="Atomically apply an LSP WorkspaceEdit with optional SHA-256 verification, LSP sync, and fresh diagnostics.",
         effects=frozenset({ToolEffect.WRITE}),
+        deferred=True,
     )
 
     def __init__(self, manager: LspManager, ledger: DiagnosticsLedger | None = None) -> None:

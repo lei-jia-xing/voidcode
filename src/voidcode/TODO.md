@@ -111,7 +111,7 @@ Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 
 - [x] **分层依赖与门面评估（已核查，保持边界）**：
   - `AGENTS.md` 允许外层产品适配层（`transport/`、`tui/`）直接依赖 `core/` 与 `capabilities/`；`sdk/` 与 `core/` 的内向约束仍由 `tests/unit/sdk/test_sdk_direction.py` 强制校验。
   - `core/delegation/`、`core/plugins/`、`core/services/` 及 `plugins/mcp/` 现有 mixin/转发层已承载授权、事务、租约与世代隔离，暂不做无 bug 驱动的大规模重写。
-- [x] **插件状态/配置与契约核查**：详见 [`plugins/TODO.md`](plugins/TODO.md#batch-n-契约统一与人体工学收紧)（`parse_plugin_config` 已全覆盖、`ask` 描述与 `/compact focus` 已补齐、`ast_grep_replace` 已统一 `summarize_diff`；`skills` 默认 `enabled=False` 属显式信任开关，`StateSchema` Pydantic 化、`deferred=True` 扩充与参数重命名保留待明确需求/基准驱动）。
+- [x] **插件状态/配置与契约核查**：详见 [`plugins/TODO.md`](plugins/TODO.md#batch-n-契约统一与人体工学收紧)（`parse_plugin_config` 已全覆盖、`ask` 描述与 `/compact focus` 已补齐、`ast_grep_replace`/`lsp_apply` 已统一 `summarize_diff`、10 个低频工具已启用 `deferred=True` 节省首包 `31.1%`；`skills` 默认 `enabled=False` 属显式信任开关，`StateSchema` Pydantic 化与破坏性参数重命名保留待明确需求驱动）。
 
 #### N1 · 插件加载、子 Agent 与进程生命周期收敛
 

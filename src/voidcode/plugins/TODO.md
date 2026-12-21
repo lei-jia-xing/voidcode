@@ -36,7 +36,8 @@
 ### 上下文缓存与工具首包瘦身
 
 - [x] **拆分 [`SkillsContextProvider`](skills/context.py#L29-L65) 静态/动态段**：`Plugin.context` 支持返回 `ContextContribution | Sequence[ContextContribution] | None`；skills catalog 与 rulebook 移入 `cache_scope="static"`，`file_rules` 与诊断保留 `cache_scope="dynamic"`（共享 `MAX_SKILL_CONTEXT_BYTES` 预算）；[`lsp/__init__.py`](lsp/__init__.py#L95) 已改为提示使用 `lsp` 工具。
-- [ ] **暂缓 · 跨 Provider `cache_scope="dynamic"` / `deferred=True` 扩充 / 默认插件集瘦身**：涉及首包提示词与工具发现基准及多 Provider 语义取舍，待实际 benchmark 与需求触发再议。（`goal/context.py` 的 `role="user"` 属有意区分用户输入目标与 system 指令。）
+- [x] **跨 Provider `cache_scope="dynamic"` 核查**：Anthropic/Google 映射至 `user`、OpenAI Responses 映射至 `developer`，均匹配各自原生 API 角色约束且不破坏前缀缓存（保留现状）。
+- [x] **扩充 `deferred=True` 工具首包瘦身**：已将 `ast_grep`、`ast_grep_replace`、`lsp`、`lsp_apply`、`find`、`web_search`、`web_fetch`、`mcp_list_resources`、`mcp_read_resource`、`mcp_list_resource_templates` 标记为 `deferred=True`（与 `range_edit`/`browser`/`ssh` 一致，按需通过 `read("tool://<name>")` 加载完整 schema）；首包工具 schema 由 `41,061` 降至 `29,748` 字符（全量 `43,185`，**累计省去 `13,437` 字符 / `31.1%`**）。默认插件集瘦身与 `goal`/`todo`/`plan` 边界合并保留待明确需求驱动。
 - [x] **修正 `info://session` 与工具描述遗漏**：[`info.py`](../capabilities/files/info.py#L212-L215) 跳过符号链接；补齐 [`read_tool.py`](../capabilities/files/read_tool.py#L113-L116) 描述中的插件 URI schemes；区分重复图标（`grep` `⌕` / `ast_grep` `◈` / `ast_grep_replace` `◆` / `web_search` `⊕` / `web_fetch` `↓`）。
 
 ### 工具契约与 Agent 人体工学

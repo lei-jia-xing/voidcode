@@ -111,6 +111,7 @@ class LspTool(PydanticTool[_LspArgs]):
         description="LSP client for basic code intelligence lookups.",
         effects=frozenset({ToolEffect.READ}),
         path_argument_keys=("path",),
+        deferred=True,
     )
 
     def __init__(self, manager: LspManager) -> None:

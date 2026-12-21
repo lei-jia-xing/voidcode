@@ -84,6 +84,7 @@ class FindTool(PydanticTool[FindArgs]):
         ),
         effects=frozenset({ToolEffect.READ, ToolEffect.NETWORK}),
         path_argument_keys=("path",),
+        deferred=True,
     )
 
     @expected_failures

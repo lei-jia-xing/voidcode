@@ -53,6 +53,7 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
             "directories, symlinks, and external targets are refused."
         ),
         effects=frozenset({ToolEffect.WRITE}),
+        deferred=True,
         replay_policy="never",
         path_argument_keys=("path", "targets[].path"),
     )

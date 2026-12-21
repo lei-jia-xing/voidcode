@@ -35,6 +35,7 @@ class AstGrepTool(PydanticTool[AstGrepArgs]):
         effects=frozenset({ToolEffect.READ}),
         replay_policy="never",
         path_argument_keys=("path",),
+        deferred=True,
     )
 
     @expected_failures

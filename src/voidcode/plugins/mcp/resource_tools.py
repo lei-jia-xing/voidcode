@@ -39,6 +39,7 @@ class McpListResourcesTool(McpProductTool[_ServerArgs]):
         description="List the complete paginated concrete resource surface exposed by one configured MCP server.",
         effects=MCP_EFFECTS,
         replay_policy="never",
+        deferred=True,
     )
 
     def execute_args(self, args: _ServerArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
@@ -90,6 +91,7 @@ class McpReadResourceTool(McpProductTool[_ReadResourceArgs]):
         ),
         effects=MCP_EFFECTS,
         replay_policy="never",
+        deferred=True,
     )
 
     def execute_args(self, args: _ReadResourceArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
@@ -199,6 +201,7 @@ class McpListResourceTemplatesTool(McpProductTool[_ServerArgs]):
         ),
         effects=MCP_EFFECTS,
         replay_policy="never",
+        deferred=True,
     )
 
     def execute_args(self, args: _ServerArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
