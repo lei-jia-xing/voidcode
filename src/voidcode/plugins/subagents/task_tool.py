@@ -29,7 +29,7 @@ from .child import _join_child_abortable, _parent_stopped, _spawn_child
 from .constants import (
     _TASK_OPERATIONS,
     CANCEL_REASON,
-    DEFAULT_JOIN_TIMEOUT_MS,
+    DEFAULT_JOIN_TIMEOUT_SECONDS,
     MAX_HISTORY_EVENTS,
     MAX_OUTPUT_PAGE_BYTES,
 )
@@ -125,11 +125,11 @@ class TaskTool(PydanticTool[TaskArgsModel]):
                     ),
                 },
                 "task_id": {"type": "string", "minLength": 1, "description": "Child session id returned by a spawn."},
-                "timeout": {
-                    "type": "integer",
+                "timeout_seconds": {
+                    "type": "number",
                     "minimum": 0,
-                    "default": DEFAULT_JOIN_TIMEOUT_MS,
-                    "description": "Millisecond wait bound for a synchronous spawn or operation=output.",
+                    "default": DEFAULT_JOIN_TIMEOUT_SECONDS,
+                    "description": "Wait bound in seconds for a synchronous spawn or operation=output.",
                 },
                 "output_offset": {
                     "type": "integer",

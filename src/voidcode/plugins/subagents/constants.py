@@ -5,8 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 SCHEMA_VERSION = 1
-DEFAULT_JOIN_TIMEOUT_MS = 300_000
-DEFAULT_JOIN_TIMEOUT_SECONDS = DEFAULT_JOIN_TIMEOUT_MS / 1000.0
+DEFAULT_JOIN_TIMEOUT_SECONDS = 300.0
 MAX_BATCH_SIZE = 100
 CANCEL_REASON = "parent cancellation via task tool"
 #: One output page keeps the result body + text well under the core's 50 KiB projection.
@@ -32,7 +31,7 @@ _TASK_INPUT_KEYS: frozenset[str] = frozenset(
         "isolate",
         "operation",
         "task_id",
-        "timeout",
+        "timeout_seconds",
         "output_offset",
         "output_limit",
         "after_sequence",
@@ -40,13 +39,13 @@ _TASK_INPUT_KEYS: frozenset[str] = frozenset(
         "limit",
     }
 )
-_TASK_FIELD_INPUT_NAMES: Mapping[str, str] = {"timeout_seconds": "timeout", "history_limit": "limit"}
+_TASK_FIELD_INPUT_NAMES: Mapping[str, str] = {"history_limit": "limit"}
 _SPAWN_INPUT_KEYS: frozenset[str] = frozenset(
     {"prompt", "label", "tool_allowlist", "max_steps", "run_in_background", "isolate", "subagent_type", "result_schema", "operation"}
 )
-_FOREGROUND_SPAWN_INPUT_KEYS: frozenset[str] = _SPAWN_INPUT_KEYS | {"timeout", "output_offset", "output_limit"}
+_FOREGROUND_SPAWN_INPUT_KEYS: frozenset[str] = _SPAWN_INPUT_KEYS | {"timeout_seconds", "output_offset", "output_limit"}
 _CONTROL_INPUT_KEYS: Mapping[str, frozenset[str]] = {
-    "output": frozenset({"operation", "task_id", "timeout", "output_offset", "output_limit"}),
+    "output": frozenset({"operation", "task_id", "timeout_seconds", "output_offset", "output_limit"}),
     "cancel": frozenset({"operation", "task_id"}),
     "send": frozenset({"operation", "task_id", "prompt"}),
     "history": frozenset({"operation", "task_id", "after_sequence", "history_offset", "limit"}),

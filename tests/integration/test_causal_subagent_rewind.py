@@ -145,7 +145,7 @@ def test_root_only_rewind_isolates_old_subagents_and_keeps_source_immutable(tmp_
             if "call-p2-wait-a" not in blob:
                 old_a = _extract_task_id(msgs)
                 assert old_a is not None
-                return _turn(_call("call-p2-wait-a", "task", {"operation": "output", "task_id": old_a, "timeout": 10}))
+                return _turn(_call("call-p2-wait-a", "task", {"operation": "output", "task_id": old_a, "timeout_seconds": 10}))
             if "call-p2-spawn-b" not in blob:
                 return _turn(
                     _call(

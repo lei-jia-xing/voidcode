@@ -534,7 +534,7 @@ def test_wait_keeps_paged_inline_old_run_output_immutable_after_followup_starts(
                             call(
                                 "spawn-A",
                                 "task",
-                                {"prompt": "child A", "run_in_background": False, "timeout": 0},
+                                {"prompt": "child A", "run_in_background": False, "timeout_seconds": 0},
                             )
                         ],
                     },

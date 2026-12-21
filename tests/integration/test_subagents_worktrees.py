@@ -295,7 +295,7 @@ def test_isolate_worktree_rewind_cleans_unmerged_preserves_conflict_and_undoes_c
                 children_map = sub_state["children"]
                 assert isinstance(children_map, Mapping)
                 conflict_cid = next(cid for cid, rec in children_map.items() if isinstance(rec, Mapping) and rec.get("label") == "conflict-worker")
-                return _assistant_calls(_call("p-join-conflict", "task", {"operation": "output", "task_id": conflict_cid, "timeout": 8000}))
+                return _assistant_calls(_call("p-join-conflict", "task", {"operation": "output", "task_id": conflict_cid, "timeout_seconds": 8}))
             join_out = _tool_result_text(msgs, "p-join-conflict")
             assert join_out is not None and "merge CONFLICT" in join_out, join_out
             return _assistant_text("Turn 2 finished.")

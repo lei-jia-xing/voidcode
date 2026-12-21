@@ -295,7 +295,7 @@ def test_spawn_passes_arguments_through_and_records_roster_event(tmp_path: Path)
 
 def test_synchronous_spawn_joins_and_returns_the_child_outcome(tmp_path: Path) -> None:
     services = FakeServices()
-    res = _task(services, tmp_path, {"prompt": "do the work", "run_in_background": False, "timeout": 2_500})
+    res = _task(services, tmp_path, {"prompt": "do the work", "run_in_background": False, "timeout_seconds": 2.5})
     assert isinstance(res, ToolSuccess)
     assert services.join_calls == [("child-1", 2.5)]
     payload = _payload(res)
@@ -325,7 +325,7 @@ def test_synchronous_join_slices_preserve_the_caller_timeout_with_progress_sink(
     res = _task_with_context(
         services,
         _context(tmp_path, emit_tool_progress=progress.append),
-        {"prompt": "work", "run_in_background": False, "timeout": 2_500},
+        {"prompt": "work", "run_in_background": False, "timeout_seconds": 2.5},
     )
     assert isinstance(res, ToolSuccess)
     assert calls == [1.0, 1.0, 0.5]
@@ -597,7 +597,7 @@ def test_output_joins_with_the_requested_timeout_and_surfaces_running(tmp_path: 
     services = FakeServices()
     _task(services, tmp_path, {"prompt": "long work", "label": "long"})
     services.roster["child-1"] = ChildOutcome(child_session_id="child-1", status="running")
-    res = _task(services, tmp_path, {"operation": "output", "task_id": "child-1", "timeout": 500})
+    res = _task(services, tmp_path, {"operation": "output", "task_id": "child-1", "timeout_seconds": 0.5})
     assert isinstance(res, ToolSuccess)
     assert services.join_calls == [("child-1", 0.5)]
     payload = _payload(res)
@@ -612,7 +612,7 @@ def test_output_joins_with_the_requested_timeout_and_surfaces_running(tmp_path: 
     assert "status=running" in _text(res)
     assert 'task(operation="output"' in _text(res)
 
-    zero = _task(services, tmp_path, {"operation": "output", "task_id": "child-1", "timeout": 0})
+    zero = _task(services, tmp_path, {"operation": "output", "task_id": "child-1", "timeout_seconds": 0})
     assert services.join_calls[-1] == ("child-1", 0.0)
     assert _payload(zero)["status"] == "running"
 
@@ -632,7 +632,7 @@ def test_output_join_observes_parent_stop_between_slices(tmp_path: Path, monkeyp
     result = _task_with_context(
         services,
         _context(tmp_path, abort_signal=abort, emit_tool_progress=lambda _p: None),
-        {"operation": "output", "task_id": "child-1", "timeout": 10_000},
+        {"operation": "output", "task_id": "child-1", "timeout_seconds": 10},
     )
 
     assert isinstance(result, ToolFailure)
@@ -1086,7 +1086,7 @@ def test_cancel_reports_acceptance(tmp_path: Path) -> None:
         ({"prompt": "   "}, "must be non-empty"),
         ({"operation": "ps"}, "operation must be one of output, cancel, send, history"),
         ({"prompt": "x", "max_steps": 0}, "max_steps must be a positive integer"),
-        ({"prompt": "x", "timeout": -1}, "timeout must be a non-negative integer"),
+        ({"prompt": "x", "timeout_seconds": -1}, "timeout_seconds must be a finite non-negative number"),
         ({"prompt": "x", "tool_allowlist": []}, "tool_allowlist must be a non-empty array"),
         ({"prompt": "x", "run_in_background": "yes"}, "run_in_background must be a boolean"),
     ],
@@ -1114,7 +1114,7 @@ def test_core_spawn_refusal_is_reported_as_a_failure(tmp_path: Path) -> None:
     ("arguments", "message"),
     [
         ({"prompt": "x", "bogus": 1}, "task field 'bogus' is not supported"),
-        ({"prompt": "x", "timeout": 1_000}, "does not apply to a background spawn"),
+        ({"prompt": "x", "timeout_seconds": 1}, "does not apply to a background spawn"),
         ({"prompt": "x", "output_offset": 1}, "does not apply to a background spawn"),
         ({"prompt": "x", "output_limit": 10}, "does not apply to a background spawn"),
         ({"prompt": "x", "after_sequence": 1}, "does not apply to a background spawn"),
@@ -1122,7 +1122,7 @@ def test_core_spawn_refusal_is_reported_as_a_failure(tmp_path: Path) -> None:
         ({"operation": "output", "task_id": "child-1", "label": "x"}, 'does not apply to operation="output"'),
         ({"operation": "cancel", "task_id": "child-1", "max_steps": 2}, 'does not apply to operation="cancel"'),
         ({"operation": "cancel", "task_id": "child-1", "run_in_background": True}, 'does not apply to operation="cancel"'),
-        ({"operation": "send", "task_id": "child-1", "prompt": "p", "timeout": 10}, 'does not apply to operation="send"'),
+        ({"operation": "send", "task_id": "child-1", "prompt": "p", "timeout_seconds": 10}, 'does not apply to operation="send"'),
         ({"operation": "history", "task_id": "child-1", "output_limit": 10}, 'does not apply to operation="history"'),
     ],
 )

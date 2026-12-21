@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator, model_validator
@@ -150,7 +151,7 @@ class TaskArgsModel(BaseModel):
     isolate: bool = False
     operation: str | None = None
     task_id: str | None = None
-    timeout_seconds: float = Field(default=DEFAULT_JOIN_TIMEOUT_SECONDS, alias="timeout")
+    timeout_seconds: float = Field(default=DEFAULT_JOIN_TIMEOUT_SECONDS)
     subagent_type: str | None = None
     result_schema: dict[str, object] | None = None
     output_offset: int = 0
@@ -239,9 +240,9 @@ class TaskArgsModel(BaseModel):
     def _timeout(cls, value: object) -> object:
         if value is None:
             return DEFAULT_JOIN_TIMEOUT_SECONDS
-        if type(value) is not int or value < 0:
-            raise ValueError("task timeout must be a non-negative integer of milliseconds")
-        return value / 1000.0
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError("task timeout_seconds must be a finite non-negative number of seconds")
+        return float(value)
 
     @field_validator("output_offset", "after_sequence", "history_offset", mode="before")
     @classmethod

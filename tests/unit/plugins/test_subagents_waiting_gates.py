@@ -141,7 +141,7 @@ def test_subagent_waiting_gates_distinguish_ask_and_approval_end_to_end(tmp_path
             assert ask_child.pending_title == "Pick target"
             assert ask_child.pending_request_id is not None
 
-            # Inspecting directly via task(operation="output", timeout=0.05) also surfaces waiting_kind='ask'.
+            # Inspecting directly via task(operation="output", timeout_seconds=0.05) also surfaces waiting_kind='ask'.
             out_snap = core.delegation.join_child(parent1.session_id, ask_child.session_id, timeout_seconds=0.05)
             assert out_snap.status == "waiting"
             assert out_snap.waiting_kind == "ask"
