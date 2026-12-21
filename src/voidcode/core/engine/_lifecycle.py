@@ -353,7 +353,10 @@ class CoreLifecycle:
         """Release the same stack that unwinds a failed startup, once."""
         with self._session_locks_guard:
             resources = self._resources.pop_all()
-        resources.close()
+        try:
+            resources.close()
+        finally:
+            self.notify_commit()
 
     def ensure_open(self) -> None:
         """Refuse work on a closed core; also the explicit host-protocol open check."""

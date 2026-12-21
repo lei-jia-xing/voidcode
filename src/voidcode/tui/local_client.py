@@ -94,8 +94,8 @@ if TYPE_CHECKING:
 _FOLLOW_WAIT_TIMEOUT = 5.0
 
 #: Private pool for commit waits only: asyncio.run shuts down the default
-#: executor on stream teardown, so waits must not park there (a cancelled
-#: wait lingers invisibly here instead of stalling thread join).
+#: executor on stream teardown, so waits stay isolated here and wake
+#: immediately via StreamCancellation on_close / Core.close() notify_commit().
 _COMMIT_WAIT_POOL = ThreadPoolExecutor(thread_name_prefix="voidcode-commit-wait")
 
 
@@ -497,7 +497,7 @@ class CoreLocalClient(SessionClient):
         if cancel is not None:
             task = asyncio.current_task()
             if task is not None:
-                cancel.attach(asyncio.get_running_loop(), task)
+                cancel.attach(asyncio.get_running_loop(), task, on_close=self._core.notify_commit)
         try:
             row = await asyncio.to_thread(self.get_session, session_id)
             initial: list[StreamEvent] = []

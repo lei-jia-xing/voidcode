@@ -16,11 +16,12 @@ from tests.fixtures.tui_stubs import StubTerminal
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import EventDraft
-from voidcode.sdk._client_frames import SessionFrame
+from voidcode.sdk._client_frames import HeadFrame, SessionFrame
 from voidcode.sdk._client_stream import StreamCancellation
 from voidcode.transport.http import CoreTransportApp
 from voidcode.transport.rpc import RpcConnection
 from voidcode.tui.client import CoreRpcClient
+from voidcode.tui.local_client import CoreLocalClient
 from voidcode.tui.terminal_app import CoreTuiApp
 
 
@@ -158,3 +159,33 @@ def test_session_switch_survives_a_late_old_stream_attach(remote) -> None:
         app.running = False
         worker.join(timeout=5)
         client.close()
+
+
+def test_local_stream_cancel_wakes_commit_wait_immediately(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with open_core(workspace, state_dir=tmp_path / "state") as core:
+        session = core.create_session("wake-local")
+        client = CoreLocalClient(core, workspace=workspace)
+        cancel = StreamCancellation()
+
+        async def _exercise() -> tuple[float, int, int]:
+            generation_before = core.commit_generation
+            head_ready = asyncio.Event()
+
+            async def _consume() -> None:
+                async for frame in client.events_stream(session.session_id, after_sequence=0, follow=True, cancel=cancel):
+                    if isinstance(frame, HeadFrame):
+                        head_ready.set()
+
+            task = asyncio.create_task(_consume())
+            await asyncio.wait_for(head_ready.wait(), timeout=5.0)
+            await asyncio.sleep(0.05)
+            started = time.monotonic()
+            cancel.close()
+            await asyncio.wait_for(task, timeout=5.0)
+            return time.monotonic() - started, generation_before, core.commit_generation
+
+        elapsed, gen_before, gen_after = asyncio.run(_exercise())
+        assert elapsed < 1.0, f"local stream cancel stalled waiting on commit timeout: {elapsed:.2f}s"
+        assert gen_after > gen_before, "cancel did not wake commit waiters via notify_commit()"
