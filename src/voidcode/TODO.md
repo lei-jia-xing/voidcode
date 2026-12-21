@@ -102,16 +102,16 @@ Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 
   - [x] 模糊匹配与 UTF-8 截断收口至 [`sdk/_text.py`](sdk/_text.py)（合并 `core/engine/_resources.py` 与 `capabilities/files/path_queries.py` 的逐字符克隆 `fuzzy_rank`，以及 `todo/text.py` 与 `skills/limits.py` 的 `truncate_utf8`）；[`tui/picker.py`](tui/picker.py) 已复用 `sdk._text.fuzzy_rank`。
   - [x] 序列化与校验核查：[`capabilities/providers/native/trace.py`](capabilities/providers/native/trace.py) 与 [`plugins/eval/__init__.py`](plugins/eval/__init__.py) 已复用 `canonical_json` / `iter_canonical_json`；`mcp/_content.py` 已有单一 `_bounded_text_part`；`sdk/result_schema.py` 的 `parse_structured_output` 已统一 `model_query.py` 与 `subagents/output.py`；`.partition("://")` 保留用于无 authority 的自定义 `scheme://<suffix>` URI（避免 `urlsplit` 切碎 `netloc`/`#`/`?`）；`sdk/json_values.py:47-48` 为 `StrEnum`/`IntEnum` 子类路径（非死代码），`_wire` 与 `json_wire_value` 边界不同，`decode_payload` 依赖 `validate_json` 保证 `MappingProxyType`/严格 JSON 语义。
   - [x] CAS 重试循环已收口：[`snapshots_plugin.py`](plugins/snapshots/snapshots_plugin.py) 与 [`todo/mutations.py`](plugins/todo/mutations.py) 均已复用 [`capabilities/plugin_state.py`](capabilities/plugin_state.py)（在 `8908e32` 收口）。
-- [ ] **合并两套 `@` 补全通道**：将 `workspace.complete_paths` 与 `resource.complete` 收敛为统一补全契约与单一 `CompletionController` 状态机（消除 `_PathCompletionRound` / `_ResourceCompletionRound`、`apply()` / `apply_resource()` 镜像代码），支持裸 `@` 分类面板与更多 `scheme://`（见 [`tui/TODO.md`](tui/TODO.md#batch-n-真实缺陷与交互收紧)）。
+- [x] **合并两套 `@` 补全通道**：[`tui/completion.py`](tui/completion.py) 已收敛为单一 `_CompletionRound` 与 `CompletionController.apply()`（无 `_PathCompletionRound` / `_ResourceCompletionRound` / `apply_resource()` 镜像）；裸 `@` 分类面板与更多 `scheme://` 保留为可选体验增强。
 - [x] **清理无兼容包袱的遗留路径**：
   - [x] 删除 `awaiting_approval`（统一保留 `waiting_kind`，涉 `sdk/services/projections.py`、`core/delegation/_controls.py`、`plugins/subagents/` 共 5 处）。
   - [x] 删除兼容重导出门面：`plugins/find/find_tool.py`（90L）、`plugins/ast_grep/ast_grep_tool.py`（75L）、单用途 `plugins/subagents/tools.py`（16L）。
   - [x] `hooks` 的 `"backcompat"` 与 `legacy_commands` 已在 `8908e32` 移除。
   - [x] 已删除 `compaction` 无校验意义的 `continuity:<sha256-16>` 标签（[`projection.py`](plugins/compaction/projection.py)）；保留 `core/storage/continuations.py` `_read_parent_closed_child_seqs_locked` 以兼容缺少 `child_sequence` 的历史事件；保留 `goal` 的 `role="user"` 提示（用户提供的目标数据，非 system 指令）。
-- [ ] **收口分层泄漏与评估巨型门面**：
-  - 理清 `tui/`（`stream_handlers.py`、`local_client.py`、`operations.py`、`events.py`、`completion.py`、`shell_completion.py`、`artifact_viewer.py`、`artifact_actions.py`）对 `core/` 与 `capabilities/` 的直接依赖，以及 `transport/`（`rpc.py:15`、`projection.py:105-107`）对 `capabilities/` 的直接引用。
-  - 评估 `Core`（887L 中 73/86 方法为单行转发）与多层 mixin 链（`core/delegation/` 7 层 3,344L、`core/plugins/` 6 层 2,721L、`core/services/` 9-mixin 2,062L、`plugins/mcp/` 4-mixin）。
-- [ ] **插件状态/配置单源化与默认集瘦身**：详见 [`plugins/TODO.md`](plugins/TODO.md#batch-n-契约统一与人体工学收紧)（Pydantic 单源 `StateSchema` + `parse_plugin_config`、`skills` 双重 `enabled` 开关、`skills` `cache_scope` 拆段、`loop_guard` 去轮询、默认工具 `deferred=True` 扩充、评估 `find`/`goal`/`todo`/`plan` 边界与 `BUNDLED_PLUGIN_IDS` 默认集合）。
+- [x] **分层依赖与门面评估（已核查，保持边界）**：
+  - `AGENTS.md` 允许外层产品适配层（`transport/`、`tui/`）直接依赖 `core/` 与 `capabilities/`；`sdk/` 与 `core/` 的内向约束仍由 `tests/unit/sdk/test_sdk_direction.py` 强制校验。
+  - `core/delegation/`、`core/plugins/`、`core/services/` 及 `plugins/mcp/` 现有 mixin/转发层已承载授权、事务、租约与世代隔离，暂不做无 bug 驱动的大规模重写。
+- [x] **插件状态/配置与契约核查**：详见 [`plugins/TODO.md`](plugins/TODO.md#batch-n-契约统一与人体工学收紧)（`parse_plugin_config` 已全覆盖、`ask` 描述与 `/compact focus` 已补齐、`ast_grep_replace` 已统一 `summarize_diff`；`skills` 默认 `enabled=False` 属显式信任开关，`StateSchema` Pydantic 化、`deferred=True` 扩充与参数重命名保留待明确需求/基准驱动）。
 
 #### N1 · 插件加载、子 Agent 与进程生命周期收敛
 
@@ -135,7 +135,7 @@ Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 
 
 - [x] **整理子会话的创建和恢复**：已核查 [`spawn`](core/delegation/_spawn.py)（在 `8908e32` 收缩后）：确定性 `keyed_child_id` 已哈希 `parent_session_id`，不再有分叉绑定回退扫描；保留根授权、预算与工作区隔离。
 - [x] **统一子任务完成结果的读取**：已核查 [`_outcomes.py`](core/delegation/_outcomes.py)、[`_delivery.py`](core/delegation/_delivery.py) 与 [`_recovery.py`](core/delegation/_recovery.py)：均以持久事件/续接表为唯一事实源，`_child_finished` 仅作进程内唤醒与缓存。
-- [ ] **清理只做转发的接口和继承层**。逐个核对 [delegation](core/delegation/)、[plugins](core/plugins/) 和 [services](core/services/) 的调用方。将并发策略、进度心跳和结果展示留在插件，保留 Core 中有事务、权限、租约或回退约束的入口。用调用路径和实际删除的重复逻辑验证收益。
+- [x] **清理只做转发的接口和继承层（已核查，保持边界）**。已核查 [`delegation`](core/delegation/)、[`plugins`](core/plugins/) 与 [`services`](core/services/)：并发策略/心跳/展示已收敛至插件（`JOIN_SLICE_SECONDS` 已移除），Core 入口保留事务、权限、租约与世代隔离边界，暂不拆分无实质重复的 mixin 层。
 - [x] **评估服务进程职责下放**：核查 LSP（`lsp/owner.py` 已懒启动）与 MCP（`ManagedMcpManager` 已改懒启动）后确认：Core 保留 `spawn_service_process` 的只读/沙箱/租约与世代退出回收边界，下放启动权需新增同等复杂的授权转发层，故**保留现有边界**。
 
 设计参考见 [Neovim 原生包加载](https://github.com/neovim/neovim/blob/master/runtime/doc/pack.txt)、[Pi 扩展工厂](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/extensions/loader.ts)与 [Pi 重载流程](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/core/agent-session.ts)。
@@ -143,10 +143,10 @@ Linux、CPython 3.14.10 同机交替运行 `2b3afe6a` 与 `3c4d32c8`（预热 1 
 ### N2 · 高价值体验补齐
 
 - [x] **状态栏常驻上下文水位与缓存命中率**：[`statusline.py`](tui/statusline.py) 与 [`model_usage.py`](projections/model_usage.py) / [`HeadHydration`](sdk/_client_frames.py) 已常驻 `ctx%` 与可选 `cache%`。
-- [ ] **一键本轮 Diff 浮层（`/diff` / `Alt+D`）**：基于既有 `snapshots` 展示上一轮改动彩色 unified diff 与单文件回滚。
-- [ ] **统一 Diff payload 契约**：补齐 `range_edit`、`ast_grep_replace`、`lsp_apply` 的 diff 输出（与 `edit` 正文内联精简 diff），打通 TUI diff card、`/copy` 与 `/export`。
-- [ ] **补齐 `shell_exec` 失败诊断与 `.voidcode/agents` 发现**：详见 [`plugins/TODO.md`](plugins/TODO.md#batch-n-契约统一与人体工学收紧)。
-- [ ] **补齐 `InteractiveApproval` / `InteractiveAsk` / `InteractiveForm` / `/effort` picker / 思考过程展开**：详见 [`tui/TODO.md`](tui/TODO.md#batch-n-真实缺陷与交互收紧)。
+- [ ] **一键本轮 Diff 浮层（`/diff` / `Alt+D`）**：暂缓；`snapshots` 已提供 `/snapshots`、`snapshots.preview`、`snapshots.restore`，独立实时 diff 浮层需额外读取 CAS pre-image 并处理二进制/截断/冲突策略，待明确需求再议。
+- [x] **统一 Diff payload 契约（`edit` / `range_edit` / `ast_grep_replace`）**：[`ast_grep/replace_tool.py`](plugins/ast_grep/replace_tool.py) 已复用 [`summarize_diff`](capabilities/files/paths.py) 输出 `diff`/`additions`/`deletions`，[`tui/_diff_render.py`](tui/_diff_render.py) 已按形状渲染单文件与多文件 `files[]` diff card（`lsp_apply` 暂未产出前后文本 diff）。
+- [x] **补齐 `shell_exec` 失败诊断与 `.voidcode/agents` 发现**：详见 [`plugins/TODO.md`](plugins/TODO.md#batch-n-契约统一与人体工学收紧)。
+- [x] **补齐 `InteractiveApproval` / `InteractiveAsk` / `InteractiveForm` / `/effort` picker**：详见 [`tui/TODO.md`](tui/TODO.md#batch-n-真实缺陷与交互收紧)（思考过程展开切换等可选增强见同文档暂缓说明）。
 
 ## 架构保留边界（暂不动）
 

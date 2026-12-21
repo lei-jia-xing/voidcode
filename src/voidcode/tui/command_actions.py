@@ -166,10 +166,18 @@ class CommandCoordinator:
                 sessions.change_session_archive(target.strip() or app.state.session_id, archived=verb == "archive")
             elif verb == "prune-plan":
                 sessions.show_prune_plan(target.strip() or app.state.session_id)
-            elif verb == "search" and target.strip():
-                sessions.search_sessions(target.strip())
-            elif arg_str.startswith("?") and arg_str[1:].strip():
-                sessions.search_sessions(arg_str[1:].strip())
+            elif verb == "search":
+                query = target.strip()
+                if not query:
+                    app.terminal.commit_rows([app.styles.fg("error", "Usage: /session search <query>")])
+                else:
+                    sessions.search_sessions(query)
+            elif arg_str.startswith("?"):
+                query = arg_str[1:].strip()
+                if not query:
+                    app.terminal.commit_rows([app.styles.fg("error", "Usage: /session search <query>")])
+                else:
+                    sessions.search_sessions(query)
             elif arg_str == "--include-archived":
                 app._show_sessions(include_archived=True)
             elif arg_str:
@@ -226,6 +234,7 @@ class CommandCoordinator:
         )
         choices["rewind"] = (("last", "Fork back to before your latest prompt"),)
         choices["session"] = (
+            ("search", "Full-text search across session transcripts"),
             ("archive", "Archive the current branch or a root session ID"),
             ("unarchive", "Restore the current branch or a root session ID"),
             ("prune-plan", "Preview pruning and show blockers for an archived branch"),

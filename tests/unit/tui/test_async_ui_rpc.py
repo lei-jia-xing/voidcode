@@ -147,6 +147,9 @@ def test_session_slash_controls_archive_browse_and_restore() -> None:
     assert app._dispatch_slash_command("/session unarchive s1")
     _settle(app)
     assert "Restored session branch s1" in _plain(terminal.committed)
+    assert app._dispatch_slash_command("/session search")
+    assert "Usage: /session search <query>" in _plain(terminal.committed)
+    assert any(opt == "search" for opt, _desc in app._commands.local_argument_choices()["session"])
 
 
 def test_create_session_returns_before_the_rpc_and_switches_afterward(monkeypatch) -> None:

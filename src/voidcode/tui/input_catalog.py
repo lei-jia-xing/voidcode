@@ -21,7 +21,9 @@ class TuiControl:
 
 _TUI_CONTROLS = (
     TuiControl(
-        "session", "session [id|--include-archived|archive [id]|unarchive [id]|prune-plan [id]]", "Browse, switch, or manage archived sessions."
+        "session",
+        "session [id|--include-archived|search <query>|archive [id]|unarchive [id]|prune-plan [id]]",
+        "Browse, search, switch, or manage archived sessions.",
     ),
     TuiControl("new", "new", "Create a new session."),
     TuiControl("rewind", "rewind [turn|last]", "Fork back to before a prior user message."),

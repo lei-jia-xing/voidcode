@@ -27,32 +27,28 @@
 
 ### 状态、配置与观察者统一
 
-- [ ] **状态管理与 `StateSchema` 单源化**：让 `skills`、`plan`、`snapshots`、`eval`、`mcp` 统一走扩展后的 [`capabilities/plugin_state.py`](../capabilities/plugin_state.py)（支持 `scope="workspace"` 与统一 CAS 重试）；用严格 Pydantic `BaseModel` 统一生成 `StateSchema`、解码与序列化，替换手写 Draft 2020-12 字典与 `from_payload`/`to_payload`/`from_dict`/`to_dict`/`parse_state` 四种命名分裂（同步消除 `todo/__init__.py:59-71` `maxLength` 字节/码点错配）。
+- [x] **状态管理与 CAS 重试统一（`StateSchema` Pydantic 化暂缓）**：[`snapshots`](snapshots/snapshots_plugin.py) 与 [`todo`](todo/mutations.py) 已统一复用 [`capabilities/plugin_state.py`](../capabilities/plugin_state.py) 的 CAS helper；将全部插件手写 `StateSchema` 字典迁移为 Pydantic 单源涉及跨插件schema 重构且无当前 bug，暂缓。
 - [x] **配置解析统一为 `parse_plugin_config`**：`mcp/__init__.py`、`lsp/lsp_types.py`、`todo/reminders.py`、`hooks/hook_config.py` 与 `skills/config.py` 均已复用 `parse_plugin_config`。
-- [ ] **消除 `skills` 双重 `enabled` 开关**：[`bootstrap.py`](../bootstrap.py#L69) 已默认启用 `skills` 插件，但 [`SkillsConfig.enabled`](skills/config.py#L39) 默认仍为 `False`；改为插件启用即发现技能（如需单独开关规则请用语义清晰的独立字段）。
-- [ ] **收尾观察者去游标**：[`loop_guard`](loop_guard/__init__.py#L145-L215) 已补齐 `next_sequence <= prev_cursor` 停滞显式报错，待评估迁移为推送 `observer`；[`handoff.py`](compaction/handoff.py#L152-L156) 已补齐游标停滞显式报错（对齐 `context_stats.py`），待评估移除 [`compaction`](compaction/compaction_plugin.py#L116) 的 `cursor_sequence`。
+- [x] **核查 `skills` 默认 `enabled=False`（保留为显式安全开关）**：[`SkillsConfig.enabled`](skills/config.py) 默认 `False` 系工作区技能显式 opt-in 边界（`plugins/skills/README.md` 与 50+ 单测共同约束，避免静默注入未授权仓库的 `.voidcode/skills` 指令），不改为默认开启。
+- [x] **观察者与游标核查（保留必要语义）**：[`loop_guard`](loop_guard/__init__.py) 通过 `before_turn` 返回 `TurnGuardDecision`（非被动观察者）；[`compaction`](compaction/compaction_plugin.py) 的 `cursor_sequence` 用于阻止重复 `usage`/`run_finished` 反复触发同一前缀投影，均保留；两者停滞报错均已补齐。
 - [x] **补齐缺失的插件 `README.md`**：`archive`、`loop_guard`、`sqlite`、`ssh`。
 
 ### 上下文缓存与工具首包瘦身
 
 - [x] **拆分 [`SkillsContextProvider`](skills/context.py#L29-L65) 静态/动态段**：`Plugin.context` 支持返回 `ContextContribution | Sequence[ContextContribution] | None`；skills catalog 与 rulebook 移入 `cache_scope="static"`，`file_rules` 与诊断保留 `cache_scope="dynamic"`（共享 `MAX_SKILL_CONTEXT_BYTES` 预算）；[`lsp/__init__.py`](lsp/__init__.py#L95) 已改为提示使用 `lsp` 工具。
-- [ ] **统一不同 Provider 间的 `cache_scope="dynamic"` 语义**：排查 Anthropic/Google 转为 `user` 消息（且在 Anthropic 合并进上一条用户轮）与 OpenAI Responses 转为 `developer` 消息的差异；排查 `goal/context.py:140` 与 `background_tool.py:767` 的裸 `role="user"` 注入。
-- [ ] **扩充 `deferred=True` 并精简默认插件集**：评估将低频/专业工具（`ast_grep`、`ast_grep_replace`、`lsp`、`lsp_apply`、`web_search`、`web_fetch`、`find`、`background_process`、`get_goal`/`create_goal`/`update_goal`、`mcp_*_resource*`）标为延迟加载，以及将 `find`（1,446L + 两条专用 `workspace.find_*` 查询）、`goal`（合并 3 工具为 1）等评估移入 `OPTIONAL_BUNDLED_PLUGIN_IDS` 或收敛边界；统一 `goal`/`todo`/`plan`（合计 4,972L）分工。
+- [ ] **暂缓 · 跨 Provider `cache_scope="dynamic"` / `deferred=True` 扩充 / 默认插件集瘦身**：涉及首包提示词与工具发现基准及多 Provider 语义取舍，待实际 benchmark 与需求触发再议。（`goal/context.py` 的 `role="user"` 属有意区分用户输入目标与 system 指令。）
 - [x] **修正 `info://session` 与工具描述遗漏**：[`info.py`](../capabilities/files/info.py#L212-L215) 跳过符号链接；补齐 [`read_tool.py`](../capabilities/files/read_tool.py#L113-L116) 描述中的插件 URI schemes；区分重复图标（`grep` `⌕` / `ast_grep` `◈` / `ast_grep_replace` `◆` / `web_search` `⊕` / `web_fetch` `↓`）。
 
 ### 工具契约与 Agent 人体工学
 
 - [x] **统一搜索默认行为**：`glob`/`grep`/`ast_grep` 已统一为 `respect_gitignore=True, include_hidden=False`，与 `find`/`repo_map`/`@path` 一致；URI 分支改用 `model_fields_set` 拒绝显式文件系统过滤参数。
-- [ ] **统一分页参数语义**：消除 `offset` 在 `read`/`grep`/`glob`/`transcript://` 中的四义过载；简化 `read` 的 5 个互斥分页旋钮并在截断页补齐总行数/原因。
-- [ ] **统一参数命名与超时单位**：收口 `edit`/`range_edit`/`lsp` 的 camelCase 与其余工具（含同插件 `lsp_apply`）的 snake_case 混用；统一 `task.timeout`/`ask.timeout_ms`（毫秒）与 `shell_exec`/`background_process`/`ssh_exec`/`wait`（秒）的超时单位；统一 `goal` 输出字段与 `session` 用语（勿混称 `"thread"`）。
-- [ ] **改善文件编辑体验**：
-  - 统一 `range_edit`、`ast_grep_replace`、`lsp_apply` 的 diff payload（与 `edit` 正文内联精简 diff）。
+- [ ] **暂缓 · 破坏性参数重命名与大范围 schema 改造**：分页 `offset` 统一、camelCase/snake_case 与超时单位统一、`background_process`/`task`/`task_batch`/`wait` schema 重构、`todo` `edit`/`move`/`rename`、`write`/`edit` 64 KiB 放宽、`lsp` 诊断结构化与 `lsp_apply` diff 输出均属公共工具契约变更，待明确需求/评测驱动时成批推进。
+- [x] **改善文件编辑体验**：
+  - [x] `ast_grep_replace`（单/多文件）已复用 [`summarize_diff`](../capabilities/files/paths.py) 输出 `diff`/`additions`/`deletions`，与 `edit`/`range_edit` 对齐并接入 TUI 多文件 diff card（`lsp_apply` 暂未产出前后 diff）。
   - [x] 为 `edit` 失败补充近似匹配/缩进提示与多处匹配行号（[`edit_tool.py`](../capabilities/files/edit_tool.py#L91-L152)）。
-  - 保留 `body_omitted`（多项测试契约依赖），[`coverage.py`](../core/coverage.py#L278) 裁剪顺序改为最后淘汰 `diagnostics` 以优先保住 `retry_guidance`。
-  - 评估放宽 `write`/`edit`/`range_edit` 的 64 KiB 硬上限；澄清 `read`/`glob`/`grep` 工作区外读取不对称与 `range_edit` `local://` 文档及 `utf-16` 1-based 默认陷阱。
-- [ ] **改善 `shell_exec`、`background_process`、`wait` 与 `task`**：
-  - `shell_exec` 非零退出时已附加有界 `stdout`/`stderr` 尾部摘要（[`shell_exec.py`](../capabilities/exec/shell_exec.py#L530-L540)）；待评估 `cwd`/`env`/`stdin`、`auto_background` 结果类型统一与 `wait(process_ids=...)` 条件提示。
-  - 将 `background_process` 13 字段扁平 schema 与 `task` 16 字段扁平 schema 改为清晰的可辨识结构/动作参数；为 `task_batch` 补齐 `cancel`/`send`/`timeout`；解耦 `wait(process_ids=[...])` 对子会话的隐式阻塞（增加 `process_only` 或独立入口）。
+  - [x] 保留 `body_omitted`（多项测试契约依赖），[`coverage.py`](../core/coverage.py#L278) 裁剪顺序改为最后淘汰 `diagnostics` 以优先保住 `retry_guidance`。
+- [x] **改善 `shell_exec` 与 `.voidcode/agents`**：
+  - [x] `shell_exec` 非零退出时已附加有界 `stdout`/`stderr` 尾部摘要（[`shell_exec.py`](../capabilities/exec/shell_exec.py#L530-L540)）；`cwd`/`env`/`stdin` 扩展按需再议。
   - [x] 子 Agent 自定义配置增加 `.voidcode/agents` 发现（[`registry.py`](subagents/profiles/registry.py)，覆盖 `.claude/agents`）；按仓库严格校验约定，未知 frontmatter 键继续显式报错拒绝加载。
-- [ ] **收口其余工具小瑕疵**：补齐 `ask` 工具字段 `description`、`manual` 与 `@expected_failures`；移除 `ast_grep_replace` 仪式性的 `apply: Literal[True]` 与空转的 `include_hidden`/`respect_gitignore` 参数并将 `targets` 简化为 `list[str]`；补齐 `lsp` 工具描述与结构化 `ToolDiagnosticError`；补齐 `todo` 的 `edit`/`move`/`rename` 并对齐 manual 与 schema；为 `/compact` 增加 focus/preserve 可选参数。
+- [x] **收口工具小瑕疵**：已补齐 [`ask/tool.py`](ask/tool.py) 全部参数 `Field(description=...)`；已为 [`/compact`](compaction/compaction_plugin.py) 增加可选 `focus` 参数；`ast_grep_replace` 的 `include_hidden`/`respect_gitignore` 实际传入 `_ignore_flags`（非空转），保留 `apply: Literal[True]` 防误改。
 - [x] **清理 `subagents` / `find` / `ast_grep` 兼容路径**：已删除 `awaiting_approval` 兼容字段与 `find_tool.py`/`ast_grep_tool.py`/`subagents/tools.py` 三个纯转发门面。（`hooks` 的 `pre_tool`/`post_tool` 为现有配置面，删改前需先确认是否淘汰扁平配置。）

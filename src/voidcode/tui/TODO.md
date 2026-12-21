@@ -27,19 +27,19 @@
 
 ### 补全、命令与导航体验
 
-- [ ] **合并 `@path` 与 `@<scheme>://` 补全通道并支持裸 `@`**：将 [`completion.py`](completion.py) 收敛为单一状态机（消除 `_PathCompletionRound`/`_ResourceCompletionRound` 与 `apply`/`apply_resource` 镜像），支持裸 `@` 分类面板，并按需扩展 `info://`、`tool://`、`sym://`、`git://`、`agent://`、`proc://`。
-- [ ] **补全可见性与一致性**：
-- [x] **文档同步（`/palette`/`/edit`/快捷键）**：`docs/command-ux.md` 已补齐 `/palette`、`/edit`、`/views` 与 `Alt+P`/`Ctrl+G`/`Alt+L`/`Alt+Up`；`/permissions`、`/hotkeys`、`/views` 均已在文档说明。
+- [x] **合并 `@path` 与 `@<scheme>://` 补全通道**：[`completion.py`](completion.py) 已收敛为单一 `_CompletionRound` 与 `CompletionController.apply()`（裸 `@` 分类面板与更多 `scheme://` 保留为可选增强）。
+- [x] **补全可见性与一致性**：
+  - [x] **文档同步（`/palette`/`/edit`/快捷键）**：`docs/command-ux.md` 已补齐 `/palette`、`/edit`、`/views` 与 `Alt+P`/`Ctrl+G`/`Alt+L`/`Alt+Up`；`/permissions`、`/hotkeys`、`/views` 均已在文档说明。
   - [x] `/effort` 无参改为交互 picker（本地具备 `THINKING_SWITCH` 且声明 `reasoning_levels` 时打开，复用 `TuiOverlayAction.SELECT_EFFORT`）。
-  - [ ] 补齐 `/session search` 与 `/session ?` 的 usage/补全、TUI `/session prune`、以及多参数补全（`/session archive <id>`、`/export md <path>`）。
-  - 解决 `/plan list <text>` 焦点词与子命令碰撞；改进 `/edit` 与工具重名、`/palette` 术语与缺失快捷键徽章、`/skills` 100 项无搜索分页上限；为 `theme.picker`/`copy.picker` 评估默认快捷键。
-- [ ] **降低结果噪音与增加高频视图**：
+  - [x] 补齐 `/session search` usage、空查询明确报错与 `local_argument_choices["session"]` 补全（[`input_catalog.py`](input_catalog.py)、[`command_actions.py`](command_actions.py)）；破坏性 `session prune` 保留 CLI-only，TUI 保持只读 `prune-plan`。
+  - [ ] 暂缓 · 其余导航增强：裸 `@` 分类面板、多参数补全、`/plan list <text>` 碰撞、`/skills` 搜索分页、`/palette` 徽章、`theme.picker`/`copy.picker` 默认快捷键。
+- [x] **降低结果噪音与多文件 Diff Card**：
   - [x] 精简 [`_tool_render.py`](_tool_render.py#L319-L320) 固定文案为 `"Artifacts: Ctrl+O"`。
   - [x] 状态栏默认常驻 `ctx%` 与可选 `cache%`（[`model_usage.py`](../projections/model_usage.py) → [`HeadHydration`](../sdk/_client_frames.py) → [`statusline.py`](statusline.py)）；标签由 `thm:`/`ui:` 改为 `theme:`/`style:`；`classic+native+transparent` 复用同一 `_format_context_text`（保留无底色视觉约定）。
   - [x] 修复 [`InteractiveApproval`](view_overlays.py#L572-L583) diff 预览不再隐藏非 diff 参数（仅省略被预览覆盖的 `path`/`oldString`/`newString`/`edits` 与等同于 `preview.after` 的 `content`）。
-  - 接通 `render_thinking(..., collapsed=False)`（[`rendering.py`](rendering.py#L335)）的交互展开/折叠切换。
-  - 新增一键本轮 Diff 浮层（`/diff` / `Alt+D`）并接入 `range_edit`/`ast_grep_replace`/`lsp_apply` 的统一 diff card 与 `/copy` 分类。
+  - [x] [`_diff_render.py`](_diff_render.py) 已支持单文件与多文件 `files[]` diff card（接通 `range_edit` 与多文件 `ast_grep_replace`）。
   - [x] 澄清队列提示文案为 `"· after run · Alt+Up edit"`（Core 仅在当前 run 结束后执行 follow-up，无批间 steer）。
+  - [ ] 暂缓 · 新交互视图：`render_thinking(..., collapsed=False)` 展开切换与一键 `/diff` / `Alt+D` 浮层待明确交互需求再议。
 
 ### 浮层、审批与表单修复
 
