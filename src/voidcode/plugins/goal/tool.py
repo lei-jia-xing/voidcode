@@ -51,6 +51,7 @@ class GetGoalTool(PydanticTool[NoArguments]):
         description=("Get the current goal for this thread, including status, budgets, token and elapsed-time usage, and remaining token budget."),
         effects=frozenset({ToolEffect.READ}),
         replay_policy="safe",
+        deferred=True,
     )
 
     def invoke_args(self, args: NoArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:
@@ -87,6 +88,7 @@ class CreateGoalTool(PydanticTool[_CreateGoalArgs]):
         ),
         effects=frozenset({ToolEffect.SESSION}),
         replay_policy="never",
+        deferred=True,
     )
 
     def invoke_args(self, args: _CreateGoalArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:

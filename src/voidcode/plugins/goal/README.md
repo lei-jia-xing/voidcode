@@ -4,8 +4,8 @@ Autonomous pursuit of one user objective per session: windowed token accounting,
 
 ## Surface
 
-- Tool `get_goal` (`READ`, safe): current goal state, budgets, token/elapsed usage, remaining budget.
-- Tool `create_goal` (`SESSION`, never replayed): create a goal; refused while an unfinished goal exists. Objectives must be non-empty; the tool imposes no objective-length rejection.
+- Tool `get_goal` (`READ`, safe, `deferred=True`): current goal state, budgets, token/elapsed usage, remaining budget.
+- Tool `create_goal` (`SESSION`, never replayed, `deferred=True`): create a goal; refused while an unfinished goal exists. Objectives must be non-empty; the tool imposes no objective-length rejection.
 - Tool `update_goal` (`SESSION`, never replayed): mark the goal `complete`, or propose `blocked` (accepted only on the third distinct logical turn; attempts 1–2 fail while staging the count). Pause/resume/limited transitions are user/system-controlled, not model tools. `complete` is accepted from any non-complete status; `blocked` is accepted from `active`, `usage-limited`, or `budget-limited`, refused from `paused`/`complete`, and repeating the current status is idempotent with no duplicate event.
 - `/goal` opens a creation form when empty, otherwise shows details and applicable Edit, Pause, Resume, Replace, and Clear actions. `/goal` then Tab shows subcommands with usage and explanations. Edit and Replace forms refuse a changed goal identity or status.
 - The same operations retain their catalog IDs: `goal` and `goal.load_objective` are read-only; `goal.set`, `goal.edit`, `goal.pause`, `goal.resume`, and `goal.clear` mutate session state. A non-user replacement of an unfinished goal still requires confirmation. A finite edit needs known closed-window spend; `token_budget=null` uncaps. Clear does not require an extra confirmation.

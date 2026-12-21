@@ -22,8 +22,8 @@
 
 - [x] **移除死提示 `/show`**：[`_tool_render.py`](_tool_render.py#L108) 参数截断时不再提示不存在的 `/show {"events":true}`。
 - [x] **修正 `/rewind` 报错中的中止快捷键**：[`session_actions.py`](session_actions.py#L423)（及 `:497`、`:626`）改为提示 `Esc`；并在 [`controllers.py`](controllers.py#L251) `/hotkeys` 中补齐 `Esc` 取消 run 或关闭浮层。
-- [x] **修复 CLI epilog 失效示例与 `docs/command-ux.md` 漂移**：[`_cli_schema.py`](../_cli_schema.py#L576) 改为 `goal.set`，同步修正 `docs/command-ux.md` 中 `entry=None` 的子命令与 `goal/commands.py` 路径。（统一 CLI 根入口与 `run` 默认会话语义、`-s` 别名及 `--expected-revision` metavar 仍保留为后续项。）
-- [x] **修复 `/export md` 丢弃 `read` 输出与转义漏洞**：[`output_reuse.py`](output_reuse.py#L162-L163) 在 `presentation=""` 时回退 `output.text`，新增动态反引号围栏 `_markdown_fence` 并转义 `</details>`。（统一 `/export` 参数补全与扩展名猜测仍保留为后续项。）
+- [x] **修复 CLI epilog 失效示例与 `docs/command-ux.md` 漂移**：[`_cli_schema.py`](../_cli_schema.py#L570) 改为 `goal.set`，统一 `--expected-revision` metavar 为 `ID`（`-s` 别名已同时覆盖根入口与 `run`；根入口附着最新/新建会话，`run` 默认新建会话以保持脚本隔离），同步修正 `docs/command-ux.md` 中 `entry=None` 的子命令与 `goal/commands.py` 路径。
+- [x] **修复 `/export md` 丢弃 `read` 输出与转义漏洞，并对齐用法字符串**：[`output_reuse.py`](output_reuse.py#L162-L163) 在 `presentation=""` 时回退 `output.text`，新增动态反引号围栏 `_markdown_fence` 并转义 `</details>`；`parse_export_args` 已支持 `.jsonl`/`.md`/`.markdown` 扩展名推断，[`input_catalog.py`](input_catalog.py#L40) 与 [`docs/command-ux.md`](../../../docs/command-ux.md#L64) 已对齐为 `[md|markdown|jsonl] [path]`，[`command_actions.py`](command_actions.py#L231) 补全 `markdown`/`jsonl`。
 
 ### 补全、命令与导航体验
 

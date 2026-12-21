@@ -37,7 +37,7 @@ _TUI_CONTROLS = (
     TuiControl("views", "views [owner.name]", "Inspect all admitted plugin views for this session.", slash_visible=False),
     TuiControl("trace", "trace", "Inspect span timing, TTFT, token speed, cost, and truncation metrics."),
     TuiControl("copy", "copy", "Browse and copy code blocks, diffs, or replies to clipboard."),
-    TuiControl("export", "export [md|jsonl] [path]", "Export session transcript to Markdown or JSONL."),
+    TuiControl("export", "export [md|markdown|jsonl] [path]", "Export session transcript to Markdown or JSONL."),
     TuiControl("quit", "quit", "Exit the TUI."),
 )
 

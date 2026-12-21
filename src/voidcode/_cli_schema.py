@@ -626,7 +626,7 @@ CLI_SPEC = CliCommand(
                     ),
                     options=(
                         CliOption(("--values",), metavar="JSON", default="{}", help="Answers JSON dictionary (default: {})"),
-                        CliOption(("--expected-revision",), metavar="REVISION", required=True, help="Expected capability revision"),
+                        CliOption(("--expected-revision",), metavar="ID", required=True, help="Expected capability revision"),
                     ),
                 ),
                 CliCommand(
@@ -637,7 +637,7 @@ CLI_SPEC = CliCommand(
                         CliPositional("session_id", metavar="SESSION", help="Session with the parked ask"),
                         CliPositional("request_id", metavar="REQUEST", help="Parked ask request id"),
                     ),
-                    options=(CliOption(("--expected-revision",), metavar="REVISION", required=True, help="Expected capability revision"),),
+                    options=(CliOption(("--expected-revision",), metavar="ID", required=True, help="Expected capability revision"),),
                 ),
                 CliCommand(
                     name="approval-policies",
