@@ -521,6 +521,13 @@ class ForegroundCompositionManager:
                     if still_active:
                         self._host.wait_for_commit(generation, 0.25)
                         continue
+                # Re-check after confirming worker/action quiescence: a commit between the
+                # earlier reads and the worker check may have resumed WAITING -> RUNNING
+                # or parked a newer composition checkpoint.
+                latest_session = store.session(session_id)
+                latest_checkpoint = store.checkpoint(session_id)
+                if latest_session.status is SessionStatus.RUNNING or latest_checkpoint != checkpoint:
+                    continue
                 break
             break
         return self._committed_session_result(session_id, fallback=result)

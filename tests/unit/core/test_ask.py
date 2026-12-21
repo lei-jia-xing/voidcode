@@ -22,9 +22,9 @@ from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
-from voidcode.core.engine import Core
+from voidcode.core.engine import Core, CoreResult
 from voidcode.core.events import EventType
-from voidcode.core.storage.store import SessionStatus
+from voidcode.core.storage.store import CheckpointKind, ContinuationStatus, SessionStatus
 from voidcode.sdk._ask_models import AskRequest
 from voidcode.sdk._ask_validation import (
     AskError,
@@ -609,6 +609,48 @@ def test_await_foreground_composition_waits_for_final_resumed_result(tmp_path: P
             assert settled.pending_composition is None
 
 
+def test_await_result_retries_when_session_resumes_between_checks() -> None:
+    from types import SimpleNamespace
+
+    from voidcode.core.engine.foreground_composition import ForegroundCompositionManager
+
+    waiting_session = SimpleNamespace(status=SessionStatus.WAITING, run_id="r1")
+    running_session = SimpleNamespace(status=SessionStatus.RUNNING, run_id="r1")
+    done_session = SimpleNamespace(session_id="s", status=SessionStatus.COMPLETED, run_id="r1", last_event_sequence=0)
+    waiting_cp = SimpleNamespace(kind=CheckpointKind.APPROVAL_WAIT, payload={"composition_id": "comp-1"})
+    done_cp = SimpleNamespace(kind=CheckpointKind.TERMINAL, payload={})
+    # First read sees WAITING; second read (after has_active_workers=False) sees RUNNING;
+    # next loop sees COMPLETED.
+    sessions = iter([waiting_session, running_session, done_session, done_session])
+    checkpoints = iter([waiting_cp, waiting_cp, done_cp, done_cp])
+    store = SimpleNamespace(
+        session=lambda _sid: next(sessions),
+        checkpoint=lambda _sid: next(checkpoints),
+        background_action=lambda _cid: SimpleNamespace(status=ContinuationStatus.COMPLETED),
+        events=lambda _sid: (),
+    )
+    host = SimpleNamespace(
+        closed=False,
+        commit_generation=0,
+        revision_id="rev-1",
+        store=store,
+        background=SimpleNamespace(has_active_workers=lambda: False),
+        wait_for_commit=lambda _gen, _timeout: 0,
+    )
+    manager = ForegroundCompositionManager(host)  # type: ignore[arg-type]
+    parked = CoreResult(
+        session_id="s",
+        run_id="r1",
+        revision_id="rev-1",
+        status=SessionStatus.WAITING,
+        output=None,
+        error=None,
+        pending_composition={"composition_id": "comp-1"},
+    )
+    settled = manager.await_result(parked)
+    assert settled.status is SessionStatus.COMPLETED
+
+
 def test_shutdown_waits_for_the_adopted_composition_to_finish(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from voidcode.core.engine import foreground_composition
 
@@ -842,10 +884,20 @@ def test_foreground_nested_approval_cancel_settles_composition(tmp_path: Path) -
                 )
 
             wait_for(lambda: nested_approval() is not None, what="foreground nested approval")
+
             # The approval event lands before the driver commits its WAITING park;
             # cancelling inside that window loses the settle CAS to the parking
             # commit and reports False ("moved on"), so wait for the park itself.
-            wait_for(lambda: core.session("s").status is SessionStatus.WAITING, what="nested approval parked")
+            def nested_approval_parked() -> bool:
+                cp = core.store.checkpoint("s")
+                return (
+                    core.session("s").status is SessionStatus.WAITING
+                    and cp is not None
+                    and cp.kind is not CheckpointKind.TERMINAL
+                    and cp.payload.get("approval_sequence") is not None
+                )
+
+            wait_for(nested_approval_parked, what="nested approval parked")
             approval = nested_approval()
             assert approval is not None
             request_id = str(approval.payload["request_id"])

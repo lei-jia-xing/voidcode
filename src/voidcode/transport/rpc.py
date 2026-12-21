@@ -336,9 +336,13 @@ class RpcConnection:
             self.closed = True
             # Only connection-owned subscriptions and I/O are cancelled. Core calls
             # survive a lost connection and remain tracked by the application's lifespan.
+            had_subscriptions = bool(self.subscriptions)
             tasks = [sender, receiver, *(task for task, _ready in self.subscriptions.values())]
             for task in tasks:
                 task.cancel()
+            if had_subscriptions:
+                # Wake threads blocked in core.wait_for_commit; asyncio.to_thread cannot interrupt them.
+                self.core.notify_commit()
             await asyncio.gather(*tasks, return_exceptions=True)
             self.subscriptions.clear()
 
@@ -436,6 +440,7 @@ class RpcConnection:
                 entry = self.subscriptions.pop(params.subscription_id, None)
                 if entry:
                     entry[0].cancel()
+                    self.core.notify_commit()
                     await asyncio.gather(entry[0], return_exceptions=True)
                 result = {"removed": entry is not None or starting is not None}
             else:
