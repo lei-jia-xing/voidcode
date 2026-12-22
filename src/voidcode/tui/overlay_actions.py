@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Literal
@@ -64,11 +65,58 @@ if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
 
 
+_COMMAND_DEDUP_SECONDS = 5.0
+
+
+def _clean_command_error(error: str) -> str:
+    """Strip redundant raw exception-class prefixes from surfaced command errors."""
+    return error.removeprefix("ValueError: ")
+
+
+def _prune_dedup_cache[K](cache: dict[K, float], now: float) -> None:
+    expired = [key for key, seen_at in cache.items() if now - seen_at > _COMMAND_DEDUP_SECONDS]
+    for key in expired:
+        del cache[key]
+
+
 class OverlayCoordinator:
     """Coordinate approvals, confirmations, interactive asks, overlay key handling, and async invocations."""
 
     def __init__(self, app: CoreTuiApp) -> None:
         self._app = app
+        self._dedup_lock = threading.Lock()
+        self._seen_command_errors: dict[tuple[str, str], float] = {}
+        self._pending_overlay_commands: dict[str, float] = {}
+
+    def claim_command_error(self, name: str, error: str) -> bool:
+        """Return True on the first render of ``(name, error)`` within the dedup window."""
+        now = time.monotonic()
+        key = (name, _clean_command_error(error).strip())
+        with self._dedup_lock:
+            _prune_dedup_cache(self._seen_command_errors, now)
+            if key in self._seen_command_errors:
+                return False
+            self._seen_command_errors[key] = now
+            return True
+
+    def mark_overlay_command(self, name: str) -> None:
+        """Record that this client invoked ``name`` so its overlay replaces duplicate scrollback."""
+        now = time.monotonic()
+        with self._dedup_lock:
+            _prune_dedup_cache(self._pending_overlay_commands, now)
+            self._pending_overlay_commands[name] = now
+
+    def clear_overlay_command(self, name: str) -> None:
+        """Release a pending overlay marker when an invocation ends without an overlay."""
+        with self._dedup_lock:
+            self._pending_overlay_commands.pop(name, None)
+
+    def consume_overlay_command(self, name: str) -> bool:
+        """Consume a recent local dispatch marker for ``name`` when a live presentation arrives."""
+        now = time.monotonic()
+        with self._dedup_lock:
+            seen_at = self._pending_overlay_commands.pop(name, None)
+        return seen_at is not None and now - seen_at <= _COMMAND_DEDUP_SECONDS
 
     def apply_gate_change(self, change: GateChange) -> None:
         """Fold one typed gate change and apply its explicit overlay transition."""
@@ -109,8 +157,15 @@ class OverlayCoordinator:
                 app.status_line = "Interactive ask required"
             return
         if isinstance(change, GateDecided):
+            had_approval = app.state.overlays.approval is not None and app.state.overlays.approval.request_id == change.request_id
             if app.state.overlays.decide(change.request_id):
                 self.present_queued_confirmation()
+            elif had_approval and (active := app.state.overlays.active) is not None:
+                if app.state.live_input is not None and app.state.live_input.source is active:
+                    app.state.live_refresh_at = time.monotonic()
+                elif isinstance(active, (InteractivePalette, InteractiveCopyPicker, InteractiveModelPicker)):
+                    app.state.overlays.clear_active()
+                    self.present_queued_confirmation()
             return
         if isinstance(change, ActivationCommitted):
             app.state.overlays.clear_approval()
@@ -557,18 +612,25 @@ class OverlayCoordinator:
                     expected_revision=revision,
                 )
             except Exception as exc:
-                self._notify_client_failure(
-                    exc,
-                    upgrade_label=f"/{shown}",
-                    failure_label=f"/{shown} failed",
-                    session_id=session_id,
-                    generation=generation,
-                )
+                self.clear_overlay_command(name)
+                if isinstance(exc, CoreClientError) and exc.code == "upgrade_pending":
+                    app._streams.upgrade_pending_notice(f"/{shown}", session_id=session_id, generation=generation)
+                else:
+                    detail = _clean_command_error(str(exc))
+                    if self.claim_command_error(name, detail):
+                        app._streams.queue_notice(
+                            f"/{shown} failed: {detail}",
+                            tone="error",
+                            session_id=session_id,
+                            generation=generation,
+                        )
                 finish("error")
                 if submit_key is not None:
                     app.event_queue.put(events.DecisionDoneEvent(request_id=submit_key, session_id=session_id, generation=generation))
                 return
             status = res.status
+            if not (status == "ok" and res.presentation is not None and res.presentation.view_type in ("markdown", "ui")):
+                self.clear_overlay_command(name)
             if status == "pending_confirmation":
                 confirmation = res.confirmation
                 if confirmation is not None:
@@ -576,12 +638,14 @@ class OverlayCoordinator:
                         events.ConfirmationEvent(confirmation=confirmation, revision_id=revision, session_id=session_id, generation=generation)
                     )
             elif status == "error":
-                app._streams.queue_notice(
-                    f"/{shown} failed: {res.error or 'error'}",
-                    tone="error",
-                    session_id=session_id,
-                    generation=generation,
-                )
+                detail = _clean_command_error(res.error or "error")
+                if self.claim_command_error(name, detail):
+                    app._streams.queue_notice(
+                        f"/{shown} failed: {detail}",
+                        tone="error",
+                        session_id=session_id,
+                        generation=generation,
+                    )
             # An error notice already owns the failure text; a plugin/run result
             # is already projected by its durable event. Only the core read
             # receipt has no other display path.
@@ -626,8 +690,10 @@ class OverlayCoordinator:
                     )
                 )
 
+        self.mark_overlay_command(name)
         app._streams.mark_command_active()
         if app._work.submit("CoreInvoke", worker) is None:
+            self.clear_overlay_command(name)
             app._streams.mark_command_finished()
 
     def cancel_active_run(self) -> None:

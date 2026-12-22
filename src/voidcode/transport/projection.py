@@ -103,7 +103,7 @@ def model_payload(*, raw: str | None, configured_effort: str | int | None) -> di
     ``supports_reasoning_off``. ``reasoning_effort`` is the configured level
     clamped to them. Unknown/non-reasoning/unset/numeric configs hide the effort.
     """
-    from voidcode.capabilities.providers.native.model_catalog import static_catalog_metadata
+    from voidcode.capabilities.providers.native.model_catalog import resolve_catalog_key, static_catalog_metadata
     from voidcode.capabilities.providers.native.reasoning_effort import CANONICAL_EFFORTS, clamp_effort_to_supported, normalize_reasoning_effort
     from voidcode.capabilities.providers.native.thinking_rules import thinking_rule_for
 
@@ -125,7 +125,9 @@ def model_payload(*, raw: str | None, configured_effort: str | int | None) -> di
             if row_levels:
                 levels = [level for level in CANONICAL_EFFORTS if level in row_levels]
             elif metadata.supports_thinking_budget is True:
-                budgets = thinking_rule_for(provider, model).budgets
+                resolved_key = resolve_catalog_key(provider, model)
+                rule_provider, rule_model = resolved_key if resolved_key is not None else (provider, model)
+                budgets = thinking_rule_for(rule_provider, rule_model).budgets
                 levels = [level for level in CANONICAL_EFFORTS if level in budgets]
             if levels and metadata.supports_reasoning_off is True:
                 levels = ["off", *levels]

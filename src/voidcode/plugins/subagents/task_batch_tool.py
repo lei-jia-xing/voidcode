@@ -7,7 +7,6 @@ from typing import ClassVar
 from uuid import uuid4
 
 from voidcode.capabilities.agent_queries import AgentDefinition
-from voidcode.capabilities.prompts import load_prompt
 from voidcode.capabilities.worktrees import WorktreeRecord
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
@@ -41,7 +40,13 @@ from .worktrees import (
     _worktree_changes,
 )
 
-TASK_BATCH_DESCRIPTION = load_prompt(__package__, "prompts/task_batch_tool.md")
+TASK_BATCH_DESCRIPTION = (
+    "Dispatch 1-100 independent background children under one group.\n"
+    "- Each item requires prompt (optional label, subagent_type, tool_allowlist, "
+    "max_steps for initial run only — not a lifetime cap, result_schema, isolate).\n"
+    "- context prepends shared background on spawn only; partial=true reports created and failed items (no auto-retry/cancel).\n"
+    '- Completions arrive automatically (use wait for undelivered results), or pass operation="output" with parallel_group_id.'
+)
 
 
 class TaskBatchTool(PydanticTool[BatchArgsModel]):
@@ -62,46 +67,37 @@ class TaskBatchTool(PydanticTool[BatchArgsModel]):
                     "type": "array",
                     "minItems": 1,
                     "maxItems": MAX_BATCH_SIZE,
-                    "description": "Independent child requests; all children start in the background under one fresh group.",
+                    "description": "Independent background child specs.",
                     "items": {
                         "type": "object",
                         "additionalProperties": False,
                         "properties": {
-                            "prompt": {"type": "string", "minLength": 1, "description": "Full delegated task prompt for this child session."},
-                            "label": {"type": "string", "description": "Optional short delegation label."},
+                            "prompt": {"type": "string", "minLength": 1, "description": "Child task prompt."},
+                            "label": {"type": "string", "description": "Short label."},
                             "subagent_type": {
                                 "type": "string",
                                 "minLength": 1,
-                                "description": (
-                                    "Optional child profile id (builtin or workspace custom); this child runs that "
-                                    "profile's prompt text, tools, and read-only stance. Unknown ids fail that item."
-                                ),
+                                "description": "Child profile id (builtin or custom).",
                             },
                             "tool_allowlist": {
                                 "type": "array",
                                 "minItems": 1,
                                 "items": {"type": "string", "minLength": 1},
-                                "description": "Optional tool names this child may use; never wider than your own scope.",
+                                "description": "Subset of your tools allowed for this child.",
                             },
                             "max_steps": {
                                 "type": "integer",
                                 "minimum": 1,
-                                "description": ("Optional provider-turn cap for this item's initial run; it is not a child-session lifetime cap."),
+                                "description": "Turn cap for this item's initial run only.",
                             },
                             "result_schema": {
                                 "type": "object",
-                                "description": (
-                                    "Optional JSON Schema (one JSON object) this child's final result must match; "
-                                    "reads report validated data or a parse_error — never a guess."
-                                ),
+                                "description": "JSON Schema object the child's final result must match.",
                             },
                             "isolate": {
                                 "type": "boolean",
                                 "default": False,
-                                "description": (
-                                    "true runs this child in an isolated temporary git worktree outside the workspace "
-                                    "and merges clean changes back on completion."
-                                ),
+                                "description": "Run in an isolated git worktree; merge on settle.",
                             },
                         },
                         "required": ["prompt"],
@@ -110,19 +106,16 @@ class TaskBatchTool(PydanticTool[BatchArgsModel]):
                 "operation": {
                     "type": "string",
                     "enum": list(_BATCH_OPERATIONS),
-                    "description": "output reads a group this session started instead of spawning one.",
+                    "description": "output reads an existing group.",
                 },
                 "parallel_group_id": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Group id returned by an earlier task_batch call.",
+                    "description": "Group id from task_batch spawn.",
                 },
                 "context": {
                     "type": "string",
-                    "description": (
-                        "Optional shared background for a spawn, merged into every item prompt under "
-                        "fixed labels; absent or blank leaves item prompts unchanged."
-                    ),
+                    "description": "Shared background merged into every item prompt on spawn.",
                 },
             },
             "required": [],

@@ -98,7 +98,7 @@ def test_state_gc_reclaims_a_reference_after_its_branch_is_pruned(tmp_path: Path
 def test_state_gc_requires_evidence_for_a_nonempty_artifact_store(tmp_path: Path) -> None:
     artifacts = ArtifactStore(tmp_path / "artifacts")
     digest = _artifact(artifacts, b"data without a database")
-    with pytest.raises(RuntimeError, match="database does not exist"):
+    with pytest.raises(FileNotFoundError, match="database does not exist"):
         collect_state_garbage(tmp_path, apply=True)
     assert (artifacts.root / digest).is_file()
 

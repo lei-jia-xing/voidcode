@@ -41,11 +41,13 @@ class ComposerRendering:
     """Status dock, frame rules, wrapped input rows, and popup rows."""
 
     def _prompt_gutter(self: Composer) -> str:
+        frame = _FRAMES[self._style]
         parts: list[str] = []
         if self.input_label:
             parts.append(self._styles.fg(self.input_label_slot, f"{self.input_label} "))
         if self._gutter == "prompt":
-            parts.append(f"{self._styles.symbol('nav.cursor')} ")
+            slot = "accent" if (frame.rail or not frame.sides) else "border"
+            parts.append(self._styles.fg(slot, f"{self._styles.symbol('nav.cursor')} "))
         return "".join(parts)
 
     def _empty_content(self: Composer, layout_width: int) -> str:
@@ -62,7 +64,7 @@ class ComposerRendering:
         elif frame.rail:
             parts.append(self._styles.fg("accent", rail_glyph) + " ")
         if gutter:
-            parts.append(self._styles.fg("accent" if (frame.rail or not frame.sides) else "border", gutter))
+            parts.append(gutter)
         if frame.sidebar:
             parts.append(self._styles.fg("border", vertical))
         parts.append(content)
@@ -92,9 +94,10 @@ class ComposerRendering:
         row = clamp_row(status, width)
         if frame.status_dock == "band":
             row = pad_visible_row(row, width)
-            row = vertical + row + vertical
+            row = self._styles.fg("border", vertical) + self._styles.fg("dim", row) + self._styles.fg("border", vertical)
             return clamp_row(row, self._width)
         if frame.sides:
+            row = pad_visible_row(row, width)
             row = self._styles.fg("border", vertical) + row + self._styles.fg("border", vertical)
         elif frame.rail:
             row = self._styles.fg("accent", rail_glyph) + " " + self._styles.fg("dim", row)
@@ -119,7 +122,9 @@ class ComposerRendering:
             output.append(self._horizontal_rule(corners=frame.sides, overlay=border_status))
         if padded:
             output.append(padding_row)
-        if status_row is not None and frame.status_dock != "bottom":
+        if frame.status_dock == "band":
+            output.append(status_row if status_row is not None else self._horizontal_rule())
+        elif status_row is not None and frame.status_dock != "bottom":
             output.append(status_row)
         input_start = len(output)
         output.extend(rows)
@@ -141,8 +146,6 @@ class ComposerRendering:
                 if frame.sides
                 else self._horizontal_rule()
             )
-        if frame.status_dock == "band" and status_row is None:
-            output.append(self._horizontal_rule())
         if self._cursor_position is not None:
             row, column = self._cursor_position
             inset = int(frame.sides or frame.sidebar) + int(frame.sidebar) + int(frame.rail) * 2
@@ -160,7 +163,7 @@ class ComposerRendering:
         else:
             first_gutter = clamp_row(gutter, gutter_width)
             continuation = " " * gutter_width
-        layout_width = max(2, width - gutter_width)
+        layout_width = max(1, width - gutter_width)
 
         if self._text == "":
             self._cursor_position = (0, gutter_width)

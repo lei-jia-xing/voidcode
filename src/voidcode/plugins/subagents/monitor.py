@@ -25,6 +25,7 @@ from voidcode.sdk.commands import (
     CommandResult,
     ConfirmationRequest,
     PydanticCommand,
+    SlashEntry,
 )
 from voidcode.sdk.services import ChildStatus, DescendantNode, PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -439,7 +440,7 @@ class MonitorCommand(PydanticCommand[_MonitorArgs]):
         description="Subagents",
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
-        entry=None,
+        entry=SlashEntry(path=("subagents", "monitor")),
         default_shortcut="alt+a",
     )
 

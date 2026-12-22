@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import TypeGuard
 
 from voidcode.sdk.json_values import json_wire_object
@@ -33,7 +34,7 @@ from ._wire_common import (
     usage_int,
 )
 from .model_catalog import static_catalog_metadata
-from .openai_wire import session_id
+from .openai_wire import extract_cache_write_tokens, extract_usage_cost_usd, session_id
 from .reasoning_effort import clamp_effort_to_supported, normalize_reasoning_effort
 from .thinking_rules import is_kimi_family_model
 
@@ -348,8 +349,19 @@ def responses_usage(payload: Mapping[str, object]) -> ProviderTokenUsage | None:
     output_tokens = usage_int(raw.get("output_tokens"))
     details = raw.get("input_tokens_details")
     cache_read = usage_int(details.get("cached_tokens")) if isinstance(details, Mapping) else None
+    cache_write = extract_cache_write_tokens(details, raw)
     uncached = input_tokens - cache_read if input_tokens is not None and cache_read is not None and cache_read <= input_tokens else None
-    return build_usage(input_tokens=input_tokens, output_tokens=output_tokens, cache_read_tokens=cache_read, uncached_input_tokens=uncached)
+    cost_usd = extract_usage_cost_usd(raw.get("cost"))
+    usage = build_usage(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_tokens=cache_read,
+        cache_write_tokens=cache_write,
+        uncached_input_tokens=uncached,
+    )
+    if usage is None:
+        return None if cost_usd is None else ProviderTokenUsage(cost_usd=cost_usd)
+    return usage if cost_usd is None else replace(usage, cost_usd=cost_usd)
 
 
 def _done_reason(payload: Mapping[str, object], *, has_tool_calls: bool) -> ProviderDoneReason:

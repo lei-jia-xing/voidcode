@@ -55,6 +55,12 @@ def test_range_edit_whole_line_interval_replaces_lines_and_preserves_crlf(tmp_pa
         services=_NoopServices(),
     )
     assert isinstance(result, ToolSuccess)
+    assert isinstance(result.output, TextOutput)
+    assert "-second = 2" in result.output.text
+    assert "+second = 200" in result.output.text
+    assert "exclusive" in str(RangeEditTool.definition.input_schema)
+    assert "42: " not in (EditTool.definition.manual or "")
+    assert "line-number prefix" not in str(EditTool.definition.input_schema)
     assert target.read_bytes() == b"first = 1\r\nsecond = 200\r\nthird = 3\r\n"
 
     bad = tool.invoke(
@@ -130,3 +136,18 @@ def test_edit_reports_match_lines_and_near_match_guidance(tmp_path: Path) -> Non
     assert near.diagnostics.details is not None
     assert near.diagnostics.details["near_match_lines"] == (4,)
     assert "line(s) 4" in (near.diagnostics.guidance or "")
+
+
+def test_grep_invalid_regex_returns_diagnostic_error(tmp_path: Path) -> None:
+    from voidcode.capabilities.files.grep_tool import GrepTool
+
+    (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
+    res = GrepTool().invoke(
+        ToolCall(tool_name="grep", arguments={"pattern": "[unclosed", "regex": True}),
+        context=_context(tmp_path),
+        services=_NoopServices(),
+    )
+    assert isinstance(res, ToolFailure)
+    assert res.diagnostics is not None
+    assert res.diagnostics.details is not None
+    assert res.diagnostics.details["reason"] == "invalid_regex"

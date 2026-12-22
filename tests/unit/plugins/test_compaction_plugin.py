@@ -974,8 +974,8 @@ def test_compact_command_declares_a_busy_gated_session_effect() -> None:
     assert {effect.value for effect in definition.effects} == {"session"}
     entry = definition.entry
     assert isinstance(entry, SlashEntry)
-    assert entry.path == ()
-    assert entry.argument is None
+    assert entry.path == ("compact",)
+    assert entry.argument == "focus"
 
 
 # --- State and config validation ---

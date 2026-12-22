@@ -23,6 +23,7 @@ from .sdk.ui import ColorRef, HighlightGroup, StyleColor, ThemeBackground
 
 CONFIG_FILE_NAME = "voidcode.toml"
 CONFIG_SCHEMA_VERSION = 1
+_MAX_CONFIG_BYTES: Final = 256 * 1024
 
 
 ReasoningEffort = ProviderReasoningEffort
@@ -76,9 +77,7 @@ class ModelConfig(BaseModel):
     @field_validator("model")
     @classmethod
     def _validate_model(cls, v: str | None) -> str | None:
-        if v is not None and not v.strip():
-            raise ValueError("model must be a non-empty string")
-        return v
+        return _validate_provider_model_target(v, field_name="model.model")
 
     @field_validator("reasoning_effort")
     @classmethod
@@ -394,6 +393,27 @@ class Config(BaseModel):
         return v
 
 
+def _format_validation_error(err: ValidationError) -> str:
+    """Format Pydantic validation errors cleanly without URLs, types, or raw dumps."""
+    parts: list[str] = []
+    for error in err.errors(include_url=False, include_context=False, include_input=False):
+        raw_loc = error.get("loc", ())
+        loc = ""
+        for item in raw_loc:
+            loc += f"[{item}]" if type(item) is int else f".{item}" if loc else str(item)
+        if error.get("type") == "extra_forbidden":
+            parts.append(f"unsupported field: {loc}" if loc else "unsupported field")
+            continue
+        msg = str(error.get("msg", "invalid value"))
+        if msg.startswith("Value error, "):
+            msg = msg.removeprefix("Value error, ")
+        if loc and not (msg.startswith(f"{loc} ") or msg.startswith(f"{loc}:")):
+            parts.append(f"{loc}: {msg}")
+        else:
+            parts.append(msg)
+    return "; ".join(parts) if parts else "invalid configuration"
+
+
 def parse_config(payload: object) -> Config:
     """Validate an untrusted ``voidcode.toml`` payload."""
     if not isinstance(payload, dict):
@@ -401,11 +421,7 @@ def parse_config(payload: object) -> Config:
     try:
         return Config.model_validate(payload)
     except ValidationError as err:
-        for error in err.errors():
-            if error.get("type") == "extra_forbidden":
-                field = ".".join(str(p) for p in error.get("loc", ()))
-                raise ValueError(f"unsupported field: {field}") from err
-        raise ValueError(str(err)) from err
+        raise ValueError(_format_validation_error(err)) from err
 
 
 def _stored_oauth_resolution(
@@ -561,8 +577,9 @@ def load_config(workspace: Path, *, allow_missing: bool = False) -> Config:
         raise FileNotFoundError(f"configuration not found: {path.name}")
     if not path.is_file():
         raise ValueError(f"not a regular file: {path.name}")
-    if path.stat().st_size > 256 * 1024:
-        raise ValueError("configuration file too large")
+    size = path.stat().st_size
+    if size > _MAX_CONFIG_BYTES:
+        raise ValueError(f"{path.name} exceeds the 256 KiB size limit ({size:,} bytes)")
     try:
         payload = tomllib.loads(path.read_bytes().decode("utf-8"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
@@ -588,8 +605,9 @@ def _update_config_section(workspace: Path, section_name: str, field: str, value
     if path.exists():
         if not path.is_file():
             raise ValueError(f"not a regular file: {path.name}")
-        if path.stat().st_size > 256 * 1024:
-            raise ValueError("configuration file too large")
+        size = path.stat().st_size
+        if size > _MAX_CONFIG_BYTES:
+            raise ValueError(f"{path.name} exceeds the 256 KiB size limit ({size:,} bytes)")
         expected: bytes | None = path.read_bytes()
         try:
             parsed = tomllib.loads(expected.decode("utf-8"))

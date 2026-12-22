@@ -39,7 +39,7 @@ def test_fresh_state_without_config_opens_providerless_and_keeps_commands(tmp_pa
         core_commands = {command.name: command for command in catalog.commands if command.owner == "core"}
         assert set(core_commands) == {"resume", "help", "reload"}
         assert core_commands["resume"].entry is None
-        assert core_commands["help"].entry is None
+        assert core_commands["help"].entry == SlashEntry(path=("help",), argument="name")
         assert core_commands["reload"].entry == SlashEntry()
 
         help_result = core.invoke_command("fresh-session", "help", {}, expected_revision=revision)

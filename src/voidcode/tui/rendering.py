@@ -583,19 +583,19 @@ def render_frame(app: CoreTuiApp) -> None:
     context = render_statusline_row(snap.statusline, width=width, styles=app.styles)
     context_row = (context,) if context else ()
     notice = app.styles.fg("dim", app.status_line) if app.status_line else ""
-    notice_rows = tuple(wrap_row(notice, width)) if notice else ()
+    notice_rows = tuple(wrap_row(notice, width, color_system=app.terminal.color_system)) if notice else ()
     quit_hint = app.styles.fg("dim", "Press Ctrl+C again to exit") if snap.quit_hint_active else ""
     footer_rows = tuple(row for row in (*context_row, *notice_rows, quit_hint) if row)
     panel_box = app.chrome.rich_box
     if app.pending_approval is not None:
-        max_rows = max(6, app.terminal.height - len(footer_rows))
+        max_rows = max(1, app.terminal.height - len(footer_rows))
         rows = app.pending_approval.render_rows(width, app.styles, max_rows=max_rows)
         app.terminal.paint_frame(TuiFrame(transcript_rows=(), chrome_rows=(*rows, *footer_rows), cursor=None))
     elif isinstance(app.active_overlay, InteractiveArtifactViewer):
         _render_artifact_viewer(app, width, footer_rows)
     elif app.active_overlay is not None:
         overlay = app.active_overlay
-        max_rows = max(6, app.terminal.height - len(footer_rows))
+        max_rows = max(1, app.terminal.height - len(footer_rows))
         if isinstance(overlay, InteractiveUiOverlay):
             spinner = SPINNER_FRAMES[snap.border.spinner_tick % len(SPINNER_FRAMES)] if SPINNER_FRAMES else ""
             overlay_rows = overlay.render_rows(
@@ -610,7 +610,9 @@ def render_frame(app: CoreTuiApp) -> None:
             overlay_rows = overlay.render_rows(width, app.styles, max_rows=max_rows, panel_box=panel_box)
         elif isinstance(overlay, (InteractiveMarkdown, InteractiveChoices)):
             overlay_rows = overlay.render_rows(width, app.styles, max_rows=max_rows, panel_box=panel_box)
-        elif isinstance(overlay, (InteractiveConfirmation, InteractiveForm, InteractiveAsk)):
+        elif isinstance(overlay, (InteractiveForm, InteractiveAsk)):
+            overlay_rows = overlay.render_rows(width, app.styles, max_rows=max_rows, panel_box=panel_box)
+        elif isinstance(overlay, InteractiveConfirmation):
             overlay_rows = overlay.render_rows(width, app.styles, panel_box=panel_box)
         else:
             overlay_rows = overlay.render_rows(width, app.styles)

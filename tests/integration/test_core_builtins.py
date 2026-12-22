@@ -98,7 +98,7 @@ def test_core_help_stays_read_only_direct_receipt(tmp_path: Path) -> None:
         detail = core.invoke_command(session_id, "help", {"name": "help"}, expected_revision=core.revision_id)
         assert detail.status == "ok"
         assert detail.output is not None and "owner: core" in detail.output
-        assert "canonical id `help` only (no slash entry)" in (detail.output or "")
+        assert "invocation: /help [name]" in (detail.output or "")
         assert detail.data is not None and detail.data["command"]["name"] == "help"  # type: ignore[index]
         unknown = core.invoke_command(session_id, "help", {"name": "hel"}, expected_revision=core.revision_id)
         assert unknown.status == "error"

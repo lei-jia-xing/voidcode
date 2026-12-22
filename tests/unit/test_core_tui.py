@@ -880,7 +880,7 @@ def test_activation_refresh_is_silent_for_optional_views() -> None:
     app._render_frame()
     assert app.active_overlay is None
     assert not any("No active goal" in row for row in rows)
-    assert not any("rev-2" in row for row in rows), rows
+    assert rows == [app.styles.fg("success", "[Reloaded: revision rev-2 admitted]")]
     assert not any("Objective" in row for row in terminal.frames[-1]), terminal.frames[-1]
 
 
@@ -1358,8 +1358,9 @@ def test_provider_progress_buffers_partial_text_and_spinner_advances() -> None:
     plain = [re.sub(r"\x1b\[[0-9;]*m", "", row) for row in terminal.frames[-1]]
     assert any("Hello world" in row for row in plain)
     first = list(terminal.frames[-1])
+    app._last_spinner_tick_at -= 1.0
     app._render_frame()
-    # The spinner advances every frame while a run is in flight.
+    # The spinner advances once the wall-clock tick interval elapses.
     assert terminal.frames[-1] != first
 
 
@@ -1538,7 +1539,7 @@ def test_escape_cancels_run_but_completion_consumes_escape(monkeypatch: pytest.M
     assert cancelled == [True]
 
 
-def test_ctrl_c_clears_input_then_quits_without_cancelling_run(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ctrl_c_cancels_active_run_then_quits_and_ctrl_d_guards_active_run(monkeypatch: pytest.MonkeyPatch) -> None:
     from voidcode.tui.terminal_app import CoreTuiApp
 
     terminal = _StubTerminal()
@@ -1550,12 +1551,20 @@ def test_ctrl_c_clears_input_then_quits_without_cancelling_run(monkeypatch: pyte
     monkeypatch.setattr(app, "_cancel_active_run", lambda: cancelled.append(True))
     app._handle_input_bytes(b"\x03")
     assert app.running
-    assert app.composer.value == ""
+    assert cancelled == [True]
+    assert app.composer.value == "draft"
     app._render_frame()
     assert any("Ctrl+C again" in row for row in terminal.frames[-1])
     app._handle_input_bytes(b"\x03")
     assert not app.running
-    assert not cancelled
+
+    # Ctrl+D on an empty composer refuses to kill an active run abruptly.
+    app2 = CoreTuiApp(_RunClient(), session_id="s1", terminal=_StubTerminal())
+    app2.running = True
+    app2.state.working.run_active = True
+    app2._handle_input_bytes(b"\x04")
+    assert app2.running
+    assert "Ctrl+C" in app2.status_line
 
 
 def test_idle_cancel_is_silent() -> None:

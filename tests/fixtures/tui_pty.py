@@ -60,9 +60,35 @@ class AnsiScreen:
                 self._escape(match.group("params"), match.group("final"))
 
     def resize(self, width: int, height: int) -> None:
-        """Adopt a new window size; existing rows keep their historical text."""
-        self.width = max(1, width)
+        """Adopt a new window size and reflow lines on cell boundaries like modern terminals."""
+        new_width = max(1, width)
         self.height = max(1, height)
+        if new_width == self.width:
+            return
+        if new_width < self.width:
+            reflowed: list[str] = []
+            new_row = self.row
+            new_col = self.col
+            for idx, line in enumerate(self.lines):
+                trimmed = line.rstrip(" ")
+                if idx == self.row and len(trimmed) < self.col:
+                    trimmed = trimmed + " " * (self.col - len(trimmed))
+                if not trimmed:
+                    if idx == self.row:
+                        new_row = len(reflowed)
+                        new_col = 0
+                    reflowed.append("")
+                    continue
+                chunks = [trimmed[start : start + new_width] for start in range(0, len(trimmed), new_width)]
+                if idx == self.row:
+                    offset = min(len(chunks) - 1, self.col // new_width)
+                    new_row = len(reflowed) + offset
+                    new_col = min(new_width - 1, self.col - offset * new_width)
+                reflowed.extend(chunks)
+            self.lines = reflowed or [""]
+            self.row = min(max(0, new_row), len(self.lines) - 1)
+            self.col = min(max(0, new_col), new_width - 1)
+        self.width = new_width
 
     @property
     def document(self) -> str:

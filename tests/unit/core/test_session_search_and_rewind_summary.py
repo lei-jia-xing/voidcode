@@ -176,3 +176,29 @@ def test_rewind_carry_summary_projects_dynamic_system_note_without_perturbing_st
         assert static_after == static_before
         dynamic_system = [m.content or "" for m in fork_req.messages if m.role == "system" and m.cache_scope == "dynamic"]
         assert any("nonexistent_legacy.yaml" in msg and "abandoned branch" in msg for msg in dynamic_system)
+
+
+def test_tool_completed_text_is_indexed_for_session_search(tmp_path: Path) -> None:
+    plugin_dir = _write_scripted_plugin(tmp_path / "ext")
+    ws = tmp_path / "ws"
+    state = tmp_path / "state"
+    _configure(ws, plugin_dir)
+    (ws / "notes.txt").write_text("UNIQUE_TOOL_SYMBOL_987654\n", encoding="utf-8")
+
+    with open_core(ws, state_dir=state) as core:
+        prov, _owner = core.plugin_runtime._providers["srp"]
+        mod = sys.modules[type(prov).__module__]
+        from voidcode.sdk import ProviderTurnResult, ToolCall
+
+        sess = core.create_session("sess-tool-search")
+        mod.SCRIPT[:] = [
+            ProviderTurnResult(
+                output="Checking file.",
+                tool_calls=(ToolCall(tool_name="read", arguments={"path": "notes.txt"}, tool_call_id="r-1"),),
+            ),
+            ProviderTurnResult(output="Done reading."),
+        ]
+        assert core.run("Inspect notes", session_id=sess.session_id).status == "completed"
+        hits = core.search_sessions("UNIQUE_TOOL_SYMBOL_987654")
+        assert [h.session.session_id for h in hits] == ["sess-tool-search"]
+        assert hits[0].match_role == "tool"

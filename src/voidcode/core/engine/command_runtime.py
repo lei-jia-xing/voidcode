@@ -421,10 +421,24 @@ class CommandRuntime:
             return CommandOutcome(CommandResult(status="error", error=f"Command arguments failed schema: {detail}"))
 
     def _invoke_plugin(self, plan: CommandPlan) -> CommandOutcome:
-        denial = self._plugin_denial(plan)
-        if denial is not None:
-            return denial
-        return self._run_plugin(plan)
+        if not plan.descriptor.busy_gate:
+            denial = self._plugin_denial(plan)
+            if denial is not None:
+                return denial
+            return self._run_plugin(plan)
+        try:
+            with self._host.session_lock(plan.session.session_id, blocking=False):
+                # Re-read under session_lock so concurrent command/reload commits cannot race on sequence.
+                locked_plan = replace(plan, session=self._host.session(plan.session.session_id))
+                denial = self._plugin_denial(locked_plan)
+                if denial is not None:
+                    return denial
+                outcome, should_drain, cancellations = self._run_plugin_locked(locked_plan)
+        except StoreConflict as exc:
+            return CommandOutcome(CommandResult(status="error", error=str(exc)))
+        # Post-commit continuation draining re-acquires session_lock, so run it after releasing.
+        self._post_commit_effects(locked_plan, should_drain=should_drain, cancellations=cancellations)
+        return outcome
 
     def _plugin_denial(self, plan: CommandPlan) -> CommandOutcome | None:
         descriptor = plan.descriptor
@@ -452,6 +466,21 @@ class CommandRuntime:
         decision_event: EventDraft | None = None,
         stage_pending: bool = True,
     ) -> CommandOutcome:
+        outcome, should_drain, cancellations = self._run_plugin_locked(
+            plan,
+            decision_event=decision_event,
+            stage_pending=stage_pending,
+        )
+        self._post_commit_effects(plan, should_drain=should_drain, cancellations=cancellations)
+        return outcome
+
+    def _run_plugin_locked(
+        self,
+        plan: CommandPlan,
+        *,
+        decision_event: EventDraft | None = None,
+        stage_pending: bool = True,
+    ) -> tuple[CommandOutcome, bool, Sequence[StagedCancellation]]:
         snapshot = self._host.snapshot
         retry = snapshot is not None and snapshot.plugin_runtime.command_retries_state_conflict(plan.descriptor.name)
         attempts = _COMMAND_STATE_CONFLICT_ATTEMPTS if retry else 1
@@ -469,7 +498,7 @@ class CommandRuntime:
         *,
         decision_event: EventDraft | None = None,
         stage_pending: bool = True,
-    ) -> CommandOutcome:
+    ) -> tuple[CommandOutcome, bool, Sequence[StagedCancellation]]:
         descriptor = plan.descriptor
         session_id = plan.session.session_id
         with self._host.dispatch(f"command:{descriptor.name}", session_id=session_id) as snapshot, self.command_abort(plan.context) as context:
@@ -485,16 +514,16 @@ class CommandRuntime:
                     if not stage_pending:
                         # A confirmation never re-stages its own renewed request; it reports
                         # the pending result and leaves the recorded decision as it was.
-                        return CommandOutcome(outcome.result, outcome.staged.events)
+                        return CommandOutcome(outcome.result, outcome.staged.events), False, ()
                     request = outcome.result.confirmation
                     if request is None:
                         raise ValueError("pending command result has no confirmation request")
                     self._stage_confirmation(plan, request)
-                    return CommandOutcome(outcome.result)
+                    return CommandOutcome(outcome.result), False, ()
                 case "ok" | "error":
                     leading = () if decision_event is None else (decision_event,)
-                    self._commit_plugin_outcome(plan, context, outcome, leading_events=leading)
-                    return CommandOutcome(outcome.result, outcome.staged.events)
+                    should_drain, cancellations = self._commit_plugin_outcome(plan, context, outcome, leading_events=leading)
+                    return CommandOutcome(outcome.result, outcome.staged.events), should_drain, cancellations
                 case _:
                     raise ValueError(f"unsupported command status: {outcome.result.status}")
 
@@ -529,7 +558,7 @@ class CommandRuntime:
         outcome: CommandInvocationOutcome,
         *,
         leading_events: Sequence[EventDraft] = (),
-    ) -> None:
+    ) -> tuple[bool, Sequence[StagedCancellation]]:
         descriptor = plan.descriptor
         session_id = plan.session.session_id
         latest = self._host.store.session(session_id)
@@ -548,15 +577,25 @@ class CommandRuntime:
             root_action_id=plan.root_action_id,
             initial_root_budget=plan.initial_root_budget,
         )
-        if self._host.auto_drain and staged.continuations:
+        return bool(self._host.auto_drain and staged.continuations), staged.cancellations
+
+    def _post_commit_effects(
+        self,
+        plan: CommandPlan,
+        *,
+        should_drain: bool,
+        cancellations: Sequence[StagedCancellation],
+    ) -> None:
+        session_id = plan.session.session_id
+        if should_drain:
             latest = self._host.store.session(session_id)
             if self._host.admits_fresh_work(latest):
                 self._host.drain_continuations(session_id)
-        if staged.cancellations:
+        if cancellations:
             self._host.owner_cancel_claimed_work(
                 session_id,
-                staged.cancellations,
-                f"owner {descriptor.owner} cancelled its durable work",
+                cancellations,
+                f"owner {plan.descriptor.owner} cancelled its durable work",
             )
 
     def command_catalog(self) -> CommandCatalog:

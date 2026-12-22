@@ -72,30 +72,47 @@ def serve_core(
     port: int = 8000,
     bearer_token: str | None = None,
     quiet: bool = False,
+    json_output: bool = False,
 ) -> None:
     import uvicorn
+
+    from ..bootstrap import open_core
 
     if host not in {"127.0.0.1", "::1", "localhost"}:
         raise ValueError("transport binds loopback only")
     token = bearer_token or generate_bearer_token()
-    app = create_core_app(
-        workspace=workspace,
-        state_dir=state_dir,
-        bearer_token=token,
-    )
-    config = uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=10, ws_max_size=4 * 1024 * 1024)
-    server = uvicorn.Server(config)
     handoff_path = (state_dir or state_directory(workspace)) / SERVER_HANDOFF_FILENAME
-    with config.bind_socket() as sock:
-        actual_port = sock.getsockname()[1]
-        host_repr = f"[{host}]" if ":" in host else host
-        endpoint = f"http://{host_repr}:{actual_port}"
-        _write_handoff(handoff_path, endpoint=endpoint, token=token, workspace=workspace)
-        try:
-            if not quiet:
-                print(f"core endpoint: {endpoint}", flush=True)
-                print(f"core handoff: {handoff_path}", flush=True)
-                print(f"core ready: {endpoint}", flush=True)
-            server.run(sockets=[sock])
-        finally:
-            _remove_handoff(handoff_path, token=token)
+    # Boot and validate config/Core before binding, writing server.json, or announcing readiness.
+    with open_core(workspace, state_dir=state_dir) as core:
+        app = create_core_app(
+            workspace=workspace,
+            state_dir=state_dir,
+            core=core,
+            owns_core=False,
+            bearer_token=token,
+        )
+        config = uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=10, ws_max_size=4 * 1024 * 1024)
+        server = uvicorn.Server(config)
+        with config.bind_socket() as sock:
+            actual_port = sock.getsockname()[1]
+            host_repr = f"[{host}]" if ":" in host else host
+            endpoint = f"http://{host_repr}:{actual_port}"
+            _write_handoff(handoff_path, endpoint=endpoint, token=token, workspace=workspace)
+            try:
+                if not quiet:
+                    if json_output:
+                        print(
+                            json.dumps(
+                                {"status": "ready", "endpoint": endpoint, "handoff": str(handoff_path)},
+                                ensure_ascii=False,
+                                allow_nan=False,
+                            ),
+                            flush=True,
+                        )
+                    else:
+                        print(f"core endpoint: {endpoint}", flush=True)
+                        print(f"core handoff: {handoff_path}", flush=True)
+                        print(f"core ready: {endpoint}", flush=True)
+                server.run(sockets=[sock])
+            finally:
+                _remove_handoff(handoff_path, token=token)

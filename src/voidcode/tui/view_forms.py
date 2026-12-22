@@ -16,7 +16,7 @@ from voidcode.sdk.views import FormViewData, validate_form_submission
 
 from .keys import Key
 from .styles import Styles, resolve_component
-from .term import escape_terminal_controls
+from .term import escape_terminal_controls, grapheme_spans
 from .view_outcomes import AskAnswered, AskCancelled, AskValue, FormValue, OverlayActionSelected, OverlayCancelled
 from .view_overlays import frame_overlay_panel
 from .view_renderers import _styles_arg
@@ -140,7 +140,8 @@ class InteractiveForm:
         if key.name == "backspace":
             sval = "" if val is None else str(val)
             if sval:
-                self.values[name] = sval[:-1]
+                spans = grapheme_spans(sval)
+                self.values[name] = sval[: spans[-1][0]] if spans else ""
                 self.dirty_fields.add(name)
             return None
 
@@ -185,7 +186,8 @@ class InteractiveForm:
         )
         total_fields = len(self.view.fields)
         if max_rows is not None and total_fields > 0:
-            header_lines = (1 if self.load_error else 0) + (1 if self.validation_error else 0) + 2 + (2 if panel_box is not None else 0)
+            border_rows = 2 if panel_box is not None else 1
+            header_lines = (1 if self.load_error else 0) + (1 if self.validation_error else 0) + 2 + border_rows
             window_size = max(1, max_rows - header_lines)
             if total_fields > window_size:
                 # Reserve space for up/down overflow markers so the active field stays visible.
@@ -278,6 +280,7 @@ class InteractiveAsk:
         self.title = request.title
         self.questions = request.questions
         self.active_index = 0
+        self.scroll_offset = 0
         self.values: dict[str, AskValue] = {}
         self.multiselect_focused_opt: dict[str, int] = {}
         self.validation_error: str | None = None
@@ -376,7 +379,8 @@ class InteractiveAsk:
         if key.name == "backspace":
             sval = "" if val is None else str(val)
             if sval:
-                self.values[name] = sval[:-1]
+                spans = grapheme_spans(sval)
+                self.values[name] = sval[: spans[-1][0]] if spans else ""
             return None
 
         if key.text and not key.name.startswith("ctrl+") and not key.name.startswith("alt+"):
@@ -426,7 +430,45 @@ class InteractiveAsk:
             text.append(f"  ({len(self.request.media)} media attachment(s))\n", style=resolved.style("dim"))
         text.append("\n")
 
-        for i, q in enumerate(self.questions):
+        total_questions = len(self.questions)
+        if max_rows is not None and total_questions > 0:
+            border_rows = 2 if panel_box is not None else 1
+            header_lines = 2 + len(self.request.context) + (1 if self.request.media else 0) + 1
+            footer_lines = (2 if self.validation_error else 0) + 2
+            question_heights = [(2 + (1 if q.context else 0)) if isinstance(q, AskMultiSelect) else 1 for q in self.questions]
+            available = max(1, max_rows - border_rows - header_lines - footer_lines)
+            if sum(question_heights) > available:
+                budget = max(1, available - 2)
+                if self.active_index < self.scroll_offset:
+                    self.scroll_offset = self.active_index
+                self.scroll_offset = min(self.scroll_offset, max(0, total_questions - 1))
+
+                def _window_end(start: int) -> int:
+                    used = 0
+                    idx = start
+                    while idx < total_questions:
+                        h = question_heights[idx]
+                        if idx > start and used + h > budget:
+                            break
+                        used += h
+                        idx += 1
+                    return idx
+
+                end_index = _window_end(self.scroll_offset)
+                while self.active_index >= end_index and self.scroll_offset < self.active_index:
+                    self.scroll_offset += 1
+                    end_index = _window_end(self.scroll_offset)
+            else:
+                self.scroll_offset = 0
+                end_index = total_questions
+        else:
+            self.scroll_offset = 0
+            end_index = total_questions
+
+        if self.scroll_offset > 0:
+            text.append(f"  ↑ {self.scroll_offset} more above\n", style=resolved.style("dim"))
+        for i in range(self.scroll_offset, end_index):
+            q = self.questions[i]
             is_active = i == self.active_index
             prefix = f"{cursor_glyph} " if is_active else "  "
             cursor_style = resolved.style("accent", bold=True) if is_active else resolved.style("dim")
@@ -469,6 +511,9 @@ class InteractiveAsk:
                 text.append(f"'{escape_terminal_controls(str(val))}'\n", style=resolved.style("warning" if is_active else "dim"))
             if isinstance(q, AskMultiSelect) and q.context:
                 text.append(f"    {escape_terminal_controls(q.context)}\n", style=resolved.style("dim"))
+
+        if end_index < total_questions:
+            text.append(f"  ↓ {total_questions - end_index} more below\n", style=resolved.style("dim"))
 
         if self.validation_error:
             text.append(f"\n  Error: {escape_terminal_controls(self.validation_error)}\n", style=resolved.style("error", bold=True))

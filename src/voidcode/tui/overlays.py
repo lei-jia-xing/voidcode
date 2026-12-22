@@ -16,7 +16,8 @@ Priority is fixed and mirrors the old fields:
 
 from __future__ import annotations
 
-from collections.abc import Collection
+import time
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import Literal
 
@@ -62,13 +63,19 @@ class OverlayPresentation:
             raise ValueError("only a live presentation restores a suspended view")
 
 
+#: Brief window after an approval gate mounts where buffered typing keys are ignored.
+_APPROVAL_GUARD_SECONDS = 0.3
+
 NONE_PRESENTED = OverlayPresentation("none")
 
 
 class OverlayStack:
     """Approval, active overlay, queued gates, and one suspended live view."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, clock: Callable[[], float] | None = None, approval_guard_seconds: float = _APPROVAL_GUARD_SECONDS) -> None:
+        self._clock = time.monotonic if clock is None else clock
+        self._approval_guard_seconds = max(0.0, approval_guard_seconds)
+        self._approval_guard_until = 0.0
         self._approval: InteractiveApproval | None = None
         self._active: events.InteractiveOverlay | None = None
         self._confirmations: dict[str, InteractiveConfirmation] = {}
@@ -101,10 +108,17 @@ class OverlayStack:
 
     def show_approval(self, approval: InteractiveApproval) -> None:
         """Mount the highest-priority native approval gate."""
+        if self._approval is None or self._approval.request_id != approval.request_id:
+            self._approval_guard_until = self._clock() + self._approval_guard_seconds
         self._approval = approval
+
+    def approval_input_guarded(self) -> bool:
+        """Whether the mounted approval gate is still inside its arrival input guard."""
+        return self._approval is not None and self._clock() < self._approval_guard_until
 
     def clear_approval(self) -> None:
         self._approval = None
+        self._approval_guard_until = 0.0
 
     def clear_active(self) -> None:
         self._active = None
@@ -158,6 +172,7 @@ class OverlayStack:
         self._asks.pop(request_id, None)
         if self._approval is not None and self._approval.request_id == request_id:
             self._approval = None
+            self._approval_guard_until = 0.0
         if isinstance(self._active, (InteractiveConfirmation, InteractiveAsk)) and self._active.request_id == request_id:
             self._active = None
             return True

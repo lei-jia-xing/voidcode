@@ -73,19 +73,33 @@ _STOPWORDS = frozenset(
 )
 
 
+_CJK_RUN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+")
+_UNICODE_TOKEN_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+|[^\W\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+")
+
+
+def _expand_keyword_token(token: str) -> list[str]:
+    if _CJK_RUN_RE.fullmatch(token) is None:
+        return [token]
+    if len(token) <= 2:
+        return [token]
+    # Overlapping bigrams let CJK queries match substrings across unspaced sentences.
+    return [token[idx : idx + 2] for idx in range(len(token) - 1)]
+
+
 def extract_keywords(query: str) -> tuple[list[str], list[str]]:
     """Split a behavior description into lexical prescreen terms plus dropped terms."""
     seen: set[str] = set()
     kept: list[str] = []
     dropped: list[str] = []
-    for token in re.findall(r"[A-Za-z0-9_]+", query.lower()):
-        if len(token) < 2 or token in _STOPWORDS or token in seen:
-            continue
-        seen.add(token)
-        if len(kept) < _MAX_KEYWORDS:
-            kept.append(token)
-        else:
-            dropped.append(token)
+    for raw_token in _UNICODE_TOKEN_RE.findall(query.lower()):
+        for token in _expand_keyword_token(raw_token):
+            if len(token) < 2 or token in _STOPWORDS or token in seen:
+                continue
+            seen.add(token)
+            if len(kept) < _MAX_KEYWORDS:
+                kept.append(token)
+            else:
+                dropped.append(token)
     return kept, dropped
 
 

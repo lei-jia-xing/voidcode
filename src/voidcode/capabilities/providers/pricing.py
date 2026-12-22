@@ -87,9 +87,9 @@ def usage_cost_usd(
         prompt_input = usage.input_tokens
         if prompt_input is None and uncached is not None and usage.cache_read_tokens is not None:
             prompt_input = uncached + usage.cache_read_tokens
-        if prompt_input is None or usage.cache_write_tokens is None:
+        if prompt_input is None:
             return None
-        prompt_input += usage.cache_write_tokens
+        prompt_input += usage.cache_write_tokens or 0
         for tier in sorted(metadata.context_price_tiers, key=lambda tier: tier.threshold):
             if prompt_input > tier.threshold:
                 for bucket in rates:
@@ -97,10 +97,11 @@ def usage_cost_usd(
                     if override is not None:
                         rates[bucket] = override
 
+    # Most providers omit cache_write_tokens when no cache write occurred; treat missing as 0.
     costs = (
         _bucket_cost(_uncached_input_tokens(usage), rates["input"]),
         _bucket_cost(usage.output_tokens, rates["output"]),
         _bucket_cost(usage.cache_read_tokens, rates["cache_read"]),
-        _bucket_cost(usage.cache_write_tokens, rates["cache_write"]),
+        _bucket_cost(usage.cache_write_tokens or 0, rates["cache_write"]),
     )
     return None if any(cost is None for cost in costs) else sum(cost for cost in costs if cost is not None)

@@ -366,7 +366,7 @@ def test_goal_keeps_unknown_model_query_usage_unknown(tmp_path: Path) -> None:
     assert state["window_tokens_used"] is None
     assert state["has_unknown_usage"] is True
     assert len(facts) == 1 and facts[0].usage is None
-    assert report.input_tokens is None and report.output_tokens is None
+    assert report.input_tokens == 10 and report.output_tokens == 2
     assert report.has_unknown_usage is True
     assert report.turn_count == 2
 

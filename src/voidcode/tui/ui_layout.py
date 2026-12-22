@@ -513,8 +513,11 @@ class InteractiveUiOverlay:
         inner_w = max(1, width - 4)
         body = render_ui_view(self.view, inner_w, resolved, spinner_char=spinner_char, key_resolver=key_resolver, panel_box=panel_box)
         action_rows = min(3, max(1, max_rows - 5)) if self.view.actions else 0
-        chrome_overhead = 4 if self.view.actions else 3
-        body_rows = max(1, max_rows - action_rows - chrome_overhead)
+        border_overhead = 2 if panel_box is not None else 1
+        base_chrome = border_overhead + 1
+        body_rows = max(1, max_rows - action_rows - base_chrome)
+        if len(body) > body_rows:
+            body_rows = max(1, max_rows - action_rows - (base_chrome + 1))
         self._max_scroll = max(0, len(body) - body_rows)
         self.scroll = min(self.scroll, self._max_scroll)
         hint_line = "↑/↓ scroll · Tab action · Enter · Esc" if self.view.actions else "↑/↓ scroll · Esc"
@@ -543,4 +546,5 @@ class InteractiveUiOverlay:
             border_slot=tone_slot or "border_active",
             border_color=fg,
             border_bg=bg,
+            max_rows=max_rows,
         )

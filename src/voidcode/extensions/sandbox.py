@@ -9,7 +9,7 @@ import stat
 import subprocess
 import tempfile
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -18,7 +18,9 @@ from ..core.processes import ProcessLaunch
 from ..sdk.observed_effects import ObservedEffects
 from ..sdk.services import ProcessFailure
 
-SANDBOX_HELPER_HINT = "Install the matching voidcode-sandbox-helper and set VOIDCODE_SANDBOX_HELPER to its absolute path."
+SANDBOX_HELPER_HINT = (
+    "Rebuild with `mise run build:sandbox` or install the matching voidcode-sandbox-helper and set VOIDCODE_SANDBOX_HELPER to its absolute path."
+)
 _PROTOCOL = 2
 ENV_BASELINE_KEYS: tuple[str, ...] = (
     "PATH",
@@ -55,8 +57,9 @@ def probe_helper() -> tuple[Path, str]:
         report = json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise ValueError(f"sandbox helper probe failed ({helper}): {exc}") from exc
-    if not isinstance(report, dict) or type(report.get("protocol")) is not int or report["protocol"] != _PROTOCOL:
-        raise ValueError(f"incompatible sandbox helper ({helper}). " + SANDBOX_HELPER_HINT)
+    protocol = report.get("protocol") if isinstance(report, dict) else None
+    if not isinstance(report, dict) or type(protocol) is not int or protocol != _PROTOCOL:
+        raise ValueError(f"incompatible sandbox helper ({helper}): expected protocol {_PROTOCOL}, got {protocol!r}. " + SANDBOX_HELPER_HINT)
     backend = report.get("native_backend")
     if result.returncode or report.get("usable") is not True or not isinstance(backend, str) or not backend:
         raise ValueError(f"sandbox confinement is unavailable on this host ({helper}): {report}")
@@ -68,7 +71,35 @@ def scratch_dir() -> Path:
     return Path(base).resolve() / f"voidcode-sandbox-{uuid4().hex}"
 
 
-def _collect(scratch: Path) -> ObservedEffects | None:
+def _relative_change_path(raw: str, workspace_root: Path) -> str:
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        return raw
+    resolved = candidate.resolve(strict=False)
+    if resolved.is_relative_to(workspace_root):
+        rel = resolved.relative_to(workspace_root)
+        return rel.as_posix() if rel.parts else "."
+    return raw
+
+
+def _normalize_effects(effects: ObservedEffects, workspace: Path) -> ObservedEffects:
+    if not effects.changes:
+        return effects
+    workspace_root = workspace.resolve()
+    normalized = tuple(
+        change
+        if change.scratch
+        else replace(
+            change,
+            path=_relative_change_path(change.path, workspace_root),
+            old_path=None if change.old_path is None else _relative_change_path(change.old_path, workspace_root),
+        )
+        for change in effects.changes
+    )
+    return effects if normalized == effects.changes else replace(effects, changes=normalized)
+
+
+def _collect(scratch: Path, *, workspace: Path | None = None) -> ObservedEffects | None:
     """The helper owns one private directory per child and publishes its final diff atomically."""
     path = scratch / "effects.json"
     try:
@@ -81,7 +112,8 @@ def _collect(scratch: Path) -> ObservedEffects | None:
         payload = json.loads(path.read_bytes())
         if not isinstance(payload, dict) or not {"changes", "denials", "network", "backend", "helper"} <= payload.keys():
             raise ValueError("incomplete sandbox report")
-        return ObservedEffects.from_payload(payload)
+        effects = ObservedEffects.from_payload(payload)
+        return effects if workspace is None else _normalize_effects(effects, workspace)
     except (OSError, ValueError) as exc:
         raise ProcessFailure("sandbox_failed", f"invalid sandbox report {path}: {exc}") from exc
     finally:
@@ -133,5 +165,5 @@ class NativeSandbox:
             cwd=workspace,
             env=child_env,
             stdin_prefix=len(frame).to_bytes(8, "big") + frame,
-            collect=lambda: _collect(scratch),
+            collect=lambda: _collect(scratch, workspace=workspace),
         )

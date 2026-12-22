@@ -6,6 +6,10 @@ config operation and build the frame the event pump will apply.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
@@ -14,10 +18,11 @@ from voidcode._rewind_restore import rewind_with_file_restore as _run_rewind_wit
 from voidcode.auth_store import AuthStore, auth_path
 from voidcode.capabilities.atomic_file import replace_file
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION, PathCompletionRequest, PathCompletionResult
+from voidcode.capabilities.providers.dispatch import RegisteredProvider, provider_configs
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
 from voidcode.config import CONFIG_FILE_NAME, ModelField, load_config, resolve_providers, update_model_section, update_tui_section
 from voidcode.sdk._client_protocol import SessionClient
-from voidcode.sdk.provider import ProviderTurnResult
+from voidcode.sdk.provider import ProviderExecutionError, ProviderTurnResult
 from voidcode.sdk.resources import (
     ResourceCompletionResult,
     ResourceContractError,
@@ -518,14 +523,63 @@ def withdraw_followup(
     return FollowupWithdrawnEvent(receipt=receipt, session_id=session_id, generation=generation)
 
 
+_LIVE_MODEL_CACHE_TTL_SECONDS = 60.0
+_LIVE_MODEL_CACHE_LOCK = threading.Lock()
+_LIVE_MODEL_CACHE: dict[tuple[str, str, str], tuple[float, tuple[str, ...]]] = {}
+
+
+def _provider_config_digest(raw_entry: object) -> str:
+    encoded = json.dumps(raw_entry, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _live_provider_models(workspace: Path, provider: str, all_providers: Mapping[str, object]) -> tuple[str, ...]:
+    digest = _provider_config_digest(all_providers.get(provider))
+    cache_key = (str(workspace.resolve()), provider, digest)
+    now = time.monotonic()
+    with _LIVE_MODEL_CACHE_LOCK:
+        cached = _LIVE_MODEL_CACHE.get(cache_key)
+        if cached is not None and now - cached[0] < _LIVE_MODEL_CACHE_TTL_SECONDS:
+            return cached[1]
+    parsed = provider_configs({"providers": all_providers})
+    registered = RegisteredProvider(provider, parsed)
+    try:
+        listed = registered.list_models() or ()
+    finally:
+        registered.close()
+    with _LIVE_MODEL_CACHE_LOCK:
+        _LIVE_MODEL_CACHE[cache_key] = (time.monotonic(), listed)
+    return listed
+
+
 def load_model_choices(workspace: Path, *, picker: InteractiveModelPicker, session_id: str, generation: int) -> ModelChoicesLoadedEvent:
-    """Read only the packaged catalog for providers that the live config resolves."""
+    """Read the packaged catalog plus live model lists for dynamic configured providers."""
     try:
         config = load_config(workspace, allow_missing=True)
         entry = config.plugins.get("providers")
         stored = AuthStore(auth_path()).read_all()
         providers = resolve_providers(config, stored_credentials=stored) if entry is None or (entry.enabled and entry.path is None) else {}
-        models = tuple(f"{provider}/{model}" for provider in providers for model in static_catalog_model_ids(provider))
+        models_list: list[str] = []
+        live_errors: list[str] = []
+        for provider in providers:
+            static_ids = static_catalog_model_ids(provider)
+            if static_ids:
+                models_list.extend(f"{provider}/{model}" for model in static_ids)
+                continue
+            try:
+                live_ids = _live_provider_models(workspace, provider, providers)
+            except (ProviderExecutionError, ValueError, OSError) as exc:
+                live_errors.append(f"{provider}: {exc}")
+                continue
+            models_list.extend(f"{provider}/{model}" for model in live_ids)
+        if not models_list and live_errors:
+            return ModelChoicesLoadedEvent(
+                picker=picker,
+                error=f"{'; '.join(live_errors)}. Use /model <provider/model> for a custom model.",
+                session_id=session_id,
+                generation=generation,
+            )
+        models = tuple(models_list)
     except (OSError, ValueError) as exc:
         return ModelChoicesLoadedEvent(picker=picker, error=str(exc), session_id=session_id, generation=generation)
     return ModelChoicesLoadedEvent(picker=picker, models=models, session_id=session_id, generation=generation)

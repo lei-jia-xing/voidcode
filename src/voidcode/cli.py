@@ -47,6 +47,7 @@ from ._cli_parser import (  # noqa: F401
 from ._cli_render import (
     OutputPreference,
     render_error_human,
+    render_state_adopt_human,
     resolve_output_mode,
     should_colorize,
 )
@@ -102,6 +103,40 @@ def _embedded_tui(
     )
 
 
+def _format_cli_error(exc: Exception, *, command: str | None) -> str:
+    """Format CLI errors cleanly without raw Python exception class prefixes."""
+    if command == "resume":
+        from pydantic import ValidationError
+
+        from .sdk.arguments import validation_error_message
+
+        if isinstance(exc, ValidationError):
+            text = validation_error_message("resume", exc)
+            for field_name, flag_name in (
+                ("approval_request_id", "--approval-request-id"),
+                ("grant_session_policy", "--grant-policy"),
+                ("extend_root_actions", "--extend-root-actions"),
+                ("decision", "--decision"),
+                ("reason", "--reason"),
+            ):
+                text = text.replace(field_name, flag_name)
+            return text
+    if isinstance(exc, KeyError):
+        if len(exc.args) == 1 and isinstance(exc.args[0], str):
+            return exc.args[0]
+        return str(exc)
+    detail = str(exc) or type(exc).__name__
+    import sqlite3
+
+    from .core.storage._database import ForeignDatabaseError
+
+    if isinstance(exc, ForeignDatabaseError) and "database does not exist" not in detail:
+        return f"{detail} (check or back up voidcode.db before retrying)"
+    if isinstance(exc, sqlite3.OperationalError):
+        return f"{detail} (check database permissions, disk space, or active locks)"
+    return detail
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     root_args, remaining = _root_parser().parse_known_args(argv if argv is not None else sys.argv[1:])
     parser = build_cli_parser()
@@ -114,6 +149,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     preference: OutputPreference = "json" if want_json else "text" if want_text else "auto"
     output_mode = resolve_output_mode(preference)
     args._output_mode = output_mode
+    args._output_preference = preference
     args._quiet = bool(root_args.quiet or getattr(args, "quiet", False))
 
     tui_new_session = bool(getattr(args, "tui_new_session", False))
@@ -158,6 +194,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 interaction=None,
             )
         elif args.command == "session" and args.session_command in ("usage", "trace", "rewind"):
+            args.session_id = _resolve_session_ref(workspace, bare_directory, args.session_id, include_archived=True)
+        elif args.command == "state" and args.state_command == "adopt" and args.session_id is not None:
+            args.session_id = _resolve_session_ref(workspace, bare_directory, args.session_id, include_archived=True)
+        elif args.command == "rpc" and hasattr(args, "session_id"):
             args.session_id = _resolve_session_ref(workspace, bare_directory, args.session_id, include_archived=True)
         if args.command == "run":
             args.prompt = _resolve_run_prompt(args.prompt)
@@ -245,6 +285,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     fmt=args.format,
                     out_path=args.out,
                     mode=output_mode,
+                    preference=preference,
                 )
             if args.session_command in ("archive", "unarchive"):
                 return _change_session_archive(
@@ -277,7 +318,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if output_mode == "json":
                 print(json.dumps(report, ensure_ascii=False, allow_nan=False))
             else:
-                print(json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False))
+                print(render_state_adopt_human(report, color=should_colorize(sys.stdout, mode=output_mode)))
             return 0
         if args.command == "auth":
             if args.auth_command == "login":
@@ -304,6 +345,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 host=args.host,
                 port=args.port,
                 bearer_token=args.bearer_token,
+                quiet=args._quiet,
+                json_output=(preference == "json"),
             )
             return 0
         with open_core(workspace, state_dir=bare_directory) as core:
@@ -315,21 +358,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 for number, handler in previous.items():
                     signal.signal(number, handler)
     except Exception as exc:
+        error = _format_cli_error(exc, command=args.command)
         if args.command is None:
-            print(f"Error: {type(exc).__name__}: {exc}", file=sys.stderr)
+            print(f"Error: {error}", file=sys.stderr)
+        elif output_mode == "text":
+            print(render_error_human(error, color=should_colorize(sys.stderr, mode=output_mode)), file=sys.stderr)
         else:
-            error = f"{type(exc).__name__}: {exc}"
-            if args.command == "resume":
-                from pydantic import ValidationError
-
-                from .sdk.arguments import validation_error_message
-
-                if isinstance(exc, ValidationError):
-                    error = validation_error_message("resume", exc)
-            if output_mode == "text":
-                print(render_error_human(error, color=should_colorize(sys.stderr, mode=output_mode)), file=sys.stderr)
-            else:
-                print(json.dumps({"status": "failed", "error": error}, ensure_ascii=False, allow_nan=False))
+            print(json.dumps({"status": "failed", "error": error}, ensure_ascii=False, allow_nan=False))
         return 1
     finally:
         reset_logging()

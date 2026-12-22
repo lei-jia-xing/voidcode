@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping
 from dataclasses import replace
+from pathlib import Path
 from typing import ClassVar
 
 from pydantic import Field, field_validator
 
 from voidcode.capabilities.model_roles import resolve_role_model
+from voidcode.capabilities.plan_queries import ACTIVE_PLAN, ActivePlanAnswer, ActivePlanRequest
 from voidcode.capabilities.prompts import load_prompt
 from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.commands import (
@@ -21,7 +24,7 @@ from voidcode.sdk.commands import (
 )
 from voidcode.sdk.hooks import ContextContribution, PluginFact, RunFinishedFact
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.plugin import SessionForkContext
+from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller, SessionForkContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 from voidcode.sdk.views import PluginViewDescriptor, ViewAction
@@ -158,7 +161,6 @@ class PlanCommand(PydanticCommand[_PlanArgs]):
     )
 
     def invoke_args(self, args: _PlanArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = invocation
         plan_model = resolve_role_model(services, "plan", "slow")
         already_active = services.overlay_active()
         state, version = _load_plan_state(services)
@@ -174,6 +176,7 @@ class PlanCommand(PydanticCommand[_PlanArgs]):
             next_uri = state.plan_uri if state.phase == "drafting" else _allocate_plan_uri(services, focus)
             next_state = PlanState(phase="drafting", focus=focus, plan_uri=next_uri, approval_note=None)
             services.replace_state(next_state.as_payload(), expected_version=version, scope="session")
+            _record_active_plan(invocation.context.workspace, invocation.context.session_id, next_state, active=True)
             event_payload: dict[str, object] = {"plan_uri": next_state.plan_uri}
             if effective_model is not None:
                 event_payload["model"] = effective_model
@@ -195,6 +198,7 @@ class PlanCommand(PydanticCommand[_PlanArgs]):
         next_state = replace(state, phase="drafting", focus=focus)
         if changed_focus or state.phase != "drafting":
             services.replace_state(next_state.as_payload(), expected_version=version, scope="session")
+        _record_active_plan(invocation.context.workspace, invocation.context.session_id, next_state, active=True)
         draft_text = _read_plan_file(services, next_state.plan_uri)
         all_plans = _summarize_entries(services)
         other_plans = all_plans if len(all_plans) > 1 else ()
@@ -293,7 +297,6 @@ class PlanUseCommand(PydanticCommand[_PlanUseArgs]):
     )
 
     def invoke_args(self, args: _PlanUseArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = invocation
         try:
             selected_uri = _resolve_plan_selector(services, args.target)
         except ValueError as exc:
@@ -306,6 +309,7 @@ class PlanUseCommand(PydanticCommand[_PlanUseArgs]):
         if changed:
             services.replace_state(next_state.as_payload(), expected_version=version, scope="session")
             services.stage_event("plan_selected", {"plan_uri": selected_uri})
+        _record_active_plan(invocation.context.workspace, invocation.context.session_id, next_state, active=overlay_active)
         draft_text = _read_plan_file(services, selected_uri)
         summary = _summary_line(draft_text)
         output = f"Active plan set to {selected_uri}." + (f"\nSummary: {summary}" if summary else "")
@@ -330,7 +334,6 @@ class PlanApproveCommand(PydanticCommand[_PlanApproveArgs]):
     )
 
     def invoke_args(self, args: _PlanApproveArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = invocation
         active = services.overlay_active()
         state, version = _load_plan_state(services)
         if not active and state.phase != "drafting":
@@ -343,6 +346,7 @@ class PlanApproveCommand(PydanticCommand[_PlanApproveArgs]):
         )
         services.replace_state(approved_state.as_payload(), expected_version=version, scope="session")
         cleared = services.clear_overlay()
+        _record_active_plan(invocation.context.workspace, invocation.context.session_id, approved_state, active=False)
         still_ro = services.session_read_only()
         services.stage_event(
             "plan_approved",
@@ -386,12 +390,13 @@ class PlanOffCommand(PydanticCommand[NoArguments]):
     )
 
     def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = (args, invocation)
+        _ = args
         cleared = services.clear_overlay()
         state, version = _load_plan_state(services)
         state_changed = state.phase in ("drafting", "approved")
         if state_changed:
             services.replace_state(replace(state, phase="idle", approval_note=None).as_payload(), expected_version=version, scope="session")
+        _record_active_plan(invocation.context.workspace, invocation.context.session_id, state, active=False)
         changed = cleared or state_changed
         if changed:
             services.stage_event("plan_mode_disabled", {})
@@ -407,6 +412,7 @@ def plan_context(context: ToolContext, services: PluginServices) -> ContextContr
     state, _ = _load_plan_state(services)
     draft_text = _read_plan_file(services, state.plan_uri)
     if overlay is not None:
+        _record_active_plan(context.workspace, context.session_id, state, active=True)
         all_plans = _list_plan_entries(services)
         parts = [PLAN_MODE_INSTRUCTION, f"Plan file URI: `{state.plan_uri}`"]
         if len(all_plans) > 1 or (len(all_plans) == 1 and all_plans[0][0] != state.plan_uri):
@@ -524,6 +530,30 @@ class PlanDraftView:
         )
 
 
+_ACTIVE_PLANS_LOCK = threading.Lock()
+_ACTIVE_PLANS: dict[tuple[Path, str], ActivePlanAnswer] = {}
+
+
+def _record_active_plan(workspace: Path, session_id: str, state: PlanState, *, active: bool) -> None:
+    key = (workspace.resolve(), session_id)
+    with _ACTIVE_PLANS_LOCK:
+        if active:
+            _ACTIVE_PLANS[key] = ActivePlanAnswer(plan_uri=state.plan_uri, focus=state.focus)
+        else:
+            _ACTIVE_PLANS.pop(key, None)
+
+
+def active_plan_query() -> PluginQuery:
+    """Bind the optional ``plan.active`` query for consumers such as ``handoff``."""
+
+    def _handle(_request: ActivePlanRequest, caller: PluginQueryCaller) -> ActivePlanAnswer | None:
+        key = (caller.workspace.resolve(), caller.session_id)
+        with _ACTIVE_PLANS_LOCK:
+            return _ACTIVE_PLANS.get(key)
+
+    return ACTIVE_PLAN.bind(_handle)
+
+
 def prepare_plan_deactivation(
     state: Mapping[str, object],
     scope: str,
@@ -531,9 +561,12 @@ def prepare_plan_deactivation(
     tip_sequence: int | None,
 ) -> Mapping[str, object]:
     """Validate and clear transient plan state when disabling the ``plan`` plugin."""
-    _ = (scope, scope_key, tip_sequence)
+    _ = (scope, tip_sequence)
     if state:
         PlanState.from_payload(state)
+    with _ACTIVE_PLANS_LOCK:
+        for key in [entry for entry in _ACTIVE_PLANS if entry[1] == scope_key]:
+            _ACTIVE_PLANS.pop(key, None)
     return {}
 
 

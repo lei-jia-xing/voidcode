@@ -124,6 +124,12 @@ def _decode_session_row(row: Sequence[object]) -> SessionRow:
     )
 
 
+def _validate_limit(limit: int) -> int:
+    if type(limit) is not int or limit <= 0:
+        raise ValueError("limit must be a positive integer")
+    return limit
+
+
 def _sessions(connection: sqlite3.Connection, workspace: str | None, limit: int | None, *, include_archived: bool) -> tuple[SessionRecord, ...]:
     sql = f"SELECT {_SESSION_COLUMNS} FROM sessions WHERE 1 = 1"
     params: tuple[object, ...] = ()
@@ -135,17 +141,18 @@ def _sessions(connection: sqlite3.Connection, workspace: str | None, limit: int 
     sql += " ORDER BY updated_at DESC"
     if limit is not None:
         sql += " LIMIT ?"
-        params = (*params, max(1, limit))
+        params = (*params, _validate_limit(limit))
     cursor = connection.execute(sql, params)
     return tuple(_decode_session(row) for row in cursor.fetchall())
 
 
 def _session_rows(connection: sqlite3.Connection, workspace: str, *, limit: int, include_archived: bool) -> tuple[SessionRow, ...]:
+    _validate_limit(limit)
     sql = _SESSION_ROWS + " WHERE workspace = ?"
     if not include_archived:
         sql += " AND archived_at IS NULL"
     sql += " ORDER BY updated_at DESC LIMIT ?"
-    return tuple(_decode_session_row(row) for row in connection.execute(sql, (*_ROW_EVENTS, workspace, max(1, limit))))
+    return tuple(_decode_session_row(row) for row in connection.execute(sql, (*_ROW_EVENTS, workspace, limit)))
 
 
 def _build_fts5_query(raw: str) -> str | None:
@@ -167,10 +174,11 @@ def _search_sessions(
 ) -> tuple[SessionSearchHit, ...]:
     from ...sdk._session_row import SessionSearchHit
 
+    _validate_limit(limit)
     fts_query = _build_fts5_query(query)
     if fts_query is None:
         return ()
-    capped_limit = max(1, min(limit, 200))
+    capped_limit = min(limit, 200)
     scan_limit = max(capped_limit * 10, 200)
     raw_hits = connection.execute(
         """
@@ -214,6 +222,7 @@ def _search_sessions(
 
 def inspect_session_list(database: Path, workspace: str, *, limit: int, include_archived: bool = False) -> tuple[SessionRow, ...]:
     """Read the workspace list and its metadata from one committed SQLite snapshot."""
+    _validate_limit(limit)
     try:
         database.lstat()
     except FileNotFoundError:
@@ -231,6 +240,7 @@ def inspect_session_search(
     include_archived: bool = False,
 ) -> tuple[SessionSearchHit, ...]:
     """Run an offline FTS5 full-text search across committed workspace sessions."""
+    _validate_limit(limit)
     try:
         database.lstat()
     except FileNotFoundError:

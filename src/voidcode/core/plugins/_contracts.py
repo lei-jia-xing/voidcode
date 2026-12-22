@@ -148,6 +148,16 @@ class LeaseContext:
     opened_thread_id: int = field(default_factory=threading.get_ident, init=False, repr=False)
 
 
+def _wire_tool_schema_characters(definition: ToolDefinition) -> int:
+    """Measure only the fields projected onto the provider tool-calling wire."""
+    wire_payload = {
+        "name": definition.name,
+        "description": definition.description,
+        "input_schema": json_wire_object(definition.input_schema),
+    }
+    return len(canonical_json(wire_payload))
+
+
 @dataclass(frozen=True, slots=True)
 class EffectiveTool:
     """One provider-visible tool bound to its exact runtime target for a dispatch."""
@@ -168,7 +178,7 @@ class EffectiveTool:
         validator = schema_validator(schema) if schema else None
         encoded = encode_tool_definition(definition)
         payload = {"owner": self.owner, "target_id": self.target_id, "definition": encoded}
-        object.__setattr__(self, "definition_characters", len(canonical_json(encoded)))
+        object.__setattr__(self, "definition_characters", _wire_tool_schema_characters(definition))
         object.__setattr__(self, "validator", validator)
         object.__setattr__(self, "digest", hashlib.sha256(canonical_json(payload).encode()).hexdigest())
 
@@ -187,11 +197,11 @@ class CatalogSnapshot:
     hooks: tuple[HookCatalogEntry, ...]
 
     def tool_schema_characters(self, tools: tuple[ToolDefinition, ...]) -> int:
-        """Count full definitions at admission and measure deferred stubs as advertised."""
+        """Count wire-projected tool fields at admission and measure deferred stubs as advertised."""
         total = 0
         for tool in tools:
             binding = self.visible[tool.name]
-            total += binding.definition_characters if tool is binding.definition else len(canonical_json(encode_tool_definition(tool)))
+            total += binding.definition_characters if tool is binding.definition else _wire_tool_schema_characters(tool)
         return total
 
     @property

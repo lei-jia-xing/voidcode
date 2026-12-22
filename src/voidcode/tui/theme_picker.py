@@ -31,22 +31,26 @@ class ThemeEntry:
     source: str
 
 
-def _preview_card(theme_name: str) -> ui.UiNode:
-    return ui.panel(
-        ui.col(
-            ui.row(
-                ui.badge("running", highlight="info"),
-                ui.badge("ok", highlight="success"),
-                ui.badge("warn", highlight="warning"),
-                ui.badge("err", highlight="error"),
-            ),
-            ui.progress(7, 10, label="Context", bar_width=14),
+def _preview_card(theme_name: str, *, compact: bool = False) -> ui.UiNode:
+    children: list[ui.UiNode] = [
+        ui.row(
+            ui.badge("running", highlight="info"),
+            ui.badge("ok", highlight="success"),
+            ui.badge("warn", highlight="warning"),
+            ui.badge("err", highlight="error"),
+        ),
+        ui.progress(7, 10, label="Context", bar_width=14),
+    ]
+    if not compact:
+        children.append(
             ui.when(
                 52,
                 ui.code("def theme(name: str) -> str:\n    return f'colorscheme {name}'", language="python"),
-            ),
-            ui.diff("theme = 'native'\n", f"theme = '{theme_name}'\n", path="voidcode.toml"),
-        ),
+            )
+        )
+    children.append(ui.diff("theme = 'native'\n", f"theme = '{theme_name}'\n", path="voidcode.toml"))
+    return ui.panel(
+        ui.col(*children),
         title=f"Preview · {theme_name}",
         highlight="border_active",
         title_highlight="title",
@@ -150,9 +154,21 @@ class InteractiveThemePicker:
         inner = max(8, width - 4)
 
         preview_name = self.hovered_name or resolved.theme_name
-        preview_rows = render_ui_node(_preview_card(preview_name), inner, resolved, panel_box=panel_box) if max_rows >= 14 else []
-        # Reserve rows: top border + header + filter/hint + bottom border + preview
-        list_budget = max(3, max_rows - 4 - len(preview_rows))
+        border_overhead = 2 if panel_box is not None else 1
+        # Reserve borders/title + header + filter/hint row
+        chrome = border_overhead + 2
+        min_list_rows = min(3, max(1, max_rows - chrome))
+        preview_budget = max_rows - chrome - min_list_rows
+        preview_rows: list[str] = []
+        if preview_budget > 0:
+            full_preview = render_ui_node(_preview_card(preview_name), inner, resolved, panel_box=panel_box)
+            if len(full_preview) <= preview_budget:
+                preview_rows = full_preview
+            else:
+                compact_preview = render_ui_node(_preview_card(preview_name, compact=True), inner, resolved, panel_box=panel_box)
+                if len(compact_preview) <= preview_budget:
+                    preview_rows = compact_preview
+        list_budget = max(1, max_rows - chrome - len(preview_rows))
         visible = list_budget if len(filtered) <= list_budget else max(1, list_budget - 2)
         start = max(0, min(self.selected_index, max(0, len(filtered) - visible)))
         end = min(len(filtered), start + visible)

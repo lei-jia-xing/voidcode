@@ -15,12 +15,15 @@ from typing import TYPE_CHECKING, Literal
 
 from ._cli_render import (
     CliOutputMode,
+    OutputPreference,
     emit_json,
     format_bytes,
     render_auth_check_human,
     render_auth_mutation_human,
     render_auth_status_human,
     render_doctor_human,
+    render_error_human,
+    render_rewind_restore_preview_human,
     render_rpc_human,
     render_run_progress_event,
     render_run_result_human,
@@ -170,6 +173,7 @@ def _session_export(
     fmt: Literal["md", "markdown", "jsonl"] | None,
     out_path: Path | None,
     mode: CliOutputMode = "json",
+    preference: OutputPreference = "auto",
 ) -> int:
     from contextlib import closing
 
@@ -197,7 +201,8 @@ def _session_export(
     rendered = export_transcript_jsonl(entries) if resolved_fmt == "jsonl" else export_transcript_markdown(target_id, entries)
 
     if out_path is None:
-        if mode == "json":
+        wrap_json = preference == "json" or (fmt is None and mode == "json")
+        if wrap_json:
             emit_json({"status": "ok", "session_id": target_id, "format": resolved_fmt, "content": rendered})
         else:
             sys.stdout.write(rendered)
@@ -309,7 +314,7 @@ def _prune_branch(
             emit_json({"status": "failed", "error": str(exc), "plan": asdict(exc.plan)})
         else:
             color = should_colorize(sys.stderr, mode=mode)
-            print(f"Error: {exc}", file=sys.stderr)
+            print(render_error_human(str(exc), color=color), file=sys.stderr)
             print(render_session_mutation_human("prune_plan", asdict(exc.plan), color=color), file=sys.stderr)
         return 1
     payload = asdict(receipt)
@@ -438,7 +443,10 @@ def _execute_run_streaming(
 ) -> CoreResult:
     """Shared worker + commit-wait event tailer for JSONL and live stderr progress."""
     from .core.storage.store import UnknownSession
+    from .sdk._client_run_models import _validated_root_action_budget, _validated_steps
 
+    _validated_steps(max_steps)
+    _validated_root_action_budget(root_action_budget)
     if session_id is None:
         target_session_id = core.create_session().session_id
         cursor = 0
@@ -766,6 +774,16 @@ def _inspect_provider_credential(
         if value is not None and value.strip():
             return 0, {"status": "ready", "provider": canonical, "type": "api_key", "source": variable}
 
+    from .capabilities.providers.registry import PROVIDER_TABLE_BY_ID
+
+    if canonical not in PROVIDER_TABLE_BY_ID and canonical not in loaded_cfg.providers:
+        return 1, {
+            "status": "unknown_provider",
+            "provider": canonical,
+            "type": None,
+            "source": None,
+            "error": f"unknown provider {canonical!r}: not in built-in provider table or voidcode.toml",
+        }
     return 1, {"status": "not_ready", "provider": canonical, "type": None, "source": None}
 
 
@@ -829,6 +847,14 @@ def _doctor(workspace: Path, directory: Path, *, mode: CliOutputMode = "json", p
     return 1 if report.get("status") == "error" else 0
 
 
+def _run_exit_code(result: CoreResult) -> int:
+    if result.status == "failed":
+        return 1
+    if result.status == "interrupted":
+        return 1 if result.stop_cause == "limit_reached" else 130
+    return 0
+
+
 def _latest_session_from_core(core: Core) -> str:
     store = getattr(core, "store", None)
     workspace = getattr(core, "workspace", None)
@@ -842,7 +868,6 @@ def _latest_session_from_core(core: Core) -> str:
 def _dispatch(core: Core, args: argparse.Namespace) -> int:
     mode: CliOutputMode = getattr(args, "_output_mode", "json")
     quiet: bool = bool(getattr(args, "_quiet", False))
-    color = should_colorize(sys.stdout, mode=mode)
     err_color = should_colorize(sys.stderr, mode=mode)
 
     if args.command == "run":
@@ -863,7 +888,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 interaction=None,
                 images=images,
             )
-            return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
+            return _run_exit_code(result)
 
         if mode == "text" and not quiet and hasattr(core, "events_after") and hasattr(core, "commit_generation"):
 
@@ -910,7 +935,6 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 payload,
                 usage=usage_payload,
                 elapsed_ms=elapsed_ms,
-                color=color,
                 err_color=err_color,
                 quiet=quiet,
             )
@@ -918,7 +942,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 print(stdout_text)
             if footer_text:
                 print(footer_text, file=sys.stderr)
-        return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
+        return _run_exit_code(result)
 
     if args.command == "resume":
         t0 = time.perf_counter()
@@ -928,12 +952,12 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
         if mode == "json":
             emit_json(payload)
         else:
-            stdout_text, footer_text = render_run_result_human(payload, elapsed_ms=elapsed_ms, color=color, err_color=err_color, quiet=quiet)
+            stdout_text, footer_text = render_run_result_human(payload, elapsed_ms=elapsed_ms, err_color=err_color, quiet=quiet)
             if stdout_text:
                 print(stdout_text)
             if footer_text:
                 print(footer_text, file=sys.stderr)
-        return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
+        return _run_exit_code(result)
 
     if args.command == "session":
         return _dispatch_session(core, args, mode=mode)
@@ -977,7 +1001,17 @@ def _dispatch_session(core: Core, args: argparse.Namespace, *, mode: CliOutputMo
             restore_files=args.restore_files,
             include_conflicts=args.include_conflicts,
             # --restore-files is the consent; still surface what is about to happen.
-            on_confirmation_preview=lambda confirmation: emit_json(confirmation.as_payload(), stream=sys.stderr),
+            on_confirmation_preview=lambda confirmation: (
+                emit_json(confirmation.as_payload(), stream=sys.stderr)
+                if mode == "json"
+                else print(
+                    render_rewind_restore_preview_human(
+                        confirmation.as_payload(),
+                        color=should_colorize(sys.stderr, mode=mode),
+                    ),
+                    file=sys.stderr,
+                )
+            ),
         )
         payload = outcome.receipt.as_payload()
         if outcome.restore_error is not None:
@@ -1026,7 +1060,7 @@ def _dispatch_rpc(core: Core, args: argparse.Namespace, *, mode: CliOutputMode =
             )
         )
         _emit_rpc("answer-ask", result.as_payload(), mode=mode, color=color)
-        return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
+        return _run_exit_code(result)
     if args.rpc_command == "cancel-ask":
         result = core.await_foreground_composition(
             core.cancel_ask(
@@ -1036,7 +1070,7 @@ def _dispatch_rpc(core: Core, args: argparse.Namespace, *, mode: CliOutputMode =
             )
         )
         _emit_rpc("cancel-ask", result.as_payload(), mode=mode, color=color)
-        return 130 if result.status == "interrupted" else 1 if result.status == "failed" else 0
+        return _run_exit_code(result)
     if args.rpc_command == "approval-policies":
         if args.revoke:
             revoked = core.revoke_approval_policy(args.session_id, args.revoke)

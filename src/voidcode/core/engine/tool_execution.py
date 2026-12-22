@@ -70,6 +70,10 @@ class ToolExecutionManager:
     def _effective_workspace(self, execution: _Execution) -> tuple[Path, Path | None]:
         return effective_workspace(execution, self._host.workspace)
 
+    def workspace_for(self, execution: _Execution) -> Path:
+        """Return the effective workspace root for ``execution`` (including child worktrees)."""
+        return self._effective_workspace(execution)[0]
+
     def _commit_tool_intent(
         self,
         execution: _Execution,

@@ -17,10 +17,12 @@ class NoArguments(Arguments):
 
 def validation_error_message(label: str, error: ValidationError) -> str:
     """Render the first validation failure without echoing argument values."""
-    errors = error.errors(include_url=False)
+    errors = error.errors(include_url=False, include_context=False, include_input=False)
     first = errors[0]
-    location = ".".join(str(part) for part in first.get("loc", ())) or "<arguments>"
-    message = f"{label} rejected invalid arguments: {location}: {first.get('msg', 'invalid value')}"
+    location = ".".join(str(part) for part in first.get("loc", ()))
+    raw_msg = str(first.get("msg", "invalid value")).removeprefix("Value error, ")
+    detail = f"{location}: {raw_msg}" if location else raw_msg
+    message = f"{label} rejected invalid arguments: {detail}"
     if len(errors) > 1:
         message += f" (+{len(errors) - 1} more)"
     return message

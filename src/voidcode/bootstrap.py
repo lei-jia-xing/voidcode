@@ -195,7 +195,10 @@ def _plugin_root(
     entry: PluginEntry,
 ) -> Path:
     if entry.path is not None:
-        root = (workspace / entry.path).resolve(strict=True)
+        try:
+            root = (workspace / entry.path).resolve(strict=True)
+        except FileNotFoundError as exc:
+            raise ValueError(f"plugin {plugin_id} path does not exist: {entry.path!r} (under {workspace})") from exc
         if not root.is_dir():
             raise ValueError(f"plugin {plugin_id} path is not a directory: {root}")
     else:
@@ -317,12 +320,13 @@ def _plugin_inputs(
 
 def _execution_config(config: Config) -> ExecutionConfig:
     """Runtime view of model/policy: typed and range-checked for the core."""
+    sandbox_read_only = config.sandbox is not None and config.sandbox.mode == "read-only"
     return ExecutionConfig(
         model=config.model.model,
         reasoning_effort=config.model.reasoning_effort,
         policy=ExecutionPolicy(
             approval_mode=config.policy.approval_mode,
-            read_only=config.policy.read_only,
+            read_only=config.policy.read_only or sandbox_read_only,
         ),
         max_root_children=config.policy.max_root_children,
     )
@@ -464,19 +468,44 @@ def restore_admission(
     return _build_admission(config, inputs, revision_id=revision_id, payload=payload, snapshot=snapshot)
 
 
-def validate_providers(config: Config, registered: Sequence[str], *, providers: Mapping[str, object]) -> None:
-    names = set(registered)
+def _missing_provider_error(label: str, target: str) -> str:
+    provider_name, separator, model_name = target.partition("/")
+    if not separator or not model_name:
+        return f"{label} ({target!r}) must name a configured provider/model"
+    from .capabilities.providers.registry import PROVIDER_TABLE_BY_ID
+
+    row = PROVIDER_TABLE_BY_ID.get(provider_name)
+    hints: list[str] = []
+    if row is not None and row.env_vars:
+        hints.append(f"export {row.env_vars[0]}=...")
+    hints.append(f"voidcode auth login {provider_name}")
+    hints.append(f"configure [providers.{provider_name}] in {CONFIG_FILE_NAME}")
+    remediation = "; or ".join(hints)
+    return f"{label} provider {provider_name!r} has no configured credential for {target!r} ({remediation})"
+
+
+def _validate_configured_models(config: Config, *, providers: Mapping[str, object]) -> None:
     model = config.model.model
     if model is not None:
         provider_name, separator, model_name = model.partition("/")
         if not separator or not model_name or provider_name not in providers:
-            raise ValueError("model must name a configured provider/model")
-        if provider_name not in names:
-            raise ValueError(f"model provider {provider_name!r} is not registered by any admitted plugin")
+            raise ValueError(_missing_provider_error("model", model))
     for role, target in config.model.roles.as_mapping().items():
         provider_name, separator, model_name = target.partition("/")
         if not separator or not model_name or provider_name not in providers:
-            raise ValueError(f"model.roles.{role} must name a configured provider/model")
+            raise ValueError(_missing_provider_error(f"model.roles.{role}", target))
+
+
+def validate_providers(config: Config, registered: Sequence[str], *, providers: Mapping[str, object]) -> None:
+    names = set(registered)
+    _validate_configured_models(config, providers=providers)
+    model = config.model.model
+    if model is not None:
+        provider_name = model.partition("/")[0]
+        if provider_name not in names:
+            raise ValueError(f"model provider {provider_name!r} is not registered by any admitted plugin")
+    for role, target in config.model.roles.as_mapping().items():
+        provider_name = target.partition("/")[0]
         if provider_name not in names:
             raise ValueError(f"model.roles.{role} provider {provider_name!r} is not registered by any admitted plugin")
     if not config.providers:
@@ -551,8 +580,13 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
         )
 
     sandbox = _sandbox_for(config, workspace, state_dir, admission)
+    wrote_snapshot = False
     if current_revision is None:
+        raw_providers = admission.private_snapshot.get("providers")
+        if isinstance(raw_providers, Mapping):
+            _validate_configured_models(config, providers=raw_providers)
         snapshots.write(admission.revision_id, admission.private_snapshot)
+        wrote_snapshot = True
 
     def load_revision(target: str | None, allow_missing: bool) -> tuple[Admission, Sandbox | None]:
         """Use the approved configuration when one is pinned, reading current plugin source."""
@@ -577,23 +611,31 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
         snapshots.write(candidate.revision_id, candidate.private_snapshot)
 
     process_host = ProcessHost(spool_dir=state_dir / "process-spool")
-    return Core(
-        workspace=workspace,
-        state_dir=state_dir,
-        config=admission.config,
-        plugins=admission.plugins,
-        revision_id=admission.revision_id,
-        revision_payload=admission.revision_payload,
-        admission=admission,
-        load_revision=load_revision,
-        persist_revision=persist_revision,
-        sandbox=sandbox,
-        usage_projector_factory=UsageProjector,
-        trace_projector_factory=TraceProjector,
-        process_host=process_host,
-        clock=clock,
-        auto_drain=auto_drain,
-    )
+    try:
+        return Core(
+            workspace=workspace,
+            state_dir=state_dir,
+            config=admission.config,
+            plugins=admission.plugins,
+            revision_id=admission.revision_id,
+            revision_payload=admission.revision_payload,
+            admission=admission,
+            load_revision=load_revision,
+            persist_revision=persist_revision,
+            sandbox=sandbox,
+            usage_projector_factory=UsageProjector,
+            trace_projector_factory=TraceProjector,
+            process_host=process_host,
+            clock=clock,
+            auto_drain=auto_drain,
+        )
+    except BaseException:
+        if fresh_first_adoption:
+            if wrote_snapshot:
+                (state_dir / PRIVATE_DIR_NAME / f"{admission.revision_id}.json").unlink(missing_ok=True)
+            for suffix in ("", "-wal", "-shm"):
+                Path(f"{database}{suffix}").unlink(missing_ok=True)
+        raise
 
 
 @contextmanager
@@ -641,7 +683,7 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
         raise ValueError("state directory must be outside the workspace writable by file tools")
     database = state_dir / DATABASE_FILENAME
     with state_directory_lease(state_dir), _workspace_lease(workspace):
-        store = SqliteStore(database, clock=clock)
+        store = SqliteStore(database, create=False, clock=clock)
         try:
             expected_revision = store.workspace_current(str(workspace))
             if expected_revision is None:

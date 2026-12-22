@@ -90,7 +90,7 @@ def test_long_context_prices_respect_threshold_and_unknown_counts() -> None:
     assert cost(100, 0) == 100
     assert cost(101, 0) == 202
     assert cost(201, 0) == 603
-    assert cost(100, None) is None
+    assert cost(100, None) == 100
 
 
 def test_thinking_budget_tables_are_positive_literals() -> None:

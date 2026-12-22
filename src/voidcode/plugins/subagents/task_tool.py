@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import ClassVar
 
-from voidcode.capabilities.prompts import load_prompt
 from voidcode.capabilities.worktrees import WorktreeRecord
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
@@ -49,7 +48,18 @@ from .worktrees import (
     _worktree_lines,
 )
 
-TASK_DESCRIPTION = load_prompt(__package__, "prompts/task_tool.md")
+TASK_DESCRIPTION = (
+    "Delegate work to a child session, follow up, page its history, or read/cancel it.\n"
+    "- Spawn: set prompt (optional label, subagent_type profile, tool_allowlist narrowing, "
+    "max_steps for the initial run only — not a session lifetime cap or inherited by send, "
+    "result_schema JSON Schema, isolate=true git worktree).\n"
+    "- run_in_background=true (default) returns task_id and delivers completion automatically "
+    "(use wait for undelivered results); false waits in-call.\n"
+    '- Control with task_id: operation="output" (join current run, page with output_offset/output_limit), '
+    '"send" (follow-up; receipt is started/queued/parked), '
+    '"history" (page transcript with after_sequence/history_offset/limit; untrusted data), or "cancel".\n'
+    "- Never relaunch equivalent work; answer waiting children via send before waiting again."
+)
 
 
 class TaskTool(PydanticTool[TaskArgsModel]):
@@ -69,94 +79,77 @@ class TaskTool(PydanticTool[TaskArgsModel]):
                 "prompt": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Full delegated task prompt to spawn a child, or the follow-up text for operation=send.",
+                    "description": "Delegated prompt (spawn) or follow-up text (operation=send).",
                 },
-                "label": {"type": "string", "description": "Optional short delegation label."},
+                "label": {"type": "string", "description": "Short label."},
                 "subagent_type": {
                     "type": "string",
                     "minLength": 1,
-                    "description": (
-                        "Optional child profile id (a builtin like execute, review, explore, research, or plan, "
-                        "or a workspace custom profile from .claude/agents); the child runs that profile's "
-                        "prompt text, tools, and read-only stance. Unknown ids fail. Omit to inherit your own "
-                        "tool scope instead."
-                    ),
+                    "description": "Child profile id (builtin or custom); inherits scope, never widens read-only.",
                 },
                 "tool_allowlist": {
                     "type": "array",
                     "minItems": 1,
                     "items": {"type": "string", "minLength": 1},
-                    "description": "Optional tool names the child may use; never wider than your own scope.",
+                    "description": "Subset of your tools allowed for the child.",
                 },
                 "max_steps": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": (
-                        "Optional provider-turn cap for this spawn's initial run; a later send starts a new run "
-                        "and does not inherit it. Not a child-session lifetime cap."
-                    ),
+                    "description": "Turn cap for this spawn's initial run only (not inherited by send).",
                 },
                 "result_schema": {
                     "type": "object",
-                    "description": (
-                        "Optional JSON Schema (one JSON object) the child's final result must match; "
-                        "spawn only. The child is instructed to deliver exactly one matching object, "
-                        "and reads report validated data or a parse_error — never a guess."
-                    ),
+                    "description": "JSON Schema object the child's final result must match (spawn only).",
                 },
                 "run_in_background": {
                     "type": "boolean",
                     "default": True,
-                    "description": "true returns the task_id immediately and delivers completion automatically; false waits for the child.",
+                    "description": "true returns task_id immediately; false waits.",
                 },
                 "isolate": {
                     "type": "boolean",
                     "default": False,
-                    "description": (
-                        "true runs this child in an isolated temporary git worktree outside the workspace and merges changes on completion."
-                    ),
+                    "description": "Run in an isolated git worktree; merge on settle.",
                 },
                 "operation": {
                     "type": "string",
                     "enum": list(_TASK_OPERATIONS),
-                    "description": (
-                        "output joins the current child run; send adds a same-session follow-up; "
-                        "history pages the transcript; cancel requests cancellation and reports whether it was accepted."
-                    ),
+                    "description": "output | send | history | cancel for an existing task_id.",
                 },
-                "task_id": {"type": "string", "minLength": 1, "description": "Child session id returned by a spawn."},
+                "task_id": {"type": "string", "minLength": 1, "description": "Child session id."},
                 "timeout_seconds": {
                     "type": "number",
                     "minimum": 0,
                     "default": DEFAULT_JOIN_TIMEOUT_SECONDS,
-                    "description": "Wait bound in seconds for a synchronous spawn or operation=output.",
+                    "description": "Wait timeout in seconds.",
                 },
                 "output_offset": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Byte offset into the current run's output for operation=output.",
+                    "description": "Output byte offset.",
                 },
                 "output_limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": MAX_OUTPUT_PAGE_BYTES,
-                    "description": "Byte bound for one output page (default 8192).",
+                    "description": "Output byte limit (default 8192).",
                 },
                 "after_sequence": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "History cursor: last event sequence already returned by operation=history.",
+                    "description": "Last returned history sequence.",
                 },
                 "history_offset": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Byte offset into the next event block after after_sequence (from the previous page).",
+                    "description": "Byte offset within next history block.",
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": MAX_HISTORY_EVENTS,
-                    "description": "Maximum event rows read for one history page (default 100).",
+                    "description": "Max history events (default 100).",
                 },
             },
             "required": [],

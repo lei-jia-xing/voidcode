@@ -25,7 +25,6 @@ from voidcode.sdk.views import (
 )
 from voidcode.tui.gates import ApprovalGate
 
-from .formatting import pad_visible_row
 from .keys import Key
 from .picker import fuzzy_filter
 from .styles import Styles, render_icon, resolve_component
@@ -70,15 +69,20 @@ def frame_overlay_panel(
     rail_glyph = styles.symbol("rail") or "▎"
     surface_bg = styles.surface_bg("panel")
     rail = styles.render(border_slot, rail_glyph, color=border_color, background=surface_bg)
-    rail_prefix = f"{rail} " if width >= 3 else rail
+    rail_bg_gap = styles.render("text", " ", background=surface_bg) if surface_bg is not None else " "
+    rail_prefix = f"{rail}{rail_bg_gap}" if width >= 3 else rail
     inner_width = max(1, width - visible_width(rail_prefix))
+
+    def _tint_pad(row: str) -> str:
+        if surface_bg is None:
+            return row
+        pad = max(0, inner_width - visible_width(row))
+        return row + styles.render("text", " " * pad, background=surface_bg) if pad else row
 
     clean_title = escape_terminal_controls(title)
     title_text = Text(clean_title, style=styles.style("title", background=surface_bg, bold=True))
     title_lines = render_lines(title_text, inner_width, theme=styles.rich_theme(), color_system=styles.color_system)
-    head_inner = title_lines[0] if title_lines else ""
-    if surface_bg is not None:
-        head_inner = pad_visible_row(head_inner, inner_width)
+    head_inner = _tint_pad(title_lines[0] if title_lines else "")
 
     body_lines = render_lines(content, inner_width, theme=styles.rich_theme(), color_system=styles.color_system)
     while body_lines and not body_lines[-1].strip():
@@ -86,7 +90,7 @@ def frame_overlay_panel(
 
     rows = [clamp_row(f"{rail_prefix}{head_inner}", width)]
     for line in body_lines:
-        rendered_line = pad_visible_row(line, inner_width) if surface_bg is not None else line
+        rendered_line = _tint_pad(line)
         rows.append(clamp_row(f"{rail_prefix}{rendered_line}", width))
 
     if max_rows is not None and len(rows) > max_rows:
@@ -327,11 +331,28 @@ class InteractiveChoices:
         def row(option: ChoiceOption, index: int, *, selected: bool) -> Text:
             gutter = " > " if selected else "   "
             number = f"[{index + 1}] "
-            detail_clean = f"  {escape_terminal_controls(option.detail)}" if option.detail else ""
-            room = max(1, inner - visible_width(gutter) - visible_width(number) - visible_width(detail_clean))
+            avail = max(4, inner - visible_width(gutter) - visible_width(number))
             clean = escape_terminal_controls(option.label).replace("\n", " ")
-            if visible_width(clean) > room:
-                clean = clamp_row(clean, max(1, room - 1)) + "…"
+            raw_detail = escape_terminal_controls(option.detail).replace("\n", " ") if option.detail else ""
+            detail_clean = ""
+            if raw_detail:
+                label_w = visible_width(clean)
+                detail_w = visible_width(raw_detail)
+                if label_w + 2 + detail_w <= avail:
+                    detail_clean = f"  {raw_detail}"
+                else:
+                    # Keep the option label readable instead of letting a long detail crush it to "M…".
+                    label_cap = min(label_w, max(12, (avail * 3) // 5))
+                    detail_room = avail - label_cap - 2
+                    if detail_room >= 4:
+                        if label_w > label_cap:
+                            clean = clamp_row(clean, max(1, label_cap - 1)) + "…"
+                        detail_text = raw_detail if detail_w <= detail_room else clamp_row(raw_detail, max(1, detail_room - 1)) + "…"
+                        detail_clean = f"  {detail_text}"
+                    elif label_w > avail:
+                        clean = clamp_row(clean, max(1, avail - 1)) + "…"
+            elif visible_width(clean) > avail:
+                clean = clamp_row(clean, max(1, avail - 1)) + "…"
             line = Text(gutter + number, style=resolved.style("warning" if selected else "dim", bold=selected))
             line.append(
                 clean,
@@ -655,9 +676,15 @@ class InteractiveApproval:
             visible_body = body_rows[self.scroll :] if self.scroll < len(body_rows) else []
             return [*header_rows, *visible_body, *action_rows]
 
-        body_budget = max(1, max_rows - len(header_rows) - len(action_rows))
+        base_budget = max(1, max_rows - len(header_rows) - len(action_rows))
+        overflows = len(body_rows) > base_budget
+        body_budget = max(1, base_budget - 1) if overflows and base_budget > 1 else base_budget
         self._page_step = body_budget
         max_scroll = max(0, len(body_rows) - body_budget)
         self.scroll = min(max(0, self.scroll), max_scroll)
         visible_body = body_rows[self.scroll : self.scroll + body_budget]
+        if overflows:
+            end_row = min(self.scroll + body_budget, len(body_rows))
+            indicator = resolved.fg("dim", f"  Lines {self.scroll + 1}–{end_row}/{len(body_rows)}")
+            return [*header_rows, *visible_body, indicator, *action_rows]
         return [*header_rows, *visible_body, *action_rows]

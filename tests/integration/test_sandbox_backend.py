@@ -352,7 +352,7 @@ def test_job_retains_launch_policy_and_report_across_reload(tmp_path: Path, monk
     assert current.list_processes()[0].exit_code == 17
     assert (core.workspace / "original").read_text() == "retained\n"
     effects = core.plugin_runtime.processes.process_effects(job.process_id, owner="test", session_id="s")
-    assert effects is not None and [c.path for c in effects.changes] == [str(core.workspace / "original")]
+    assert effects is not None and [c.path for c in effects.changes] == ["original"]
     refused = current.run_process(["/bin/sh", "-c", "echo blocked > later"], timeout_seconds=20)
     assert refused.exit_code != 0 and not (core.workspace / "later").exists()
     assert not list(runtime_dir.iterdir())

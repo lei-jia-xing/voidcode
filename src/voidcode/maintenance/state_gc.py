@@ -143,6 +143,10 @@ def _collect(directory: Path, *, spool_age_days: int | None, apply: bool) -> Sta
     database = directory / DATABASE_FILENAME
     if not files and (spool_age_days is None or not spool_root.exists()) and not database.exists():
         return StateGcPlan(applied=apply)
+    try:
+        database.lstat()
+    except FileNotFoundError:
+        raise FileNotFoundError(f"database does not exist: {database}") from None
     with closing(open_read_only(database)) as connection:
         connection.execute("BEGIN")
         live_sessions = {str(row[0]) for row in connection.execute("SELECT session_id FROM sessions").fetchall()}

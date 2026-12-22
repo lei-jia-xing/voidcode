@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from .session_reports import SessionReports
     from .tool_execution import ToolExecutionManager
 
-MODEL_CONFIGURATION_GUIDANCE = "no model configured or registered"
+MODEL_CONFIGURATION_GUIDANCE = 'no model configured or registered (set [model] model = "provider/model" in voidcode.toml)'
 
 type CoreRunStatus = SessionStatus | Literal["queued"]
 

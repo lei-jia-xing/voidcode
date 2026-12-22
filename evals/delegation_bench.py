@@ -157,6 +157,33 @@ def create_plugin(config=None) -> Plugin:
     return pkg
 
 
+def _tree_usage(core: Core, root_session_id: str) -> tuple[int, int, int, int, float]:
+    """Sum turns, token buckets, and cost across root and spawned descendant sessions."""
+    pending = [root_session_id]
+    seen: set[str] = set()
+    turns = 0
+    input_tokens = 0
+    output_tokens = 0
+    cache_read_tokens = 0
+    cost_usd = 0.0
+    while pending:
+        sid = pending.pop()
+        if sid in seen:
+            continue
+        seen.add(sid)
+        report = core.reports.usage(sid)
+        turns += report.turn_count
+        input_tokens += report.input_tokens or 0
+        output_tokens += report.output_tokens or 0
+        cache_read_tokens += report.cache_read_tokens or 0
+        cost_usd += report.total_cost_usd or 0.0
+        for ev in core.store.events_by_types(sid, ("core.child_spawned",)):
+            child_id = ev.payload.get("child_session_id")
+            if isinstance(child_id, str) and child_id and child_id not in seen:
+                pending.append(child_id)
+    return turns, input_tokens, output_tokens, cache_read_tokens, cost_usd
+
+
 def _run_disjoint_case(core: Core, ws: Path) -> EvalRunRecord:
     t0 = time.perf_counter()
     sess = core.create_session("eval-worktree-disjoint")
@@ -169,7 +196,7 @@ def _run_disjoint_case(core: Core, ws: Path) -> EvalRunRecord:
         max_steps=8,
     )
     elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
-    usage = core.reports.usage(sess.session_id)
+    turns, input_tokens, output_tokens, cache_read_tokens, cost_usd = _tree_usage(core, sess.session_id)
     trace = core.reports.trace(sess.session_id)
     retries = sum(1 for span in trace.spans if span.retry_count > 0)
     a_ok = "VALUE_A = 42" in (ws / "module_a.py").read_text(encoding="utf-8")
@@ -181,12 +208,12 @@ def _run_disjoint_case(core: Core, ws: Path) -> EvalRunRecord:
         category="disjoint_merge",
         passed=passed,
         score=1.0 if passed else (0.5 if a_ok or b_ok else 0.0),
-        turns=usage.turn_count,
+        turns=turns,
         retries=retries,
-        input_tokens=usage.input_tokens or 0,
-        output_tokens=usage.output_tokens or 0,
-        cache_read_tokens=usage.cache_read_tokens or 0,
-        cost_usd=usage.total_cost_usd or 0.0,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_read_tokens=cache_read_tokens,
+        cost_usd=cost_usd,
         elapsed_ms=elapsed_ms,
         failure_reason=reason,
     )

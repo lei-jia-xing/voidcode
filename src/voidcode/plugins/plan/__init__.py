@@ -14,6 +14,7 @@ from .plan_plugin import (
     PlanOffCommand,
     PlanStatusView,
     PlanUseCommand,
+    active_plan_query,
     plan_context,
     plan_fact_observer,
     prepare_plan_deactivation,
@@ -26,6 +27,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     return Plugin(
         commands=(PlanCommand(), PlanListCommand(), PlanUseCommand(), PlanApproveCommand(), PlanOffCommand()),
         views=(PlanStatusView(), PlanDraftView()),
+        queries=(active_plan_query(),),
         context=plan_context,
         observed_facts=("run_finished",),
         observer=plan_fact_observer,

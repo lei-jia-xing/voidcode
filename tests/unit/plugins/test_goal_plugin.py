@@ -411,7 +411,7 @@ def test_update_goal_tool_3_turn_blocked_discipline(tmp_path: Path) -> None:
 
 def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
     assert GoalCommand.definition.entry == SlashEntry()
-    assert GoalSetCommand.definition.entry is None
+    assert GoalSetCommand.definition.entry == SlashEntry(path=("goal", "set"), argument="objective")
     assert GoalEditCommand.definition.entry is None
     assert GoalPauseCommand.definition.entry is None
     assert GoalResumeCommand.definition.entry is None

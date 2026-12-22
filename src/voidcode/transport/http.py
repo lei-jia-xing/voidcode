@@ -123,6 +123,8 @@ class CoreTransportApp(FastAPI):
         self,
         *,
         core_factory: Callable[[], Core | None],
+        core: Core | None = None,
+        owns_core: bool = True,
         bearer_token: str | None = None,
         allow_origin: str | None = None,
         workspace: Path | None = None,
@@ -138,7 +140,8 @@ class CoreTransportApp(FastAPI):
             exception_handlers={HTTPException: _http_exception_handler},
         )
         self._core_factory = core_factory
-        self._core: Core | None = None
+        self._core: Core | None = core
+        self._owns_core = owns_core
         self._bearer_token = bearer_token
         self._allow_origin = allow_origin
         self._workspace = workspace
@@ -150,16 +153,19 @@ class CoreTransportApp(FastAPI):
 
     @asynccontextmanager
     async def _lifespan(self, _app: FastAPI) -> AsyncGenerator[None]:
-        core = await asyncio.to_thread(self._core_factory)
-        self._core = core
+        core = self._core
+        if core is None:
+            core = await asyncio.to_thread(self._core_factory)
+            self._core = core
         try:
             yield
         finally:
-            if core is not None:
+            if core is not None and self._owns_core:
                 await asyncio.to_thread(core.close)
             if self._rpc_calls:
                 await asyncio.gather(*self._rpc_calls, return_exceptions=True)
-            self._core = None
+            if self._owns_core:
+                self._core = None
 
     def _origin_allowed(self, scope: Scope) -> bool:
         headers = dict(scope.get("headers", []))
@@ -271,6 +277,8 @@ def create_core_app(
     *,
     workspace: Path,
     state_dir: Path | None = None,
+    core: Core | None = None,
+    owns_core: bool = True,
     bearer_token: str | None = None,
     allow_origin: str | None = None,
 ) -> CoreTransportApp:
@@ -282,6 +290,8 @@ def create_core_app(
 
     return CoreTransportApp(
         core_factory=factory,
+        core=core,
+        owns_core=owns_core,
         bearer_token=bearer_token,
         allow_origin=allow_origin,
         workspace=resolved_workspace,

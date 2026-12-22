@@ -8,7 +8,7 @@ from typing import ClassVar
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -34,6 +34,7 @@ class SkillsCommand(PydanticCommand[_SkillsArguments]):
         description="List, filter, and page discovered workspace skills and whether each is enabled.",
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
+        entry=SlashEntry(path=("skills",), argument="query"),
     )
 
     def __init__(self, config: SkillsConfig) -> None:

@@ -62,7 +62,9 @@ def run_embedded_tui(
     tui_config_dir: Path | None = None,
 ) -> int:
     """Launch the TUI against an in-process core: no socket, no HTTP framing."""
+    import os
     import signal
+    from types import FrameType
 
     from voidcode.bootstrap import open_session_client
 
@@ -93,9 +95,29 @@ def run_embedded_tui(
                     pass
 
         signals = tuple(sig for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)) if sig is not None)
-        previous = {number: signal.signal(number, lambda *_: _cancel()) for number in signals}
+        previous = {number: signal.getsignal(number) for number in signals}
+
+        def _on_signal(signum: int, frame: FrameType | None) -> None:
+            if signum == signal.SIGINT:
+                _cancel()
+                return
+            if active.state.working.run_active:
+                _cancel()
+            prev = previous.get(signum, signal.SIG_DFL)
+            if prev is signal.SIG_IGN:
+                return
+            if callable(prev):
+                prev(signum, frame)
+                return
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+        installed = {number: _on_signal for number in signals}
+        for number, handler in installed.items():
+            signal.signal(number, handler)
         try:
             return app.run()
         finally:
             for number, handler in previous.items():
-                signal.signal(number, handler)
+                if signal.getsignal(number) is installed[number]:
+                    signal.signal(number, handler)

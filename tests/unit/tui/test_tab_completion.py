@@ -681,14 +681,15 @@ def test_recursive_completion_respects_the_result_limit(tmp_path: Path) -> None:
     assert len(app.composer.completion) == 50
 
 
-def test_hidden_inspectors_omit_slash_completion_yet_remain_in_palette(tmp_path: Path) -> None:
+def test_inspectors_visible_in_slash_completion_and_palette(tmp_path: Path) -> None:
     from voidcode.tui.palette_editor import open_palette
     from voidcode.tui.views import InteractivePalette
 
     app, _ = _app(tmp_path)
     _type(app, "/")
-    for hidden in ("/hotkeys", "/permissions", "/views", "/state-gc"):
-        assert hidden not in app.composer.completion
+    for inspector in ("/hotkeys", "/permissions", "/views"):
+        assert inspector in app.composer.completion
+    assert "/state-gc" not in app.composer.completion
 
     open_palette(app)
     assert isinstance(app.active_overlay, InteractivePalette)

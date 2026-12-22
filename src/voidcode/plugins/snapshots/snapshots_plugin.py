@@ -371,7 +371,7 @@ class _SnapshotsOverviewCommand(PydanticCommand[NoArguments]):
         name="snapshots",
         description="Inspect tracked workspace file snapshots and external command boundaries.",
         effects=frozenset({ToolEffect.READ}),
-        entry=None,
+        entry=SlashEntry(path=("snapshots",)),
         busy_gate=False,
     )
 
@@ -586,7 +586,7 @@ class _SnapshotsDiffCommand(PydanticCommand[SnapshotDiffArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="snapshots.diff",
         description="Show unified diffs for tracked workspace file changes against pre-change snapshots.",
-        entry=SlashEntry(path=("diff",)),
+        entry=SlashEntry(path=("diff",), argument="path"),
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
     )

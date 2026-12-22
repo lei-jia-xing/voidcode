@@ -103,5 +103,5 @@ def test_state_usage_refuses_foreign_database(tmp_path: Path, capsys: pytest.Cap
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     assert main(["--workspace", str(workspace), "--state-dir", str(state), "state", "usage"]) == 1
-    assert "ForeignDatabaseError" in json.loads(capsys.readouterr().out)["error"]
+    assert "unsupported database file" in json.loads(capsys.readouterr().out)["error"]
     assert database.read_bytes() == b"foreign database bytes"

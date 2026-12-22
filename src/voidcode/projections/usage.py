@@ -140,11 +140,13 @@ class UsageProjector:
         total_uncached_input = 0
         total_cost = 0.0
         total_elapsed_ms = 0
+        seen_input = False
+        seen_output = False
+        seen_cache = False
+        seen_uncached = False
+        seen_cost = False
         unknown_input = False
         unknown_output = False
-        unknown_cache = False
-        unknown_uncached = False
-        unknown_cost = False
         unknown_elapsed = False
         turn_count = 0
 
@@ -155,9 +157,6 @@ class UsageProjector:
             if usage is None:
                 unknown_input = True
                 unknown_output = True
-                unknown_cache = True
-                unknown_uncached = True
-                unknown_cost = True
                 unknown_elapsed = unknown_elapsed or dispatch.elapsed_ms is None
                 if dispatch.elapsed_ms is not None:
                     total_elapsed_ms += int(dispatch.elapsed_ms)
@@ -165,30 +164,29 @@ class UsageProjector:
 
             if usage.input_tokens is not None:
                 total_input += usage.input_tokens
+                seen_input = True
             else:
                 unknown_input = True
 
             if usage.output_tokens is not None:
                 total_output += usage.output_tokens
+                seen_output = True
             else:
                 unknown_output = True
 
             if usage.cache_read_tokens is not None:
                 total_cache_read += usage.cache_read_tokens
-            else:
-                unknown_cache = True
+                seen_cache = True
 
             if usage.uncached_input_tokens is not None:
                 total_uncached_input += usage.uncached_input_tokens
-            else:
-                unknown_uncached = True
+                seen_uncached = True
 
             # One canonical usage DTO carries cost; the event envelope may also
             # carry it, and either source is truthful for this dispatch.
             if dispatch.cost_usd is not None:
                 total_cost += dispatch.cost_usd
-            else:
-                unknown_cost = True
+                seen_cost = True
 
             if dispatch.elapsed_ms is not None:
                 total_elapsed_ms += int(dispatch.elapsed_ms)
@@ -197,11 +195,11 @@ class UsageProjector:
 
         return SessionUsageReport(
             session_id=session_id,
-            input_tokens=None if unknown_input else total_input,
-            output_tokens=None if unknown_output else total_output,
-            cache_read_tokens=None if unknown_cache else total_cache_read,
-            uncached_input_tokens=None if unknown_uncached else total_uncached_input,
-            total_cost_usd=None if unknown_cost else total_cost,
+            input_tokens=total_input if seen_input else None,
+            output_tokens=total_output if seen_output else None,
+            cache_read_tokens=total_cache_read if seen_cache else None,
+            uncached_input_tokens=total_uncached_input if seen_uncached else None,
+            total_cost_usd=total_cost if seen_cost else None,
             has_unknown_usage=unknown_input or unknown_output,
             turn_count=turn_count,
             elapsed_seconds=None if unknown_elapsed else (total_elapsed_ms / 1000.0),

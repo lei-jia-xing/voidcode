@@ -177,6 +177,7 @@ def test_border_spinner_animates_while_running_clean_when_idle() -> None:
     app.state.working.run_active = True
     app._render_frame()
     running_first = list(terminal.frames[-1])
+    app._last_spinner_tick_at -= 1.0
     app._render_frame()
     assert terminal.frames[-1] != running_first
     assert "working" in _frame_text(terminal)

@@ -121,7 +121,7 @@ def prefixed_rows(prefix: str, text: str, styles: Styles, *, slot: str) -> list[
     clean = escape_terminal_controls(text, preserve_newlines=True, preserve_tabs=True)
     rows: list[str] = []
     for index, line in enumerate(clean.split("\n")):
-        head = label if index == 0 else " " * len(prefix) + " "
+        head = label if index == 0 else " " * visible_width(prefix) + " "
         rows.append(f"{head}{line}")
     return rows or [label]
 

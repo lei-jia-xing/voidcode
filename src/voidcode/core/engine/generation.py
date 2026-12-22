@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, get_args
 
-from ...sdk.commands import CommandDescriptor
+from ...sdk.commands import CommandDescriptor, SlashEntry
 from ...sdk.hooks import ObservedFactKind
 from ...sdk.icons import Icon
 from ...sdk.services._read_protocols import ConfigPluginEntry, ConfigSummary, HookCatalogEntry, ObserverCatalogEntry
@@ -101,7 +101,7 @@ _CORE_COMMANDS = (
         description="Show available commands, or detail for one command by canonical name",
         argument_schema=HelpCommandArgs.model_json_schema(),
         effects=(ToolEffect.READ,),
-        entry=None,
+        entry=SlashEntry(path=("help",), argument="name"),
     ),
 )
 RELOAD_COMMAND = CommandDescriptor(

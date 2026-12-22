@@ -56,28 +56,32 @@ _TOOL_NAME = "range_edit"
 
 _RANGE_EDIT_MANUAL = (
     "- Applies 1-based line (and optional startCharacter/endCharacter) edits across workspace files or session local://<path> files.\n"
-    "- Omit both startCharacter and endCharacter together for whole-line replacement.\n"
+    "- Prefer whole-line edits (omit both startCharacter and endCharacter together); endLine is inclusive.\n"
+    "- Do NOT include a trailing '\\n' in whole-line newText; existing line terminators are preserved automatically.\n"
+    "- Character offsets are 1-based half-open [startCharacter, endCharacter): startCharacter is inclusive, endCharacter is exclusive.\n"
+    "- positionEncoding='utf-8' counts UTF-8 bytes (not Unicode codepoints); utf-16 counts code units; utf-32 counts codepoints.\n"
     "- Optional expectedHash checks current bytes; optional version checks the document-state provider (workspace only).\n"
-    "- positionEncoding selects utf-8, utf-16, or utf-32 (defaults to provider encoding or utf-16).\n"
     "- Preflights all files and uniform line endings before committing; payload cap is 64 KiB of newText total."
 )
+
+_MAX_RANGE_EDIT_OUTPUT_DIFF_BYTES = 8 * 1024
 
 
 class _RangeTextEdit(Arguments):
     path: str = Field(min_length=1, pattern=r"\S", description="Path relative to the workspace.")
-    startLine: int = Field(ge=1, description="1-based start line.")
+    startLine: int = Field(ge=1, description="1-based inclusive start line.")
     startCharacter: int | None = Field(
         default=None,
         ge=1,
-        description="1-based character offset on startLine; omit together with endCharacter for whole-line replacement.",
+        description="1-based inclusive offset on startLine (UTF-8 bytes when positionEncoding='utf-8'); omit with endCharacter for whole-line edits.",
     )
-    endLine: int = Field(ge=1, description="1-based end line.")
+    endLine: int = Field(ge=1, description="1-based inclusive end line.")
     endCharacter: int | None = Field(
         default=None,
         ge=1,
-        description="1-based character offset on endLine; omit together with startCharacter for whole-line replacement.",
+        description="1-based exclusive offset on endLine (half-open [start, end)); omit with startCharacter for whole-line edits.",
     )
-    newText: str = Field(description="Replacement text for the range.")
+    newText: str = Field(description="Replacement text; for whole-line edits omit trailing '\\n'.")
     expectedHash: str | None = Field(default=None, description="Optional SHA-256 content hash of the target file for optimistic concurrency.")
     version: int | None = Field(default=None, description="Document-state provider version; must match the active provider's answer when supplied.")
 
@@ -465,6 +469,13 @@ def apply_range_edits(
     ordered_paths = tuple(sorted(applied_files_by_path))
     content = [f"Applied {len(args.edits)} range edit(s) across {len(ordered_paths)} file(s)."]
     content.extend(f"SHA-256 content hash ({path}): {applied_files_by_path[path].content_hash}" for path in ordered_paths)
+    diff_chunks = [applied_files_by_path[path].diff.rstrip("\n") for path in ordered_paths if applied_files_by_path[path].diff]
+    if diff_chunks:
+        combined_diff = "\n".join(diff_chunks)
+        encoded_diff = combined_diff.encode("utf-8")
+        if len(encoded_diff) > _MAX_RANGE_EDIT_OUTPUT_DIFF_BYTES:
+            combined_diff = encoded_diff[:_MAX_RANGE_EDIT_OUTPUT_DIFF_BYTES].decode("utf-8", errors="ignore") + "\n... (diff truncated)"
+        content.append(combined_diff)
     return ToolSuccess(
         tool_name=_TOOL_NAME,
         output=TextOutput("\n".join(content)),

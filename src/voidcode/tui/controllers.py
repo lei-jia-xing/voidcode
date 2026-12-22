@@ -7,7 +7,8 @@ from collections.abc import Mapping
 
 from voidcode.projections.model_usage import compute_output_tps
 from voidcode.sdk import ui
-from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk.command_help import command_label
+from voidcode.sdk.commands import CommandDescriptor, SlashEntry
 from voidcode.sdk.services import SessionUsageReport
 from voidcode.sdk.tools import ToolResult
 from voidcode.sdk.transcript import TranscriptTool
@@ -251,7 +252,7 @@ def build_hotkeys_view(
     """Build declarative UI overlay documenting active composer, client, and catalog shortcuts."""
     editor_rows = (
         ("Enter", "Submit prompt or slash command"),
-        ("Shift+Enter / Ctrl+J", "Insert newline in composer"),
+        ("Shift+Enter / Alt+Enter / Ctrl+J", "Insert newline in composer"),
         ("Tab", "Complete slash command, argument, or @path"),
         ("Up / Down", "Navigate completion or prompt history"),
         ("j / k / g / G", "Scroll open Markdown or UI overlays"),
@@ -263,7 +264,10 @@ def build_hotkeys_view(
         (chord, _CLIENT_ACTION_LABELS.get(action, action)) for chord, action in sorted(client_bindings.items(), key=lambda item: item[0])
     )
     catalog_rows = tuple(
-        (chord, f"/{descriptor.name.replace('.', ' ')} — {descriptor.description}")
+        (
+            chord,
+            f"{command_label(descriptor) if isinstance(descriptor.entry, SlashEntry) else descriptor.name} — {descriptor.description}",
+        )
         for chord, descriptor in sorted(shortcut_bindings.items(), key=lambda item: item[0])
     )
 

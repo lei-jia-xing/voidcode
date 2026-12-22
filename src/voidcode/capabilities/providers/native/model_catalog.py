@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Final
 
 from pydantic import ConfigDict, Field
 from pydantic.dataclasses import dataclass as validated_dataclass
@@ -133,13 +133,87 @@ def _load_provider_catalog(provider: str) -> dict[str, ProviderModelMetadata]:
     return _validate_models(provider, models) if models else {}
 
 
+_OPENROUTER_PROVIDER_ALIASES: Final[dict[str, str]] = {
+    "x-ai": "xai",
+    "z-ai": "zai",
+    "mistralai": "mistral",
+    "moonshotai": "moonshot",
+    "meta-llama": "meta",
+    "stepfun-ai": "stepfun",
+}
+
+
+def _resolve_openrouter_target(model: str) -> tuple[str, str, str] | None:
+    """Split ``<upstream>/<model>[:variant]`` into ``(catalog_provider, catalog_model, variant)``."""
+    upstream_provider, sep, upstream_model = model.partition("/")
+    if not sep or not upstream_provider or not upstream_model:
+        return None
+    raw_catalog = _load_raw_static_catalog()
+    provider_key = upstream_provider if upstream_provider in raw_catalog else _OPENROUTER_PROVIDER_ALIASES.get(upstream_provider)
+    if provider_key is None or provider_key not in raw_catalog:
+        return None
+    catalog = _load_provider_catalog(provider_key)
+    if upstream_model in catalog:
+        return provider_key, upstream_model, ""
+    base_model, variant_sep, variant = upstream_model.partition(":")
+    if variant_sep and base_model and base_model in catalog:
+        return provider_key, base_model, variant
+    return None
+
+
+def resolve_catalog_key(provider_name: str, model_name: str) -> tuple[str, str] | None:
+    """Resolve ``(provider, model)`` to its authoritative catalog key, including OpenRouter upstream IDs."""
+    provider = provider_name.strip().lower()
+    model = model_name.strip().lower()
+    if not model:
+        return None
+    if model in _load_provider_catalog(provider):
+        return provider, model
+    if provider == "openrouter":
+        target = _resolve_openrouter_target(model)
+        if target is not None:
+            return target[0], target[1]
+    return None
+
+
 def static_catalog_metadata(provider_name: str, model_name: str) -> ProviderModelMetadata | None:
     """Shipped metadata used by routing, effort selection and usage pricing."""
     provider = provider_name.strip().lower()
     model = model_name.strip().lower()
     if not model:
         return None
-    return _load_provider_catalog(provider).get(model)
+    direct = _load_provider_catalog(provider).get(model)
+    if direct is not None:
+        return direct
+    if provider == "openrouter":
+        target = _resolve_openrouter_target(model)
+        if target is None:
+            return None
+        upstream_provider, upstream_model, variant = target
+        metadata = _load_provider_catalog(upstream_provider).get(upstream_model)
+        if metadata is None:
+            return None
+        if variant == "free":
+            return replace(
+                metadata,
+                cost_per_input_token=0.0,
+                cost_per_output_token=0.0,
+                cost_per_cache_read_token=0.0,
+                cost_per_cache_write_token=0.0,
+                context_price_tiers=(),
+            )
+        if variant:
+            # Non-free routing variants may differ in billing; keep limits/capabilities, leave cost to gateway usage.
+            return replace(
+                metadata,
+                cost_per_input_token=None,
+                cost_per_output_token=None,
+                cost_per_cache_read_token=None,
+                cost_per_cache_write_token=None,
+                context_price_tiers=(),
+            )
+        return metadata
+    return None
 
 
 def static_catalog_model_ids(provider_name: str) -> tuple[str, ...]:

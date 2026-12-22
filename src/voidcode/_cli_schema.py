@@ -436,7 +436,11 @@ CLI_SPEC = CliCommand(
                 CliCommand(
                     name="rewind",
                     help="Fork a derived idle session backward to an earlier rewind point",
-                    description="List rewind points or fork a new idle session containing events before a chosen user message.",
+                    description=(
+                        "List rewind points or fork a new idle session containing events before a chosen user message.\n"
+                        "Defaults to rewinding right before the latest user message when neither --before-sequence "
+                        "nor --through-sequence is specified."
+                    ),
                     positionals=(CliPositional("session_id", metavar="SESSION", help="Source session to rewind"),),
                     options=(
                         CliOption(

@@ -316,9 +316,9 @@ def test_bare_client_startup_error_writes_stderr_without_json(tmp_path: Path, ca
 @pytest.mark.parametrize(
     ("arguments", "message"),
     [
-        (["--decision", "allow"], "approval_request_id and decision"),
-        (["--approval-request-id", "request", "--decision", "deny", "--reason", "   "], "reason must be a non-empty string"),
-        (["--extend-root-actions", "0"], "extend_root_actions must be a positive integer"),
+        (["--decision", "allow"], "--approval-request-id and --decision"),
+        (["--approval-request-id", "request", "--decision", "deny", "--reason", "   "], "--reason must be a non-empty string"),
+        (["--extend-root-actions", "0"], "--extend-root-actions must be a positive integer"),
     ],
 )
 def test_resume_semantic_validation_precedes_core_open(

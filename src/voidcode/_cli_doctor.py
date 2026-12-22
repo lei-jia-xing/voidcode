@@ -55,7 +55,7 @@ def _check_config(workspace: Path) -> tuple[Config | None, dict[str, object]]:
     try:
         cfg = load_config(workspace, allow_missing=False)
     except (OSError, ValueError) as exc:
-        return None, _check_entry("config", "error", f"{CONFIG_FILE_NAME}: {exc}")
+        return None, _check_entry("config", "error", f"{CONFIG_FILE_NAME}: {' '.join(str(exc).split())}")
     model_name = cfg.model.model or "(unset)"
     return cfg, _check_entry(
         "config",
@@ -67,6 +67,8 @@ def _check_config(workspace: Path) -> tuple[Config | None, dict[str, object]]:
 def _check_credentials(workspace: Path, cfg: Config | None) -> dict[str, object]:
     from ._cli_commands import _auth_store, _inspect_provider_credential
     from .capabilities.providers.native.credentials import AuthStoreError
+    from .capabilities.providers.registry import PROVIDER_TABLE_BY_ID
+    from .config import resolve_providers
 
     store = _auth_store()
     try:
@@ -79,6 +81,31 @@ def _check_credentials(workspace: Path, cfg: Config | None) -> dict[str, object]
             hint="Fix or remove the corrupted credential store entry before authenticating.",
         )
 
+    if cfg is not None:
+        try:
+            resolve_providers(cfg, use_environment=True, discover=True, stored_credentials=stored_map)
+        except ValueError as exc:
+            return _check_entry(
+                "credentials",
+                "error",
+                str(exc),
+                hint="Fix the [providers.*] entry in voidcode.toml.",
+            )
+        targets: list[tuple[str, str]] = []
+        if cfg.model.model is not None:
+            targets.append(("model.model", cfg.model.model))
+        for role, role_target in cfg.model.roles.as_mapping().items():
+            targets.append((f"model.roles.{role}", role_target))
+        for field_name, target in targets:
+            target_provider = target.partition("/")[0]
+            if target_provider not in PROVIDER_TABLE_BY_ID and target_provider not in cfg.providers:
+                return _check_entry(
+                    "credentials",
+                    "error",
+                    f"{field_name} references unknown provider {target_provider!r}",
+                    hint=f"Use a built-in provider id or define [providers.{target_provider}] with base_url in voidcode.toml.",
+                )
+
     stored_count = len(stored_map)
     configured_model = cfg.model.model if cfg is not None else None
     if not configured_model:
@@ -89,7 +116,7 @@ def _check_credentials(workspace: Path, cfg: Config | None) -> dict[str, object]
             hint='Set `[model] model = "provider/model"` in voidcode.toml.',
         )
 
-    provider_id = configured_model.partition("/")[0] if "/" in configured_model else configured_model
+    provider_id = configured_model.partition("/")[0]
     code, payload = _inspect_provider_credential(
         workspace,
         provider_id,

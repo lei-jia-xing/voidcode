@@ -296,3 +296,22 @@ def test_tui_markdown_overlay_executes_new_session_and_seed_draft_actions() -> N
 
     assert app.state.session_id == "handoff-new-2"
     assert client.runs == [("handoff-new-2", brief)]
+
+
+def test_handoff_immediately_after_plan_detects_active_plan_query(tmp_path: Path) -> None:
+    from collections.abc import Mapping
+
+    class _PlanQueryServices(_HandoffServices):
+        def query(self, name: str, arguments: Mapping[str, object] | None = None) -> Mapping[str, object] | None:
+            _ = arguments
+            if name == "plan.active":
+                return {"plan_uri": "local://plans/01-oauth.md", "focus": "OAuth PKCE migration"}
+            return super().query(name, arguments)
+
+    services = _PlanQueryServices(local_dir=tmp_path / "missing-local")
+    res = HandoffCommand().invoke(_invocation(tmp_path), services)
+    assert res.status == "ok"
+    assert res.data is not None
+    assert res.data["empty"] is False
+    assert list(res.data["plans"]) == [{"uri": "local://plans/01-oauth.md", "title": "OAuth PKCE migration"}]
+    assert "local://plans/01-oauth.md" in str(res.data["handoff_prompt"])

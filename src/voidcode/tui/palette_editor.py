@@ -77,7 +77,7 @@ def present_views(app: CoreTuiApp, views: Sequence[PluginViewDescriptor], *, tar
         if (ui_data := view_as_ui_data(parsed)) is not None:
             app.state.overlays.show(InteractiveUiOverlay(ui_data, revision_id=revision, title=selected.title))
             return
-        app.terminal.commit_rows(render_plugin_view(selected, app.terminal.width, app.styles))
+        app.terminal.commit_rows(render_plugin_view(selected, app.terminal.content_width, app.styles))
         return
 
     rows_data: list[tuple[str, str, str, str]] = []
@@ -125,8 +125,12 @@ def open_palette(app: CoreTuiApp) -> None:
         )
 
     for desc in commands:
-        label = command_label(desc)
-        usage = command_usage(desc)
+        if desc.entry is None:
+            label = desc.name
+            usage = desc.name
+        else:
+            label = command_label(desc)
+            usage = command_usage(desc)
         chord = app._action_chords.get(desc.name)
         first_line = desc.description.partition("\n")[0]
         preview = f"Usage: {usage}\nOwner: {desc.owner}\n{desc.description}"

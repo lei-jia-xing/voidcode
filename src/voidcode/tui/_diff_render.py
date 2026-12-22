@@ -14,6 +14,7 @@ from voidcode.sdk.views import DiffViewData
 
 from .styles import Styles
 from .term import escape_terminal_controls, render_lines, visible_width
+from .term_text import expand_tabs
 
 _HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 #: Bound the gutter for hostile hunk headers: valid diffs never need more.
@@ -101,23 +102,26 @@ def _append_word_diff_line(
     emph_style: Style,
 ) -> None:
     if not emphasized_ranges:
-        target.append(prefix + escape_terminal_controls("".join(tokens)), style=base_style)
+        clean = expand_tabs(escape_terminal_controls("".join(tokens), preserve_tabs=True))
+        target.append(prefix + clean, style=base_style)
         return
     target.append(prefix, style=base_style)
+    col = 0
     for idx, token in enumerate(tokens):
-        clean = escape_terminal_controls(token)
-        target.append(clean, style=emph_style if idx in emphasized_ranges else base_style)
+        clean = escape_terminal_controls(token, preserve_tabs=True)
+        expanded = expand_tabs(clean, start_col=col)
+        col += visible_width(expanded)
+        target.append(expanded, style=emph_style if idx in emphasized_ranges else base_style)
 
 
-def _append_unified_diff(
-    target: Text,
+def _iter_unified_diff_entries(
     diff_lines: Sequence[str],
     *,
     styles: Styles,
     context_style: Style,
     gutter_prefix: bool = False,
-) -> None:
-    """Append hunk/line-numbered diff rows with word-level emphasis on paired changes."""
+) -> list[tuple[str, str, Text, Text, Text, Style, str | None]]:
+    """Build ``(kind, gutter, prefix, cont_prefix, body, row_style, row_bg)`` per rendered diff row."""
     layout = _diff_line_layout(diff_lines)
     added_bg = styles.surface_bg("diff_added")
     removed_bg = styles.surface_bg("diff_removed")
@@ -126,6 +130,8 @@ def _append_unified_diff(
     removed_emph = styles.style("diff_removed", background=removed_bg, bold=True, underline=True)
     added_emph = styles.style("diff_added", background=added_bg, bold=True, underline=True)
     lineno_style = styles.style("diff_lineno")
+    added_lineno_style = styles.style("diff_lineno", background=added_bg)
+    removed_lineno_style = styles.style("diff_lineno", background=removed_bg)
     hunk_style = styles.style("diff_hunk")
     rail_glyph = styles.symbol("rail") or "▎"
     guide_glyph = styles.symbol("boxRound.vertical") or "│"
@@ -133,16 +139,29 @@ def _append_unified_diff(
     add_rail_style = styles.style("diff_added", background=added_bg, bold=True)
     rem_rail_style = styles.style("diff_removed", background=removed_bg, bold=True)
 
-    def _emit_prefix(kind: str) -> None:
-        if not gutter_prefix:
-            return
-        if kind == "added":
-            target.append(f"{rail_glyph} ", style=add_rail_style)
-        elif kind == "removed":
-            target.append(f"{rail_glyph} ", style=rem_rail_style)
-        else:
-            target.append(f"{guide_glyph} ", style=guide_style)
+    def _build_prefixes(kind: str, gutter: str, *, indent_marker: bool) -> tuple[Text, Text]:
+        prefix = Text()
+        cont = Text()
+        if gutter_prefix:
+            if kind == "added":
+                prefix.append(f"{rail_glyph} ", style=add_rail_style)
+                cont.append(f"{rail_glyph} ", style=add_rail_style)
+            elif kind == "removed":
+                prefix.append(f"{rail_glyph} ", style=rem_rail_style)
+                cont.append(f"{rail_glyph} ", style=rem_rail_style)
+            else:
+                prefix.append(f"{guide_glyph} ", style=guide_style)
+                cont.append(f"{guide_glyph} ", style=guide_style)
+        if gutter:
+            g_style = added_lineno_style if kind == "added" else removed_lineno_style if kind == "removed" else lineno_style
+            prefix.append(gutter, style=g_style)
+            cont.append(" " * len(gutter), style=g_style)
+        if indent_marker:
+            m_style = added_base if kind == "added" else removed_base if kind == "removed" else context_style
+            cont.append(" ", style=m_style)
+        return prefix, cont
 
+    entries: list[tuple[str, str, Text, Text, Text, Style, str | None]] = []
     idx = 0
     total = len(diff_lines)
     while idx < total:
@@ -180,50 +199,134 @@ def _append_unified_diff(
                         old_hi.clear()
                         new_hi.clear()
                     rem_gutter = layout[idx + offset][0]
-                    target.append("\n")
-                    _emit_prefix("removed")
-                    if rem_gutter:
-                        target.append(rem_gutter, style=lineno_style)
+                    prefix, cont = _build_prefixes("removed", rem_gutter, indent_marker=True)
+                    body = Text()
                     _append_word_diff_line(
-                        target,
+                        body,
                         prefix="-",
                         tokens=old_toks,
                         emphasized_ranges=old_hi,
                         base_style=removed_base,
                         emph_style=removed_emph,
                     )
+                    entries.append(("removed", rem_gutter, prefix, cont, body, removed_base, removed_bg))
                     paired_added_tokens.append((new_toks, new_hi))
                 for offset, (new_toks, new_hi) in enumerate(paired_added_tokens):
                     add_gutter = layout[add_start + offset][0]
-                    target.append("\n")
-                    _emit_prefix("added")
-                    if add_gutter:
-                        target.append(add_gutter, style=lineno_style)
+                    prefix, cont = _build_prefixes("added", add_gutter, indent_marker=True)
+                    body = Text()
                     _append_word_diff_line(
-                        target,
+                        body,
                         prefix="+",
                         tokens=new_toks,
                         emphasized_ranges=new_hi,
                         base_style=added_base,
                         emph_style=added_emph,
                     )
+                    entries.append(("added", add_gutter, prefix, cont, body, added_base, added_bg))
                 idx = add_end
                 continue
 
-        target.append("\n")
-        _emit_prefix(kind)
-        if gutter:
-            target.append(gutter, style=lineno_style)
-        clean = escape_terminal_controls(line)
+        has_marker = kind in ("added", "removed") or (bool(gutter) and line.startswith(" "))
+        prefix, cont = _build_prefixes(kind, gutter, indent_marker=has_marker)
         if kind == "added":
-            target.append(clean, style=added_base)
+            row_style, row_bg = added_base, added_bg
         elif kind == "removed":
-            target.append(clean, style=removed_base)
+            row_style, row_bg = removed_base, removed_bg
         elif kind == "hunk":
-            target.append(clean, style=hunk_style)
+            row_style, row_bg = hunk_style, None
         else:
-            target.append(clean, style=context_style)
+            row_style, row_bg = context_style, None
+        body = Text()
+        if has_marker and line:
+            body.append(line[0], style=row_style)
+            body.append(expand_tabs(escape_terminal_controls(line[1:], preserve_tabs=True)), style=row_style)
+        else:
+            body.append(expand_tabs(escape_terminal_controls(line, preserve_tabs=True)), style=row_style)
+        entries.append((kind, gutter, prefix, cont, body, row_style, row_bg))
         idx += 1
+    return entries
+
+
+def _append_unified_diff(
+    target: Text,
+    diff_lines: Sequence[str],
+    *,
+    styles: Styles,
+    context_style: Style,
+    gutter_prefix: bool = False,
+) -> None:
+    """Append hunk/line-numbered diff rows with word-level emphasis on paired changes."""
+    for _kind, _gutter, prefix, _cont, body, _row_style, _row_bg in _iter_unified_diff_entries(
+        diff_lines,
+        styles=styles,
+        context_style=context_style,
+        gutter_prefix=gutter_prefix,
+    ):
+        target.append("\n")
+        target.append_text(prefix)
+        target.append_text(body)
+
+
+def _render_unified_diff_rows(
+    diff_lines: Sequence[str],
+    width: int,
+    *,
+    styles: Styles,
+    context_style: Style,
+    gutter_prefix: bool = False,
+) -> list[str]:
+    """Render unified diff rows with preserved gutter indents and full-width tinting."""
+    if width <= 0:
+        return []
+    rows: list[str] = []
+    for _kind, _gutter, prefix, cont, body, row_style, row_bg in _iter_unified_diff_entries(
+        diff_lines,
+        styles=styles,
+        context_style=context_style,
+        gutter_prefix=gutter_prefix,
+    ):
+        prefix_w = visible_width(prefix.plain)
+        if prefix_w >= width:
+            combined = Text()
+            combined.append_text(prefix)
+            combined.append_text(body)
+            rendered = render_lines(combined, width, theme=styles.rich_theme(), color_system=styles.color_system)
+            rows.extend(rendered or [""])
+            continue
+        cont_w = visible_width(cont.plain)
+        first_body_w = max(1, width - prefix_w)
+        cont_body_w = max(1, width - cont_w)
+        prefix_str = (
+            render_lines(prefix, prefix_w, theme=styles.rich_theme(), color_system=styles.color_system, no_wrap=True)[0] if prefix_w > 0 else ""
+        )
+        body_lines = render_lines(body, first_body_w, theme=styles.rich_theme(), color_system=styles.color_system) if body.plain else [""]
+        first_line = body_lines[0]
+        if row_bg is not None:
+            pad = max(0, first_body_w - visible_width(first_line))
+            if pad:
+                first_line = first_line + row_style.render(" " * pad, color_system=styles.color_system)
+        rows.append(prefix_str + first_line)
+        if len(body_lines) > 1:
+            cont_str = render_lines(cont, cont_w, theme=styles.rich_theme(), color_system=styles.color_system, no_wrap=True)[0] if cont_w > 0 else ""
+            # Re-wrap overflow strictly at cont_body_w when marker indent widens continuation prefix.
+            if cont_body_w != first_body_w:
+                tail_text = Text.from_ansi("\n".join(body_lines[1:]))
+                plain_tail = tail_text.plain.replace("\n", "")
+                if plain_tail:
+                    rebuilt = Text.from_ansi("".join(body_lines[1:]))
+                    body_tail = render_lines(rebuilt, cont_body_w, theme=styles.rich_theme(), color_system=styles.color_system)
+                else:
+                    body_tail = body_lines[1:]
+            else:
+                body_tail = body_lines[1:]
+            for extra in body_tail:
+                if row_bg is not None:
+                    pad = max(0, cont_body_w - visible_width(extra))
+                    if pad:
+                        extra = extra + row_style.render(" " * pad, color_system=styles.color_system)
+                rows.append(cont_str + extra)
+    return rows
 
 
 def _render_single_diff_card(payload: Mapping[str, object], width: int, styles: Styles) -> list[str] | None:
@@ -258,15 +361,18 @@ def _render_single_diff_card(payload: Mapping[str, object], width: int, styles: 
     if rule_room >= 3:
         card.append(f"  {rule_glyph * rule_room}", style=styles.style("border", dim=True))
 
+    rows = render_lines(card, width, theme=styles.rich_theme(), color_system=styles.color_system)
     filtered_lines = [line for line in diff_text.splitlines() if not line.startswith(("--- ", "+++ "))]
-    _append_unified_diff(
-        card,
-        filtered_lines,
-        styles=styles,
-        context_style=styles.style("diff_context"),
-        gutter_prefix=True,
+    rows.extend(
+        _render_unified_diff_rows(
+            filtered_lines,
+            width,
+            styles=styles,
+            context_style=styles.style("diff_context"),
+            gutter_prefix=True,
+        )
     )
-    return render_lines(card, width, theme=styles.rich_theme(), color_system=styles.color_system)
+    return rows
 
 
 def _render_diff_body(body: ToolBody | None, width: int, styles: Styles) -> list[str] | None:
@@ -311,10 +417,13 @@ def render_diff(data: DiffViewData, width: int, styles: Styles | None = None) ->
     diff_text = Text()
     heading = f"Diff: {escape_terminal_controls(str(data.path))}" if data.path else "Diff"
     diff_text.append(heading, style=resolved.style(tone_slot or "title", color=fg, background=bg, bold=True))
-    _append_unified_diff(
-        diff_text,
-        diff_lines,
-        styles=resolved,
-        context_style=resolved.style(tone_slot or "diff_context", color=fg, background=bg),
+    rows = render_lines(diff_text, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
+    rows.extend(
+        _render_unified_diff_rows(
+            diff_lines,
+            width,
+            styles=resolved,
+            context_style=resolved.style(tone_slot or "diff_context", color=fg, background=bg),
+        )
     )
-    return render_lines(diff_text, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
+    return rows

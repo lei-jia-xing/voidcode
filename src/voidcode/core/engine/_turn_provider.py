@@ -38,6 +38,36 @@ from .governance import request_window
 MAX_PAUSED_TURN_CONTINUATIONS = 4
 
 
+def _provider_error_hint(exc: ProviderExecutionError) -> str | None:
+    provider = exc.provider_name or "<provider>"
+    status: int | None = None
+    if isinstance(exc.details, Mapping):
+        for key in ("status_code", "status"):
+            raw = exc.details.get(key)
+            if type(raw) is int:
+                status = raw
+                break
+    if exc.kind == "missing_auth" or status in (401, 403):
+        return f"check the API key or run `voidcode auth login {provider}`"
+    if exc.kind == "not_configured":
+        return f"configure [providers.{provider}] in voidcode.toml or run `voidcode auth login {provider}`"
+    if exc.kind == "invalid_model":
+        return f"check [model] model in voidcode.toml for provider {provider!r}"
+    if exc.kind == "rate_limit":
+        return "retry after a short wait or check provider rate limits"
+    if exc.kind == "transient_failure":
+        return f"verify network connectivity and base_url for provider {provider!r}, or retry"
+    return None
+
+
+def _format_provider_failure(exc: Exception, *, provider_name: str) -> str:
+    if isinstance(exc, ProviderExecutionError):
+        hint = _provider_error_hint(exc)
+        return f"provider failed: {exc} ({hint})" if hint else f"provider failed: {exc}"
+    detail = str(exc) or type(exc).__name__
+    return f"provider failed: {provider_name}: {detail}" if provider_name else f"provider failed: {detail}"
+
+
 def _resolve_overlay_overrides(
     overlays: Sequence[SessionOverlayRecord],
 ) -> tuple[str | None, ProviderReasoningEffort | None]:
@@ -427,9 +457,8 @@ def execute_provider_call(
                     staged_budgets=changes.staged_budgets,
                 )
                 return "continue"
-            return fail_fn(execution, f"provider failed: {exc}", *error_events)
-        detail = str(exc) if isinstance(exc, ProviderExecutionError) else f"{type(exc).__name__}: {exc}"
-        return fail_fn(execution, f"provider failed: {detail}", interrupted)
+            return fail_fn(execution, _format_provider_failure(exc, provider_name=dispatch.provider_name), *error_events)
+        return fail_fn(execution, _format_provider_failure(exc, provider_name=dispatch.provider_name), interrupted)
 
     return settle_model_turn(
         host,

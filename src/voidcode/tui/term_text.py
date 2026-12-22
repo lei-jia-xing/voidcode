@@ -20,6 +20,7 @@ __all__ = [
     "clamp_row",
     "crop_row_right",
     "escape_terminal_controls",
+    "expand_tabs",
     "format_number",
     "grapheme_spans",
     "render_lines",
@@ -31,6 +32,8 @@ __all__ = [
 #: Height handed to the off-screen render console: rich only honours an explicit
 #: ``width`` when both dimensions are set. Rows are never cropped by it.
 _RENDER_HEIGHT = 1000
+#: Default terminal tabstop width shared by metrics, wrapping, and diff rendering.
+_TAB_SIZE = 4
 
 
 # ---------------------------------------------------------------------------
@@ -59,6 +62,18 @@ def _escape_end(text: str, start: int) -> int:
                 return index + 2
             index += 1
         return length
+    if kind in ("P", "_", "X", "^"):
+        index += 1
+        while index < length:
+            if text[index] == "\x1b" and index + 1 < length and text[index + 1] == "\\":
+                return index + 2
+            index += 1
+        return length
+    if " " <= kind <= "/":
+        index += 1
+        while index < length and " " <= text[index] <= "/":
+            index += 1
+        return min(index + 1, length)
     return min(index + 1, length)
 
 
@@ -100,8 +115,37 @@ def _prefix_cells(text: str, width: int) -> str:
     return "".join(taken)
 
 
+def expand_tabs(text: str, *, start_col: int = 0, tabsize: int = _TAB_SIZE) -> str:
+    """Expand tabs to spaces at ``tabsize`` cell stops, tracking ANSI display width."""
+    if "\t" not in text:
+        return text
+    step_base = max(1, tabsize)
+    out: list[str] = []
+    col = start_col
+    for is_escape, run in _runs(text):
+        if is_escape:
+            out.append(run)
+            continue
+        if "\t" not in run:
+            out.append(run)
+            col += cell_len(run)
+            continue
+        for start, end in grapheme_spans(run):
+            grapheme = run[start:end]
+            if grapheme == "\t":
+                step = step_base - (col % step_base)
+                out.append(" " * step)
+                col += step
+            else:
+                out.append(grapheme)
+                col += cell_len(grapheme)
+    return "".join(out)
+
+
 def visible_width(text: str) -> int:
     """Display width of ``text`` in terminal cells, ignoring ANSI sequences."""
+    if "\t" in text:
+        text = expand_tabs(text)
     if "\x1b" not in text:
         return cell_len(text)
     total = 0
@@ -137,6 +181,8 @@ def clamp_row(text: str, width: int) -> str:
     """
     if width <= 0:
         return ""
+    if "\t" in text:
+        text = expand_tabs(text)
     if "\x1b" not in text:
         return text if cell_len(text) <= width else _prefix_cells(text, width)
     taken: list[str] = []
@@ -283,7 +329,7 @@ def wrap_plain(text: str, width: int) -> list[str]:
     """
     if width <= 0:
         return []
-    remaining = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ").strip()
+    remaining = expand_tabs(text.replace("\r\n", "\n").replace("\r", "\n").replace("\n", " ")).strip()
     if not remaining:
         return [""]
     rows: list[str] = []

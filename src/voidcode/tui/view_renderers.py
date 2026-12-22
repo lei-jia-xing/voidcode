@@ -30,7 +30,7 @@ from ._tool_render import (  # noqa: F401
     render_tool_call,
     render_tool_result,
 )
-from .formatting import pad_visible_row, tone_prefix, tone_slot
+from .formatting import tone_prefix, tone_slot
 from .styles import Styles, resolve_component
 from .term import clamp_row, escape_terminal_controls, render_lines, visible_width
 
@@ -83,7 +83,8 @@ def render_user_message(text: str, width: int, styles: Styles | None = None) -> 
     surface_bg = resolved.surface_bg("user")
     rail_glyph = resolved.symbol("rail") or "▎"
     rail = resolved.render("accent", rail_glyph, background=surface_bg)
-    rail_prefix = f"{rail} " if width >= 3 else rail
+    gap = resolved.render("user", " ", background=surface_bg) if width >= 3 else ""
+    rail_prefix = f"{rail}{gap}"
     inner_w = max(1, width - visible_width(rail_prefix))
     lines = render_lines(
         Text(clean, style=resolved.style("user", background=surface_bg, bold=True)),
@@ -93,7 +94,11 @@ def render_user_message(text: str, width: int, styles: Styles | None = None) -> 
     )
     rows: list[str] = []
     for line in lines:
-        inner = pad_visible_row(line, inner_w) if surface_bg is not None else line
+        if surface_bg is not None:
+            pad = max(0, inner_w - visible_width(line))
+            inner = line + (resolved.render("user", " " * pad, background=surface_bg) if pad else "")
+        else:
+            inner = line
         rows.append(clamp_row(f"{rail_prefix}{inner}", width))
     return rows
 
@@ -105,8 +110,8 @@ def render_thinking(text: str, width: int, styles: Styles | None = None, *, coll
     glyph = resolved.symbol("thought.glyph") or "◇"
     if collapsed:
         first_line = clean.strip().splitlines()[0] if clean.strip() else ""
-        if len(first_line) > 60:
-            first_line = first_line[:57] + "…"
+        if visible_width(first_line) > 60:
+            first_line = clamp_row(first_line, 57) + "…"
         summary = f"{glyph} Thought ({len(clean)} chars) · {first_line}" if first_line else f"{glyph} Thought ({len(clean)} chars)"
         return [clamp_row(resolved.render("thinking", summary), width)]
     rail_glyph = resolved.symbol("rail") or "▎"

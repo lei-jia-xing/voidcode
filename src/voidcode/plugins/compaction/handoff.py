@@ -10,6 +10,7 @@ from typing import ClassVar, Literal
 from pydantic import Field
 
 from voidcode.capabilities.model_roles import resolve_role_model
+from voidcode.capabilities.plan_queries import ACTIVE_PLAN
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import (
     CommandDefinition,
@@ -26,6 +27,8 @@ from voidcode.sdk.services import (
     ModelQueryModelUnavailable,
     ModelQueryUnavailable,
     PluginServices,
+    QueryContractError,
+    QueryUnavailable,
 )
 from voidcode.sdk.tools import ToolEffect, clip_utf8_bytes
 from voidcode.sdk.transcript import ContextRecord
@@ -96,36 +99,67 @@ def _extract_plan_title(path: Path, text: str) -> str:
     return path.stem
 
 
+def _collect_active_plan(services: PluginServices, existing_uris: set[str]) -> _PlanSnippet | None:
+    """Detect an active /plan session whose local://plans/*.md file has not been written yet."""
+    active_uri: str | None = None
+    active_focus: str | None = None
+    try:
+        answer = ACTIVE_PLAN.ask(services)
+    except QueryUnavailable:
+        answer = None
+    except QueryContractError:
+        return None
+    if answer is not None:
+        active_uri = answer.plan_uri
+        active_focus = answer.focus.strip() if answer.focus and answer.focus.strip() else None
+    elif services.overlay_active():
+        active_uri = "local://plans/01-plan.md"
+    if active_uri is None or active_uri in existing_uris:
+        return None
+    excerpt = f"Active planning session targeting `{active_uri}` (plan file not written yet)."
+    if active_focus:
+        excerpt = f"Focus: {active_focus}\n{excerpt}"
+    return _PlanSnippet(
+        uri=active_uri,
+        title=active_focus or "Active Plan",
+        excerpt=excerpt,
+        truncated=False,
+    )
+
+
 def _collect_plans(services: PluginServices) -> tuple[_PlanSnippet, ...]:
+    snippets: list[_PlanSnippet] = []
     try:
         local_root = services.session_local_dir(create=False)
     except OSError, RuntimeError, ValueError:
-        return ()
-    plans_dir = local_root / "plans"
-    if plans_dir.is_symlink() or not plans_dir.is_dir():
-        return ()
-    snippets: list[_PlanSnippet] = []
-    for child in sorted(plans_dir.iterdir(), key=lambda p: p.name, reverse=True):
-        if len(snippets) >= _MAX_PLANS:
-            break
-        if child.is_symlink() or not child.is_file() or child.suffix != ".md":
-            continue
-        try:
-            raw = child.read_bytes()
-        except OSError:
-            continue
-        text = raw.decode("utf-8", errors="replace").strip()
-        if not text:
-            continue
-        excerpt, was_cut = clip_utf8_bytes(text, _MAX_PLAN_EXCERPT_BYTES)
-        snippets.append(
-            _PlanSnippet(
-                uri=f"local://plans/{child.name}",
-                title=_extract_plan_title(child, text),
-                excerpt=excerpt.rstrip(),
-                truncated=was_cut,
+        local_root = None
+    plans_dir = (local_root / "plans") if local_root is not None else None
+    if plans_dir is not None and not plans_dir.is_symlink() and plans_dir.is_dir():
+        for child in sorted(plans_dir.iterdir(), key=lambda p: p.name, reverse=True):
+            if len(snippets) >= _MAX_PLANS:
+                break
+            if child.is_symlink() or not child.is_file() or child.suffix != ".md":
+                continue
+            try:
+                raw = child.read_bytes()
+            except OSError:
+                continue
+            text = raw.decode("utf-8", errors="replace").strip()
+            if not text:
+                continue
+            excerpt, was_cut = clip_utf8_bytes(text, _MAX_PLAN_EXCERPT_BYTES)
+            snippets.append(
+                _PlanSnippet(
+                    uri=f"local://plans/{child.name}",
+                    title=_extract_plan_title(child, text),
+                    excerpt=excerpt.rstrip(),
+                    truncated=was_cut,
+                )
             )
-        )
+    if len(snippets) < _MAX_PLANS:
+        active_plan = _collect_active_plan(services, {snippet.uri for snippet in snippets})
+        if active_plan is not None:
+            snippets.insert(0, active_plan)
     return tuple(snippets)
 
 

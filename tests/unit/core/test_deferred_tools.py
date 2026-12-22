@@ -111,7 +111,13 @@ def test_visible_tools_stubs_deferred_until_documented(tmp_path: Path) -> None:
     assert before_by_name["probe_tool"].input_schema == {"type": "object"}
     assert "tool://probe_tool" in before_by_name["probe_tool"].description
     assert before_by_name["inspect_resource"] == _RESOURCE_READER
-    assert snapshot.catalog.tool_schema_characters(before) == sum(len(canonical_json(encode_tool_definition(tool))) for tool in before)
+
+    def wire_chars(tools: tuple[ToolDefinition, ...]) -> int:
+        return sum(
+            len(canonical_json({"name": tool.name, "description": tool.description, "input_schema": dict(tool.input_schema)})) for tool in tools
+        )
+
+    assert snapshot.catalog.tool_schema_characters(before) == wire_chars(before)
 
     digest = snapshot.catalog.bindings[_DEFERRED.name].digest
     stale = SimpleNamespace(event_type="core.tool_completed", payload={"documented_tool_digest": "old-binding"})
@@ -121,7 +127,7 @@ def test_visible_tools_stubs_deferred_until_documented(tmp_path: Path) -> None:
     loaded = SimpleNamespace(event_type="core.tool_completed", payload={"documented_tool_digest": digest})
     after = governance.model_tools(_execution(tmp_path, [loaded]), snapshot, snapshot.catalog)
     assert after == (_DEFERRED, _RESOURCE_READER)
-    assert snapshot.catalog.tool_schema_characters(after) == sum(len(canonical_json(encode_tool_definition(tool))) for tool in after)
+    assert snapshot.catalog.tool_schema_characters(after) == wire_chars(after)
 
 
 def test_deferred_tools_advertise_full_contract_without_visible_resource_reader(tmp_path: Path) -> None:

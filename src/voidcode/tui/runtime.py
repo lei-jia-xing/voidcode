@@ -113,7 +113,7 @@ class RuntimeDriver:
                 return
         except Exception:
             return
-        rows = _banner_rows(app.banner, app.styles, width=app.terminal.width)
+        rows = _banner_rows(app.banner, app.styles, width=app.terminal.content_width)
         app.state.welcomed_sessions.add(app.state.session_id)
         if rows:
             app.terminal.commit_rows(rows)
@@ -127,16 +127,66 @@ class RuntimeDriver:
         """Clear stream readiness; the follower calls this on every reconnect."""
         self._app.state.working.stream_ready = False
 
+    def _immediate_render_key(self) -> tuple[object, ...]:
+        app = self._app
+        working = app.state.working
+        return (
+            working.run_active,
+            working.cancel_pending,
+            tuple(working.active_tools),
+            working.stream_dispatch,
+            working.queued_followups,
+            app.state.pending_images.items,
+            app.state.attachment_path,
+            app.state.live_views,
+            app.state.status_line,
+            app.state.status_line_kind,
+            app.state.quit_armed_at,
+            app.state.session_id,
+            app.composer.value,
+            app.composer.cursor,
+            app.composer.completion,
+            app.composer._completion_index,
+            app.styles.theme_name,
+            app.terminal.width,
+            app.terminal.height,
+            app.active_overlay,
+            app.pending_approval,
+        )
+
     def main_loop(self) -> int:
         app = self._app
         app._start_input_thread()
+        last_render_at = time.monotonic()
+        pending_render = False
+        last_key = self._immediate_render_key()
         try:
             app._render_frame()
+            last_render_at = time.monotonic()
+            last_key = self._immediate_render_key()
             while app.running:
-                drained = app._drain_events(timeout=self._idle_timeout())
+                animating = self._animations_live()
+                timeout = self._idle_timeout(next_spinner_at=last_render_at + _SPINNER_TICK_SECONDS if animating else None)
+                was_painted = bool(getattr(app.terminal, "_painted", False))
+                drained = app._drain_events(timeout=timeout)
+                wiped = was_painted and not bool(getattr(app.terminal, "_painted", False))
                 fired = self._fire_due_timers()
-                if drained or fired or self._animations_live():
-                    app._render_frame()
+                now = time.monotonic()
+                animating = self._animations_live()
+                current_key = self._immediate_render_key()
+                immediate = (
+                    wiped or fired or not animating or app.active_overlay is not None or app.pending_approval is not None or current_key != last_key
+                )
+                if drained or pending_render or animating or fired:
+                    if (immediate and (drained or fired or pending_render or current_key != last_key or wiped)) or (
+                        animating and now - last_render_at >= _SPINNER_TICK_SECONDS
+                    ):
+                        app._render_frame()
+                        last_render_at = time.monotonic()
+                        pending_render = False
+                        last_key = self._immediate_render_key()
+                    elif drained and animating:
+                        pending_render = True
         finally:
             app._input_stop.set()
             thread, app._input_thread = app._input_thread, None
@@ -151,6 +201,7 @@ class RuntimeDriver:
 
         def worker() -> None:
             input_failed = False
+            last_winch_seq = getattr(app.terminal, "_winch_seq", 0)
             while not app._input_stop.is_set():
                 try:
                     with app._terminal_read_lock:
@@ -172,6 +223,10 @@ class RuntimeDriver:
                     time.sleep(_INPUT_RETRY_SECONDS)
                     continue
                 input_failed = False
+                winch_seq = getattr(app.terminal, "_winch_seq", 0)
+                if winch_seq != last_winch_seq:
+                    last_winch_seq = winch_seq
+                    app.event_queue.put(events.WakeEvent())
                 if not chunk and not replies:
                     if app._input_stop.is_set():
                         return
@@ -233,12 +288,13 @@ class RuntimeDriver:
             deadlines.append(_Deadline(app.state.quit_armed_at + QUIT_ARM_SECONDS, self._expire_quit_arm))
         return tuple(deadlines)
 
-    def _idle_timeout(self) -> float:
+    def _idle_timeout(self, *, next_spinner_at: float | None = None) -> float:
         """Seconds until the next timer fire; fully idle parks on the liveness snooze."""
         now = time.monotonic()
         waits = [max(0.0, d.at - now) for d in self._scheduled_deadlines(include_stale=False)]
         if self._animations_live():
-            waits.append(_SPINNER_TICK_SECONDS)
+            wait = _SPINNER_TICK_SECONDS if next_spinner_at is None else max(0.0, next_spinner_at - now)
+            waits.append(wait)
         # Fully idle: a long liveness snooze, not a spin. Real events, input,
         # and the shutdown wake return from queue.get immediately; renders
         # still happen only on drained frames, fired timers, or animations.

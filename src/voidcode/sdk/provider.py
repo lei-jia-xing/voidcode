@@ -395,7 +395,16 @@ class ProviderExecutionError(ValueError):
     details: dict[str, object] | None = None
 
     def __str__(self) -> str:
-        return self.message
+        status: int | None = None
+        if isinstance(self.details, Mapping):
+            for key in ("status_code", "status"):
+                raw = self.details.get(key)
+                if type(raw) is int:
+                    status = raw
+                    break
+        tag = f"{self.kind}, HTTP {status}" if status is not None else self.kind
+        prefix = f"{self.provider_name} ({tag})" if self.provider_name else tag
+        return f"{prefix}: {self.message}" if self.message else prefix
 
 
 @runtime_checkable

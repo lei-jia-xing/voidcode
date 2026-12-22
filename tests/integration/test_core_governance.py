@@ -1320,7 +1320,7 @@ def test_optional_usage_and_budget_window_enforcement(tmp_path: Path) -> None:
         )
         assert b_res2["status"] == "ok"
 
-        res3 = _cli(workspace, state, "run", "third prompt", "--session", "budget-session", code=130)
+        res3 = _cli(workspace, state, "run", "third prompt", "--session", "budget-session", code=1)
         assert res3["status"] == "interrupted"
         assert res3["stop_cause"] == "limit_reached"
         assert "budget limit exceeded" in res3["error"]
@@ -2425,7 +2425,7 @@ def test_cancelled_finite_root_admits_a_fresh_authorized_root(tmp_path: Path) ->
         _configure(workspace, server, source, approval_mode="yolo")
         _cli(workspace, state, "session", "new", "--session", "root-cancel")
 
-        burned = _cli(workspace, state, "run", "burn the root", "--session", "root-cancel", "--root-action-budget", "2", code=130)
+        burned = _cli(workspace, state, "run", "burn the root", "--session", "root-cancel", "--root-action-budget", "2", code=1)
         assert burned["stop_cause"] == "limit_reached", burned
         assert len(server.requests) == 2, server.requests
 
@@ -2492,7 +2492,7 @@ def test_terminal_interruption_auto_drives_queued_continuation(tmp_path: Path) -
         _configure(workspace, server, source, approval_mode="yolo")
         _cli(workspace, state, "session", "new", "--session", "terminal-cancel")
 
-        burned = _cli(workspace, state, "run", "burn one step", "--session", "terminal-cancel", "--max-steps", "1", code=130)
+        burned = _cli(workspace, state, "run", "burn one step", "--session", "terminal-cancel", "--max-steps", "1", code=1)
         assert burned["stop_cause"] == "limit_reached", burned
 
         token = "terminal-cancel-token"

@@ -10,6 +10,7 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
 from typing import Any, ClassVar, Final, Literal, Protocol, runtime_checkable
 
 from pydantic import TypeAdapter, ValidationError
@@ -173,10 +174,41 @@ class ApprovalDiffPreview:
         return ApprovalDiffPreview(path=path, before=before, after=after)
 
 
+_MAX_APPROVAL_PREVIEW_BYTES: Final[int] = 256 * 1024
+
+
+def _read_existing_preview_text(path: str, workspace: Path) -> str | None:
+    """Safely read an existing workspace text file for approval diffing, or ``None`` if unavailable/unsafe."""
+    if is_local_uri(path) or "\0" in path:
+        return None
+    try:
+        ws_root = workspace.resolve(strict=True)
+        requested = Path(path)
+        literal = requested if requested.is_absolute() else ws_root / requested
+        if literal.is_symlink():
+            return None
+        candidate = literal.resolve(strict=False)
+        if not candidate.is_relative_to(ws_root):
+            return None
+        if not candidate.exists():
+            return ""
+        if not candidate.is_file():
+            return None
+        if candidate.stat().st_size > _MAX_APPROVAL_PREVIEW_BYTES:
+            return None
+        raw = candidate.read_bytes()
+        if b"\x00" in raw:
+            return None
+        return raw.decode("utf-8")
+    except OSError, UnicodeDecodeError, ValueError:
+        return None
+
+
 def extract_diff_preview(
     arguments: Mapping[str, object],
     *,
     spec: ApprovalPreviewSpec | None = None,
+    workspace: Path | None = None,
 ) -> ApprovalDiffPreview | None:
     """Extract a structured diff preview from declared spec keys or canonical shape (never by tool name)."""
     path_key = spec.path_key if spec is not None else "path"
@@ -190,21 +222,32 @@ def extract_diff_preview(
     if batch_key:
         edits = arguments.get(batch_key)
         if isinstance(edits, (list, tuple)) and edits:
+            if before_key is None:
+                return None
             before_parts: list[str] = []
             after_parts: list[str] = []
             for item in edits:
                 if not isinstance(item, Mapping):
                     return None
-                before_val = "" if before_key is None else item.get(before_key)
+                before_val = item.get(before_key)
                 after_val = "" if after_key is None else item.get(after_key)
                 if not isinstance(before_val, str) or not isinstance(after_val, str):
                     return None
                 before_parts.append(before_val)
                 after_parts.append(after_val)
             return ApprovalDiffPreview(path=path, before="\n".join(before_parts), after="\n".join(after_parts))
-    before_val = "" if before_key is None else arguments.get(before_key)
     after_val = "" if after_key is None else arguments.get(after_key)
-    if isinstance(before_val, str) and isinstance(after_val, str):
+    if not isinstance(after_val, str):
+        return None
+    if before_key is None:
+        if workspace is None:
+            return None
+        before_val = _read_existing_preview_text(path, workspace)
+        if before_val is None:
+            return None
+        return ApprovalDiffPreview(path=path, before=before_val, after=after_val)
+    before_val = arguments.get(before_key)
+    if isinstance(before_val, str):
         return ApprovalDiffPreview(path=path, before=before_val, after=after_val)
     return None
 

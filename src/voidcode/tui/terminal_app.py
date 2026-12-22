@@ -47,7 +47,7 @@ from .rendering import (
     LiveToolSnapshot,
     render_frame,
 )
-from .runtime import RuntimeDriver
+from .runtime import _SPINNER_TICK_SECONDS, RuntimeDriver
 from .session_actions import SessionCoordinator
 from .session_follower import SessionFollower
 from .statusline import StatuslineSnapshot
@@ -358,11 +358,17 @@ class CoreTuiApp:
             elapsed_seconds=elapsed,
         )
 
+    _last_spinner_tick_at: float = float("-inf")
+
     def begin_render_frame(self, *, width: int, now: float | None = None) -> FrameSnapshot:
         """Advance frame-bound timers/ticks and freeze the state required to paint one frame."""
         stamp = time.monotonic() if now is None else now
-        if self.state.working.run_active or self.state.working.stream_dispatch is not None:
-            self.state.working.spinner_tick += 1
+        if self.state.working.run_active or self.state.working.stream_dispatch is not None or self.state.working.active_tools:
+            if stamp - self._last_spinner_tick_at >= _SPINNER_TICK_SECONDS:
+                self.state.working.spinner_tick += 1
+                self._last_spinner_tick_at = stamp
+        else:
+            self._last_spinner_tick_at = float("-inf")
         viewer = self.state.overlays.active
         if isinstance(viewer, InteractiveArtifactViewer):
             deadline = self._artifact_ack_deadline

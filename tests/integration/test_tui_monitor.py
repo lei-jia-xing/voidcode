@@ -530,7 +530,8 @@ def test_live_remote_tui_browses_gated_roster_and_detail(live_server: _LiveServe
             terminal.until("draft-liZve")
             visible = terminal.settle(0.05)
             assert "draft-liZve" in visible, f"draft/caret not restored:\n{visible}"
-            terminal.quit()
+            terminal.send(b"\x05\x15/quit\r")
+            assert terminal.process.wait(timeout=10) == 0
         finally:
             terminal.close()
         scene.release_and_join_root()

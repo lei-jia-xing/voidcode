@@ -34,6 +34,7 @@ _STATUS_COLOR: dict[str, str] = {
     "failed": "31",
     "invalid": "31",
     "not_ready": "31",
+    "unknown_provider": "31",
     "fail": "31",
 }
 
@@ -55,6 +56,7 @@ _STATUS_GLYPH: dict[str, str] = {
     "failed": "✗",
     "invalid": "✗",
     "not_ready": "○",
+    "unknown_provider": "?",
 }
 
 
@@ -164,12 +166,12 @@ def format_duration_ms(elapsed_ms: int | float | None) -> str:
     return f"{hours}h{minutes:02d}m"
 
 
-def format_timestamp(epoch_seconds: int | float | None) -> str:
-    """Format a Unix timestamp in local wall-clock time."""
-    if epoch_seconds is None or epoch_seconds <= 0:
+def format_timestamp(epoch_ms: int | float | None) -> str:
+    """Format a Unix epoch-millisecond timestamp in local wall-clock time."""
+    if epoch_ms is None or epoch_ms <= 0:
         return "—"
     try:
-        return datetime.fromtimestamp(float(epoch_seconds)).strftime("%Y-%m-%d %H:%M")
+        return datetime.fromtimestamp(float(epoch_ms) / 1000.0).strftime("%Y-%m-%d %H:%M")
     except OSError, OverflowError, ValueError:
         return "—"
 
@@ -266,7 +268,8 @@ def render_run_progress_event(event_type: str, payload: Mapping[str, object], *,
         tool_name = _as_str(call.get("tool_name"), "tool")
         return _style(f"  ⊘ {tool_name} (interrupted)", "33", color=color)
     if event_type == "core.approval_requested":
-        tool_name = _as_str(payload.get("tool_name"), "tool")
+        call = _as_mapping(payload.get("call")) or {}
+        tool_name = _as_str(call.get("tool_name"), _as_str(payload.get("tool_name"), "tool"))
         request_id = _as_str(payload.get("request_id"), "")
         return _style(f"  ⏸ approval required: {tool_name} ({request_id})", "33", color=color)
     if event_type == "core.ask_requested":
@@ -287,7 +290,6 @@ def render_run_result_human(
     *,
     usage: Mapping[str, object] | None = None,
     elapsed_ms: int | None = None,
-    color: bool = False,
     err_color: bool = False,
     quiet: bool = False,
 ) -> tuple[str, str | None]:
@@ -298,18 +300,18 @@ def render_run_result_human(
     error = _as_str(payload.get("error"), "")
     pending_approval = _as_mapping(payload.get("pending_approval"))
     pending_ask = _as_mapping(payload.get("pending_ask"))
+    budget_exhaustion = _as_mapping(payload.get("budget_exhaustion"))
 
-    stdout_parts: list[str] = []
-    if output.strip():
-        stdout_parts.append(output.rstrip("\n"))
+    stdout_text = output.rstrip("\n") if output.strip() else ""
+    stderr_lines: list[str] = []
     if error:
-        stdout_parts.append(f"{_badge('failed', color=color, label='Error')}: {error}")
-    elif not output.strip() and status != "completed":
-        stdout_parts.append(_badge(status, color=color))
-    stdout_text = "\n".join(stdout_parts)
+        stderr_lines.append(f"{_badge('failed', color=err_color, label='Error')}: {error}")
 
     if quiet:
-        return stdout_text, None
+        return stdout_text, "\n".join(stderr_lines) if stderr_lines else None
+
+    if not error and not stdout_text and status != "completed":
+        stderr_lines.append(_badge(status, color=err_color))
 
     meta: list[str] = [_badge(status, color=err_color)]
     if session_id:
@@ -328,12 +330,13 @@ def render_run_result_human(
     if elapsed_ms is not None:
         meta.append(format_duration_ms(elapsed_ms))
 
-    footer_lines = [_dim(" · ".join(meta), color=err_color)]
+    stderr_lines.append(_dim(" · ".join(meta), color=err_color))
     if pending_approval is not None:
         req_id = _as_str(pending_approval.get("request_id"), _as_str(pending_approval.get("approval_request_id"), ""))
-        tool_name = _as_str(pending_approval.get("tool_name"), "")
+        call = _as_mapping(pending_approval.get("call")) or {}
+        tool_name = _as_str(call.get("tool_name"), _as_str(pending_approval.get("tool_name"), ""))
         if req_id:
-            footer_lines.append(
+            stderr_lines.append(
                 _style(
                     f"Approval needed{f' for {tool_name}' if tool_name else ''}: "
                     f"voidcode resume {session_id} --approval-request-id {req_id} --decision allow",
@@ -345,14 +348,27 @@ def render_run_result_human(
         req_id = _as_str(pending_ask.get("request_id"), "")
         if req_id:
             rev = _as_str(payload.get("revision_id"))
-            footer_lines.append(
+            stderr_lines.append(
                 _style(
                     f"Ask parked: voidcode rpc answer-ask {session_id} {req_id} --values '{{...}}' --expected-revision {rev}",
                     "33",
                     color=err_color,
                 )
             )
-    return stdout_text, "\n".join(footer_lines)
+    if budget_exhaustion is not None:
+        dimension = _as_str(budget_exhaustion.get("dimension"), "budget")
+        consumed = budget_exhaustion.get("consumed")
+        limit = budget_exhaustion.get("limit")
+        continue_with = _as_str(budget_exhaustion.get("continue_with"))
+        if continue_with == "resume_with_max_steps":
+            hint = f"voidcode resume {session_id} --max-steps <N>"
+        elif continue_with == "resume_with_root_action_extension":
+            hint = f"voidcode resume {session_id} --extend-root-actions <N>"
+        else:
+            hint = continue_with
+        summary = f"Limit reached ({dimension}: {consumed}/{limit})"
+        stderr_lines.append(_style(f"{summary}. Continue with: {hint}" if hint else f"{summary}.", "33", color=err_color))
+    return stdout_text, "\n".join(stderr_lines)
 
 
 def render_session_list_human(payload: Mapping[str, object], *, color: bool) -> str:
@@ -523,7 +539,8 @@ def render_session_trace_human(payload: Mapping[str, object], *, color: bool) ->
         ttft = _as_int(node.get("ttft_ms"))
         in_tok = _as_int(node.get("input_tokens"))
         out_tok = _as_int(node.get("output_tokens"))
-        parts = [f"{kind}:{name}", _badge(status, color=color), elapsed]
+        label = name if name.startswith(f"{kind}:") else f"{kind}:{name}" if name else kind
+        parts = [label, _badge(status, color=color), elapsed]
         if ttft is not None:
             parts.append(f"ttft={format_duration_ms(ttft)}")
         if in_tok is not None or out_tok is not None:
@@ -557,8 +574,8 @@ def render_session_mutation_human(action: str, payload: Mapping[str, object], *,
             if pt is None:
                 continue
             seq = str(_as_int(pt.get("sequence")) or 0)
-            turn = str(_as_int(pt.get("turn")) or 0)
-            preview = truncate_one_line(_as_str(pt.get("prompt_preview") or pt.get("content")), 64)
+            turn = str(_as_int(pt.get("turn_index") if "turn_index" in pt else pt.get("turn")) or 0)
+            preview = truncate_one_line(_as_str(pt.get("prompt") or pt.get("prompt_preview") or pt.get("content")), 64)
             rows.append([seq, turn, preview])
         return render_table(["SEQ", "TURN", "PROMPT"], rows, right_align=frozenset({0, 1}), color=color)
 
@@ -701,7 +718,7 @@ def render_auth_check_human(payload: Mapping[str, object], *, color: bool) -> st
     cred_type = _as_str(payload.get("type")) or "—"
     source = _as_str(payload.get("source")) or "—"
     error = _as_str(payload.get("error"))
-    msg = f"{_badge(status, color=color)}  {provider:<18} type={cred_type:<8} source={source}"
+    msg = f"{_badge(status, color=color)}  {_pad(provider, 18)}  type={_pad(cred_type, 8)}  source={source}"
     return f"{msg} ({error})" if error else msg
 
 
@@ -736,11 +753,24 @@ def render_auth_mutation_human(payload: Mapping[str, object], *, color: bool) ->
     return f"{text}\n{_dim(note, color=color)}" if note else text
 
 
+def render_state_adopt_human(payload: Mapping[str, object], *, color: bool) -> str:
+    src = _as_str(payload.get("from_revision_id"), "—")
+    dst = _as_str(payload.get("to_revision_id"), "—")
+    deactivated = [_as_str(item) for item in _as_seq(payload.get("deactivated_owners")) if _as_str(item)]
+    line = f"{_badge('ok', color=color, label='Adopted revision')}  {src[:12]} → {dst[:12]} ({dst})"
+    if deactivated:
+        line += "\n" + _dim(f"  Deactivated plugins: {', '.join(deactivated)}", color=color)
+    return line
+
+
 def render_doctor_human(payload: Mapping[str, object], *, color: bool) -> str:
     status = _as_str(payload.get("status"), "ok")
     workspace = _as_str(payload.get("workspace"))
     checks = _as_seq(payload.get("checks"))
     lines = [f"{_bold('VoidCode Doctor', color=color)}  {_badge(status, color=color)}  {_dim(workspace, color=color)}", ""]
+    status_width = 10
+    name_width = max((18, *(_visible_len(_as_str(m.get("name"))) for raw in checks if (m := _as_mapping(raw)) is not None)))
+    indent = " " * (2 + status_width + 1 + name_width + 1)
     for raw in checks:
         chk = _as_mapping(raw)
         if chk is None:
@@ -749,9 +779,41 @@ def render_doctor_human(payload: Mapping[str, object], *, color: bool) -> str:
         name = _as_str(chk.get("name"))
         summary = _as_str(chk.get("summary"))
         hint = _as_str(chk.get("hint"))
-        lines.append(f"  {_badge(chk_status, color=color):<10} {_bold(name, color=color):<16} {summary}")
+        summary_lines = summary.splitlines() or [""]
+        lines.append(f"  {_pad(_badge(chk_status, color=color), status_width)} {_pad(_bold(name, color=color), name_width)} {summary_lines[0]}")
+        for extra in summary_lines[1:]:
+            lines.append(f"{indent}{extra}")
         if hint:
-            lines.append(f"             {_dim(hint, color=color)}")
+            lines.append(f"{indent}{_dim(hint, color=color)}")
+    return "\n".join(lines)
+
+
+def render_rewind_restore_preview_human(payload: Mapping[str, object], *, color: bool) -> str:
+    cmd = _as_str(payload.get("command_name"), "snapshots.restore")
+    req_id = _as_str(payload.get("request_id"), "")
+    suffix = f" ({req_id[:12]})" if req_id else ""
+    return _dim(f"  Confirming {cmd}{suffix}…", color=color)
+
+
+def _format_command_result_human(mapping: Mapping[str, object], *, color: bool) -> str:
+    status = _as_str(mapping.get("status"), "ok")
+    lines = [_badge(status, color=color)]
+    output = _as_str(mapping.get("output"))
+    error = _as_str(mapping.get("error"))
+    if output.strip():
+        lines.append(output.rstrip("\n"))
+    if error:
+        lines.append(render_error_human(error, color=color))
+    confirmation = _as_mapping(mapping.get("confirmation"))
+    if confirmation is not None:
+        req_id = _as_str(confirmation.get("request_id"))
+        cmd = _as_str(confirmation.get("command_name"))
+        if req_id:
+            label = f" for {cmd}" if cmd else ""
+            lines.append(_style(f"Confirmation required{label}: request_id={req_id}", "33", color=color))
+    data = mapping.get("data")
+    if data is not None and data != {}:
+        lines.append(_dim(json.dumps(data, ensure_ascii=False, allow_nan=False), color=color))
     return "\n".join(lines)
 
 
@@ -769,6 +831,61 @@ def render_rpc_human(rpc_command: str, payload: object, *, color: bool) -> str:
             owner = _as_str(cmd.get("owner"))
             desc = truncate_one_line(_as_str(cmd.get("description")), 60)
             rows.append([name, owner, desc])
-        header = _bold(f"Catalog (revision {rev[:12]}):", color=color)
+        header = _bold(f"Catalog (revision {rev}):", color=color)
         return header + "\n" + render_table(["COMMAND", "OWNER", "DESCRIPTION"], rows, color=color)
+    if rpc_command in ("invoke", "confirm") and mapping is not None:
+        return _format_command_result_human(mapping, color=color)
+    if rpc_command in ("answer-ask", "cancel-ask") and mapping is not None:
+        out_text, err_text = render_run_result_human(mapping, err_color=color)
+        return "\n".join(part for part in (out_text, err_text) if part)
+    if rpc_command == "views" and mapping is not None:
+        rev = _as_str(mapping.get("revision_id"))
+        views = _as_seq(mapping.get("views"))
+        if not views:
+            return _dim(f"No plugin views (revision {rev}).", color=color)
+        rows = []
+        for raw in views:
+            view = _as_mapping(raw)
+            if view is None:
+                continue
+            data_str = truncate_one_line(json.dumps(view.get("data"), ensure_ascii=False, allow_nan=False), 48)
+            rows.append([_as_str(view.get("owner")), _as_str(view.get("name")), _as_str(view.get("view_type")), data_str])
+        header = _bold(f"Views (revision {rev}):", color=color)
+        return header + "\n" + render_table(["OWNER", "NAME", "TYPE", "DATA"], rows, color=color)
+    if rpc_command == "drain" and mapping is not None:
+        items = _as_seq(mapping.get("continuations"))
+        if not items:
+            return _dim("No pending continuations drained.", color=color)
+        lines = [_bold(f"Drained {len(items)} continuation(s):", color=color)]
+        for raw in items:
+            item = _as_mapping(raw)
+            if item is None:
+                continue
+            status = _as_str(item.get("status"), "unknown")
+            cid = _as_str(item.get("continuation_id") or item.get("run_id"))[:12]
+            detail = _as_str(item.get("error")) or truncate_one_line(_as_str(item.get("output")), 60)
+            suffix = f" · {detail}" if detail else ""
+            lines.append(f"  {_badge(status, color=color)} {cid}{suffix}")
+        return "\n".join(lines)
+    if rpc_command == "approval-policies":
+        if mapping is not None and "revoked" in mapping:
+            revoked = bool(mapping.get("revoked"))
+            return _badge("ok" if revoked else "warn", color=color, label="Revoked policy" if revoked else "Policy not found")
+        policies = _as_seq(payload)
+        if not policies:
+            return _dim("No active approval policies.", color=color)
+        rows = []
+        for raw in policies:
+            pol = _as_mapping(raw)
+            if pol is None:
+                continue
+            rows.append(
+                [
+                    _as_str(pol.get("rule_id")),
+                    _as_str(pol.get("tool_name")),
+                    _as_str(pol.get("pattern")) or "—",
+                    format_timestamp(_as_int(pol.get("created_at"))),
+                ]
+            )
+        return render_table(["RULE ID", "TOOL", "PATTERN", "CREATED"], rows, color=color)
     return json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False)

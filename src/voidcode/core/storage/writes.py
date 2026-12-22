@@ -136,12 +136,60 @@ def apply_state_updates_locked(
 
 
 _MAX_SEARCH_INDEX_BYTES = 16 * 1024
+_MAX_TOOL_SEARCH_INDEX_BYTES = 2 * 1024
+
+
+def _tool_output_text(output: object) -> str:
+    if not isinstance(output, Mapping):
+        return ""
+    output_type = output.get("type")
+    if output_type == "text":
+        text = output.get("text")
+        return text.strip() if isinstance(text, str) else ""
+    if output_type == "composite":
+        parts = output.get("parts")
+        if isinstance(parts, list):
+            chunks: list[str] = []
+            for part in parts:
+                if isinstance(part, Mapping) and part.get("kind") == "text":
+                    text = part.get("text")
+                    if isinstance(text, str) and text.strip():
+                        chunks.append(text.strip())
+            return "\n".join(chunks)
+    return ""
+
+
+def _extract_tool_search_text(payload: Mapping[str, object]) -> str | None:
+    pieces: list[str] = []
+    call = payload.get("call")
+    if isinstance(call, Mapping):
+        tool_name = call.get("tool_name")
+        if isinstance(tool_name, str) and tool_name:
+            pieces.append(tool_name)
+        args = call.get("arguments")
+        if isinstance(args, Mapping):
+            for key in ("path", "pattern", "query", "command", "uri"):
+                val = args.get(key)
+                if isinstance(val, str) and val.strip():
+                    pieces.append(val.strip())
+    result = payload.get("result")
+    if isinstance(result, Mapping):
+        out = _tool_output_text(result.get("output"))
+        if out:
+            pieces.append(out)
+        else:
+            error = result.get("error")
+            if isinstance(error, str) and error.strip():
+                pieces.append(error.strip())
+    joined = "\n".join(pieces).strip()
+    return joined or None
 
 
 def _extract_searchable_text(event_type: str, payload: Mapping[str, object]) -> tuple[str, str] | None:
-    """Return ``(role, bounded_text)`` for high-signal conversation events, else ``None``."""
+    """Return ``(role, bounded_text)`` for high-signal conversation and tool events, else ``None``."""
     raw_text: str | None = None
     role = ""
+    max_bytes = _MAX_SEARCH_INDEX_BYTES
     if event_type == EventType.USER_MESSAGE:
         content = payload.get("content")
         if isinstance(content, str) and content.strip():
@@ -152,6 +200,10 @@ def _extract_searchable_text(event_type: str, payload: Mapping[str, object]) -> 
             output = result.get("output")
             if isinstance(output, str) and output.strip():
                 role, raw_text = "assistant", output.strip()
+    elif event_type == EventType.TOOL_COMPLETED:
+        extracted = _extract_tool_search_text(payload)
+        if extracted is not None:
+            role, raw_text, max_bytes = "tool", extracted, _MAX_TOOL_SEARCH_INDEX_BYTES
     elif event_type == EventType.SESSION_REWOUND:
         summary = payload.get("branch_summary")
         if isinstance(summary, str) and summary.strip():
@@ -159,8 +211,8 @@ def _extract_searchable_text(event_type: str, payload: Mapping[str, object]) -> 
     if raw_text is None:
         return None
     encoded = raw_text.encode("utf-8")
-    if len(encoded) > _MAX_SEARCH_INDEX_BYTES:
-        raw_text = encoded[:_MAX_SEARCH_INDEX_BYTES].decode("utf-8", errors="ignore")
+    if len(encoded) > max_bytes:
+        raw_text = encoded[:max_bytes].decode("utf-8", errors="ignore")
     return role, raw_text
 
 

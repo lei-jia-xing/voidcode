@@ -677,8 +677,8 @@ def test_a_model_without_a_shipped_rate_stays_unknown() -> None:
     assert unpriced.cost_usd is None
 
 
-def test_a_tiered_row_cannot_price_a_wire_that_reports_no_cache_write_bucket(servers: _Servers) -> None:
-    """The chat wire reports no cache-creation bucket, so a tiered cost stays unknown, never zero."""
+def test_a_tiered_row_prices_when_cache_write_bucket_is_omitted(servers: _Servers) -> None:
+    """Missing optional cache-write tokens are treated as 0 so valid tiered rows still price."""
     server = servers.start_openai()
     server.replies.append(
         openai_response(
@@ -693,7 +693,57 @@ def test_a_tiered_row_cannot_price_a_wire_that_reports_no_cache_write_bucket(ser
 
     assert usage is not None
     assert usage.cache_write_tokens is None
-    assert usage.cost_usd is None
+    assert usage.cost_usd is not None and usage.cost_usd > 0
+
+
+def test_openrouter_catalog_fallback_and_wire_cost_extraction() -> None:
+    from voidcode.capabilities.providers.native.model_catalog import catalog_model_limits, static_catalog_metadata
+    from voidcode.capabilities.providers.native.openai_responses import responses_usage
+    from voidcode.capabilities.providers.native.openai_wire import OpenAIWireCodec
+    from voidcode.transport.projection import model_payload
+
+    limits = catalog_model_limits("openrouter", "openai/gpt-6-luna")
+    assert limits is not None and limits.context_window == 1_050_000 and limits.max_output_tokens == 128_000
+    assert catalog_model_limits("openrouter", "no-such/model-xyz") is None
+
+    free_meta = static_catalog_metadata("openrouter", "openai/gpt-6-luna:free")
+    assert free_meta is not None and free_meta.cost_per_input_token == 0.0 and free_meta.context_price_tiers == ()
+
+    variant_meta = static_catalog_metadata("openrouter", "openai/gpt-6-luna:online")
+    assert variant_meta is not None and variant_meta.context_window == 1_050_000 and variant_meta.cost_per_input_token is None
+
+    health = model_payload(raw="openrouter/openai/gpt-6-luna", configured_effort="high")
+    assert health["context_window"] == 1_050_000
+    levels = health["reasoning_levels"]
+    assert isinstance(levels, list) and "high" in levels
+
+    chat_usage = OpenAIWireCodec.usage(
+        {
+            "usage": {
+                "prompt_tokens": 100,
+                "completion_tokens": 20,
+                "prompt_tokens_details": {"cached_tokens": 10, "cache_write_tokens": 5},
+                "cost": 0.0042,
+            }
+        }
+    )
+    assert chat_usage is not None
+    assert chat_usage.cache_write_tokens == 5
+    assert chat_usage.cost_usd == pytest.approx(0.0042)
+
+    resp_usage = responses_usage(
+        {
+            "usage": {
+                "input_tokens": 100,
+                "output_tokens": 20,
+                "input_tokens_details": {"cached_tokens": 10, "cache_creation_input_tokens": 7},
+                "cost": 0.0099,
+            }
+        }
+    )
+    assert resp_usage is not None
+    assert resp_usage.cache_write_tokens == 7
+    assert resp_usage.cost_usd == pytest.approx(0.0099)
 
 
 def test_trace_write_failure_does_not_fail_a_completed_anthropic_request(servers: _Servers, tmp_path: Path, monkeypatch, caplog) -> None:

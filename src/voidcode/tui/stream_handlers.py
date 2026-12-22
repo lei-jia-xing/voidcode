@@ -546,7 +546,7 @@ def _transcript_entry(
                 icon=active.icon,
             )
         app._record_tool_artifact(content)
-        tool_rows = content_rows(content, app.terminal.width, app.styles, include_tool_header=True)
+        tool_rows = content_rows(content, app.terminal.content_width, app.styles, include_tool_header=True)
         kind: Literal["compact_tool", "tool_card"] = "compact_tool" if len(tool_rows) == 1 else "tool_card"
         prev = app.state.working.last_committed_kind
         # Consecutive compact reads/globs stay tightly grouped; cards keep 1 breathing row apart.
@@ -558,7 +558,7 @@ def _transcript_entry(
         return
     emitted = content_rows(
         content,
-        app.terminal.width,
+        app.terminal.content_width,
         app.styles,
         include_tool_header=True,
         thinking_collapsed=not app.state.thinking_expanded,
@@ -636,8 +636,17 @@ def _provider_retry(app: CoreTuiApp, retry: _ProviderRetryPayload) -> None:
 def _command_completed(app: CoreTuiApp, completed: _CommandCompletedPayload, rows: list[str]) -> None:
     if completed.invocation_id is not None:
         app.state.working.active_tools.pop(completed.invocation_id, None)
-    if completed.result is not None:
-        rows.extend(command_result_rows(completed.name, completed.result, app.styles, app.terminal.width))
+    result = completed.result
+    if result is None:
+        return
+    if result.status == "error":
+        error_text = result.error or "Command failed"
+        if not app._overlay_actions.claim_command_error(completed.name, error_text):
+            return
+    elif result.status == "ok" and result.presentation is not None:
+        if result.presentation.view_type in ("markdown", "ui") and app._overlay_actions.consume_overlay_command(completed.name):
+            return
+    rows.extend(command_result_rows(completed.name, result, app.styles, app.terminal.content_width))
 
 
 def _activation_committed(app: CoreTuiApp, committed: _ActivationCommittedPayload, rows: list[str]) -> None:
@@ -662,6 +671,8 @@ def _activation_committed(app: CoreTuiApp, committed: _ActivationCommittedPayloa
         catalog.load(app, rows=rows)
     app._streams.refresh_health_async()
     app._present_queued_confirmation()
+    short_rev = to_revision_id[:8] if len(to_revision_id) > 8 else to_revision_id
+    rows.append(app.styles.fg("success", f"[Reloaded: revision {safe(short_rev)} admitted]"))
     if dropped:
         rows.append(app.styles.fg("warning", "Warning: pending action discarded after configuration changed"))
 

@@ -107,6 +107,9 @@ def _add_positional(target: argparse._ActionsContainer, pos: CliPositional) -> N
     )
 
 
+_GLOBAL_OPTIONS_EPILOG = "Global options (before or after any subcommand): -C/--workspace, --state-dir, --json, --text, -q/--quiet"
+
+
 def _build_subcommands(parser: argparse.ArgumentParser, node: CliCommand, *, suppress_global_defaults: bool) -> None:
     if not node.subcommands:
         return
@@ -118,14 +121,14 @@ def _build_subcommands(parser: argparse.ArgumentParser, node: CliCommand, *, sup
     )
     for child in node.subcommands:
         description = child.description or child.help
-        use_raw = child.epilog is not None or "\n" in description
+        epilog = f"{child.epilog}\n\n{_GLOBAL_OPTIONS_EPILOG}" if child.epilog else _GLOBAL_OPTIONS_EPILOG
         child_parser = subparsers.add_parser(
             child.name,
             aliases=child.aliases,
             help=child.help,
             description=description,
-            epilog=child.epilog,
-            formatter_class=argparse.RawDescriptionHelpFormatter if use_raw else argparse.HelpFormatter,
+            epilog=epilog,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
         )
         for pos in child.positionals:
             _add_positional(child_parser, pos)

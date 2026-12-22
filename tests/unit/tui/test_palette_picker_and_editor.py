@@ -111,3 +111,257 @@ def test_ctrl_g_external_editor_suspends_and_updates_composer_draft(tmp_path: Pa
 
     assert app.composer.value == "initial draft + edited"
     assert "Draft updated" in app.status_line
+
+
+def test_palette_shows_canonical_name_for_entry_none_commands() -> None:
+    hidden = CommandDescriptor(name="snapshots.preview", description="Preview file undo actions", owner="snapshots", entry=None)
+
+    class _CatClient(StubClient):
+        def command_catalog(self) -> CommandCatalog:
+            return CommandCatalog(revision_id="rev-1", commands=(hidden,), plugins=(PluginCatalogEntry(id="snapshots"),))
+
+    app = CoreTuiApp(_CatClient(), session_id="s1", terminal=StubTerminal(width=90, chrome_only=True))
+    app._handle_composer_key(Key("alt+p"))
+    assert isinstance(app.active_overlay, InteractivePalette)
+    entry = next(item for item in app.active_overlay.entries if item.id == "cmd:snapshots.preview")
+    assert entry.label == "snapshots.preview"
+    assert entry.detail == "Preview file undo actions"
+
+
+def test_choices_caps_detail_approval_shows_scroll_indicator_and_tinted_fills_gap() -> None:
+    from rich.color import ColorSystem
+    from rich.text import Text
+
+    from voidcode.sdk.tools import ApprovalDiffPreview, ToolCall
+    from voidcode.tui.gates import ApprovalGate
+    from voidcode.tui.themes import resolve_theme
+    from voidcode.tui.view_overlays import InteractiveApproval, frame_overlay_panel
+
+    # 1) Long detail never crushes the option label to "M…" or wraps onto a second line.
+    choices = InteractiveChoices(
+        ChoicesViewData(
+            options=(
+                ChoiceOption(
+                    id="opt-1",
+                    label="Model Alpha",
+                    detail="A very long descriptive detail sentence that would otherwise crush the label or wrap",
+                ),
+            ),
+            action="pick",
+        ),
+        title="Pick",
+    )
+    rendered = plain_rows(choices.render_rows(52, Styles(None), max_rows=10))
+    opt_lines = [line for line in rendered.splitlines() if "Model" in line]
+    assert len(opt_lines) == 1
+    assert "Model Alpha" in opt_lines[0] or "Model Al" in opt_lines[0]
+    assert "M…" not in opt_lines[0]
+
+    # 2) Overflowing approval diff displays a scroll position indicator.
+    before = "\n".join(f"line-{i}" for i in range(25))
+    after = before + "\nline-25"
+    approval = InteractiveApproval(
+        ApprovalGate(
+            call=ToolCall(tool_name="edit", arguments={"path": "a.py"}),
+            request_id="appr-scroll",
+            run_id="r1",
+            revision_id="rev-1",
+            preview=ApprovalDiffPreview(path="a.py", before=before, after=after),
+        )
+    )
+    approval_text = plain_rows(approval.render_rows(80, Styles(None), max_rows=10))
+    assert "Lines 1–" in approval_text
+
+    # 3) Tinted overlay panel paints surface_bg on the rail gap and padded tail.
+    theme = resolve_theme("tokyonight", themes_dir=Path("/nonexistent"), surfaces="tinted")
+    tinted = Styles(ColorSystem.TRUECOLOR, theme=theme, surfaces="tinted")
+    rows = frame_overlay_panel(Text("hi"), title="T", width=30, styles=tinted, panel_box=None)
+    body_text = Text.from_ansi(rows[1])
+    assert body_text.plain.startswith("▎ hi")
+    assert len(body_text.plain) == 30
+    assert any(span.style is not None and not isinstance(span.style, str) and span.style.bgcolor is not None for span in body_text.spans)
+
+
+def test_key_decoder_ctrl_j_and_fast_escape_punctuation() -> None:
+    from voidcode.tui.keys import KeyDecoder
+
+    decoder = KeyDecoder()
+    assert decoder.feed(b"\r") == [Key("enter")]
+    assert decoder.feed(b"\n") == [Key("ctrl+j")]
+    assert decoder.feed(b"\x1b/") == [Key("escape"), Key("/", "/")]
+    assert decoder.feed(b"\x1b?") == [Key("escape"), Key("?", "?")]
+    assert decoder.feed(b"\x1b!") == [Key("escape"), Key("!", "!")]
+    assert decoder.feed(b"\x1b1") == [Key("escape"), Key("1", "1")]
+
+
+def test_remote_theme_does_not_create_local_toml_and_dedups_errors_and_overlays(tmp_path: Path) -> None:
+    from tests.fixtures.tui_stubs import make_stream_event
+    from voidcode.sdk.commands import CommandPresentation, CommandResult
+    from voidcode.tui.stream_handlers import handle_stream_event
+
+    # Remote /theme when no voidcode.toml exists leaves tmp_path untouched.
+    app = CoreTuiApp(StubClient(), session_id="s1", terminal=StubTerminal(width=80), tui_config_dir=tmp_path)
+    app._dispatch_slash_command("/theme tokyonight")
+    assert not (tmp_path / "voidcode.toml").exists()
+    assert "session only" in app.status_line
+
+    # Duplicate failed plugin command error renders once and strips ValueError: prefix.
+    app2 = CoreTuiApp(StubClient(), session_id="s1", terminal=StubTerminal(width=80))
+    assert app2._overlay_actions.claim_command_error("reload", "ValueError: bad config") is True
+    assert app2._overlay_actions.claim_command_error("reload", "bad config") is False
+    rows: list[str] = []
+    handle_stream_event(
+        app2,
+        make_stream_event(
+            1,
+            "core.command_completed",
+            session_id="s1",
+            name="reload",
+            result=CommandResult(status="error", error="bad config").as_payload(),
+        ),
+        rows,
+    )
+    assert rows == []
+
+    # Local command opening a markdown/ui overlay skips duplicate scrollback dump.
+    app2._overlay_actions.mark_overlay_command("todo")
+    md_result = CommandResult(
+        status="ok",
+        output="Todo table",
+        presentation=CommandPresentation(title="Todo", view_type="markdown", data={"content": "# Tasks"}),
+    )
+    handle_stream_event(
+        app2,
+        make_stream_event(2, "core.command_completed", session_id="s1", name="todo", result=md_result.as_payload()),
+        rows,
+    )
+    assert rows == []
+
+
+def test_load_model_choices_fetches_dynamic_provider_models_with_cache(tmp_path: Path, monkeypatch) -> None:
+    from voidcode.capabilities.providers.registry import PROVIDER_TABLE
+    from voidcode.tui import operations
+    from voidcode.tui.views import InteractiveModelPicker
+
+    for row in PROVIDER_TABLE:
+        for variable in row.env_vars:
+            monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(operations, "auth_path", lambda: tmp_path / "no-auth.json")
+    (tmp_path / "voidcode.toml").write_text('[providers.openrouter]\napi_key = "test-key"\n', encoding="utf-8")
+    calls: list[str] = []
+
+    class _FakeRegistered:
+        def __init__(self, name: str, _configs: object) -> None:
+            self.name = name
+
+        def list_models(self) -> tuple[str, ...]:
+            calls.append(self.name)
+            return ("anthropic/claude-3.5-sonnet", "openai/gpt-4o")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(operations, "RegisteredProvider", _FakeRegistered)
+    operations._LIVE_MODEL_CACHE.clear()
+    picker = InteractiveModelPicker(revision_id="rev-1")
+    first = operations.load_model_choices(tmp_path, picker=picker, session_id="s1", generation=0)
+    second = operations.load_model_choices(tmp_path, picker=picker, session_id="s1", generation=0)
+    assert first.error is None
+    assert first.models == ("openrouter/anthropic/claude-3.5-sonnet", "openrouter/openai/gpt-4o")
+    assert second.models == first.models
+    assert calls == ["openrouter"]
+
+
+def test_busy_command_serializes_with_reload_without_sequence_mismatch(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    from voidcode.bootstrap import bundled_sources, open_core
+    from voidcode.config import dumps_toml
+
+    plugin_dir = tmp_path / "slowbusy"
+    plugin_dir.mkdir()
+    (plugin_dir / "__init__.py").write_text(
+        "from voidcode.sdk.arguments import NoArguments\n"
+        "from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand\n"
+        "from voidcode.sdk.plugin import Plugin\n"
+        "from voidcode.sdk.tools import ToolEffect\n"
+        "import pathlib, time\n"
+        "class SlowBusy(PydanticCommand[NoArguments]):\n"
+        "    args_model = NoArguments\n"
+        "    definition = CommandDefinition(name='slowbusy', description='Slow', effects=frozenset({ToolEffect.SESSION}), busy_gate=True)\n"
+        "    def invoke_args(self, args, invocation, services):\n"
+        "        marker = pathlib.Path(__file__).with_name('started')\n"
+        "        marker.touch()\n"
+        "        gate = pathlib.Path(__file__).with_name('release')\n"
+        "        while not gate.exists():\n"
+        "            time.sleep(0.01)\n"
+        "        return CommandResult(status='ok', output='done')\n"
+        "def create_plugin(_config):\n"
+        "    return Plugin(commands=(SlowBusy(),))\n",
+        encoding="utf-8",
+    )
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    plugins: dict[str, object] = {name: {"enabled": False} for name in bundled_sources()}
+    plugins["slowbusy"] = {"path": str(plugin_dir)}
+    (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1, "plugins": plugins}), encoding="utf-8")
+    with open_core(workspace, state_dir=tmp_path / "state") as core:
+        sid = core.create_session().session_id
+        rev = core.command_catalog().revision_id
+        results: list[object] = []
+
+        def run_busy() -> None:
+            results.append(core.invoke_command(sid, "slowbusy", {}, expected_revision=rev))
+
+        t = threading.Thread(target=run_busy)
+        t.start()
+        deadline = time.monotonic() + 3.0
+        while not (plugin_dir / "started").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert (plugin_dir / "started").exists()
+
+        reload_res = core.invoke_command(sid, "reload", {}, expected_revision=rev)
+        assert reload_res.status == "error"
+        assert "sequence mismatch" not in (reload_res.error or "").lower()
+        assert "active work" in (reload_res.error or "").lower()
+
+        (plugin_dir / "release").touch()
+        t.join(timeout=3.0)
+        assert not t.is_alive()
+        assert results and getattr(results[0], "status", None) == "ok"
+
+
+def test_help_lists_tui_controls_and_dispatch_coerces_integer_arg() -> None:
+    from voidcode.sdk.commands import CommandResult, SlashEntry
+    from voidcode.tui.events import CommandDoneEvent
+
+    terminal = StubTerminal(width=90, chrome_only=True)
+    app = CoreTuiApp(StubClient(), session_id="s1", terminal=terminal)
+    app._streams.mark_command_active()
+    app.event_queue.put(
+        CommandDoneEvent(
+            name="help",
+            status="ok",
+            result=CommandResult(status="ok", output="Available commands:", data={"commands": []}),
+            session_id="s1",
+            generation=0,
+        )
+    )
+    app._drain_events()
+    committed = plain_rows(terminal.committed)
+    assert "Available commands:" in committed
+    assert "TUI Controls:" in committed
+    assert "/hotkeys" in committed
+
+    calls: list[tuple[str, dict[str, object]]] = []
+    app._invoke_async = lambda name, arguments, revision, **kwargs: calls.append((name, dict(arguments)))  # type: ignore[method-assign]
+    int_cmd = CommandDescriptor(
+        name="demo.page",
+        owner="demo",
+        description="Page",
+        entry=SlashEntry(path=("demo", "page"), argument="offset"),
+        argument_schema={"type": "object", "properties": {"offset": {"type": "integer"}}},
+    )
+    app._dispatch_catalog_command(int_cmd, "12")
+    assert calls == [("demo.page", {"offset": 12})]

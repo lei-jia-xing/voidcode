@@ -53,6 +53,7 @@ class TerminalSessionControl:
     _previous_winch: Any
     _previous_termination: dict[int, Any]
     _previous_suspend: Any
+    _winch_seq: int = 0
 
     def _emit(self, text: str) -> None:
         raise NotImplementedError
@@ -96,7 +97,7 @@ class TerminalSessionControl:
                 mode, setting = int(match.group(1)), int(match.group(2))
                 if mode in requested:
                     self._private_modes[mode] = setting in (1, 3) if setting in (1, 2, 3, 4) else None
-                    if setting == 4:
+                    if setting in (3, 4):
                         self._unsupported_private_modes.add(mode)
         matched_spans = [match.span() for match in _PRIVATE_MODE_RESPONSE.finditer(received) if int(match.group(1)) in requested]
         cursor = 0
@@ -109,7 +110,7 @@ class TerminalSessionControl:
         """Enable only session modes whose original state can be restored."""
         paste_mode = self._private_modes.get(2004)
         parts = []
-        if paste_mode is False:
+        if paste_mode is False and 2004 not in self._unsupported_private_modes:
             parts.append(BRACKETED_PASTE_ON)
             self._enabled_private_modes.add(2004)
         parts.extend((KEYBOARD_PROBE, KEYBOARD_ENABLE))
@@ -246,7 +247,7 @@ class TerminalSessionControl:
             if self._keyboard_active:
                 parts.append(KEYBOARD_POP)
             cursor = self._private_modes.get(25)
-            if cursor is not None:
+            if cursor is not None and 25 not in self._unsupported_private_modes:
                 parts.append(SHOW_CURSOR if cursor else HIDE_CURSOR)
             self._emit("".join(parts))
         self._painted = []
@@ -259,6 +260,7 @@ class TerminalSessionControl:
         # Signal handlers only mark work. Sampling geometry here can mutate the
         # size halfway through a frame; the UI thread samples it on its next poll.
         self._resize = True
+        self._winch_seq += 1
 
     def _refresh_size(self) -> None:
         size = _detect_size(self._output_fd)

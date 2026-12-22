@@ -287,8 +287,10 @@ def _single_byte(code: int) -> Key:
         return Key("escape")
     if code == 0x09:
         return Key("tab")
-    if code in (0x0A, 0x0D):
+    if code == 0x0D:
         return Key("enter")
+    if code == 0x0A:
+        return Key("ctrl+j")
     if code in (0x08, 0x7F):
         return Key("backspace")
     if code == 0x00:
@@ -717,7 +719,11 @@ class KeyDecoder:
 
         token = _csi_extent(buf)
         if isinstance(token, _Marker):
-            return None if token is _INCOMPLETE else (_unknown(buf[:2]), 2)
+            if token is _INCOMPLETE:
+                return None
+            if buf[1] not in (0x5B, 0x4F):  # not CSI ('[') or SS3 ('O'): lone Esc before punctuation/digit
+                return Key("escape"), 1
+            return _unknown(buf[:2]), 2
 
         if token in _PASTE_MODE_SEQUENCES:
             return _unknown(token), len(token)

@@ -8,9 +8,10 @@ It performs no HTTP work and holds no provider configuration.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import ClassVar
 
 import httpx2
@@ -127,6 +128,24 @@ def map_openai_exception(exc: Exception, *, provider_name: str, model_name: str,
     )
 
 
+def extract_cache_write_tokens(details: object, raw: Mapping[str, object]) -> int | None:
+    """Extract optional cache-write token count from OpenAI-shaped usage details."""
+    if isinstance(details, Mapping):
+        for key in ("cache_write_tokens", "cache_creation_input_tokens"):
+            value = usage_int(details.get(key))
+            if value is not None:
+                return value
+    return usage_int(raw.get("cache_write_tokens"))
+
+
+def extract_usage_cost_usd(value: object) -> float | None:
+    """Accept a finite, non-negative gateway-reported USD cost (e.g. OpenRouter)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    cost = float(value)
+    return cost if math.isfinite(cost) and cost >= 0 else None
+
+
 class OpenAIWireCodec:
     """OpenAI wire knowledge: usage fields, done tokens, base-URL rules."""
 
@@ -161,8 +180,19 @@ class OpenAIWireCodec:
         output_tokens = usage_int(raw.get("completion_tokens"))
         details = raw.get("prompt_tokens_details")
         cache_read = usage_int(details.get("cached_tokens")) if isinstance(details, Mapping) else None
+        cache_write = extract_cache_write_tokens(details, raw)
         uncached = input_tokens - cache_read if input_tokens is not None and cache_read is not None and cache_read <= input_tokens else None
-        return build_usage(input_tokens=input_tokens, output_tokens=output_tokens, cache_read_tokens=cache_read, uncached_input_tokens=uncached)
+        cost_usd = extract_usage_cost_usd(raw.get("cost"))
+        usage = build_usage(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cache_read_tokens=cache_read,
+            cache_write_tokens=cache_write,
+            uncached_input_tokens=uncached,
+        )
+        if usage is None:
+            return None if cost_usd is None else ProviderTokenUsage(cost_usd=cost_usd)
+        return usage if cost_usd is None else replace(usage, cost_usd=cost_usd)
 
     @staticmethod
     def done_reason(value: object) -> ProviderDoneReason:
@@ -360,6 +390,8 @@ __all__ = [
     "OpenAIWireCodec",
     "ToolAccumulator",
     "api_error_payload",
+    "extract_cache_write_tokens",
+    "extract_usage_cost_usd",
     "map_openai_exception",
     "output_cap",
     "parse_chat_response",

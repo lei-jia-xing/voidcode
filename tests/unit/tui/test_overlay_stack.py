@@ -178,3 +178,51 @@ def test_choices_and_ask_preselect_recommended_option() -> None:
     assert ask.values["pick"] == "b"
     assert ask.values["tags"] == ["b"]
     assert ask.multiselect_focused_opt["tags"] == 1
+
+
+def test_approval_arrival_guard_blocks_buffered_keys_and_clears_on_decide() -> None:
+    now = [10.0]
+    stack = OverlayStack(clock=lambda: now[0], approval_guard_seconds=0.3)
+    approval = _approval("appr-guard")
+    stack.show_approval(approval)
+    assert stack.approval_input_guarded() is True
+    now[0] = 10.29
+    assert stack.approval_input_guarded() is True
+    now[0] = 10.30
+    assert stack.approval_input_guarded() is False
+
+    # Re-mounting the same request id does not re-arm the guard.
+    stack.show_approval(approval)
+    assert stack.approval_input_guarded() is False
+
+    # Clearing resets the guard cleanly.
+    stack.show_approval(_approval("appr-2"))
+    assert stack.approval_input_guarded() is True
+    assert stack.decide("appr-2") is False
+    assert stack.approval_input_guarded() is False
+
+
+def test_approval_decide_dismisses_stale_palette_and_refreshes_live_view() -> None:
+    from tests.fixtures.tui_stubs import StubClient, StubTerminal
+    from voidcode.tui.gates import ApprovalRequested, GateDecided
+    from voidcode.tui.terminal_app import CoreTuiApp
+    from voidcode.tui.views import InteractivePalette
+
+    app = CoreTuiApp(StubClient(), session_id="s1", terminal=StubTerminal(width=80))
+    app.state.overlays.show(InteractivePalette((), revision_id="rev-1", title="Palette"))
+    gate = ApprovalGate(call=ToolCall(tool_name="write", arguments={}), request_id="appr-p", run_id="r1", revision_id="rev-1")
+    app._apply_gate_change(ApprovalRequested(gate))
+    assert app.pending_approval is not None
+    app._apply_gate_change(GateDecided("appr-p"))
+    assert app.pending_approval is None
+    assert app.active_overlay is None
+
+    live = _live("rev-1")
+    app.state.overlays.show(live)
+    app.state.live_input = LiveInput(name="monitor", arguments={}, revision="rev-1", source=live)
+    app.state.live_refresh_at = 0.0
+    gate2 = ApprovalGate(call=ToolCall(tool_name="write", arguments={}), request_id="appr-l", run_id="r1", revision_id="rev-1")
+    app._apply_gate_change(ApprovalRequested(gate2))
+    app._apply_gate_change(GateDecided("appr-l"))
+    assert app.active_overlay is live
+    assert app.state.live_refresh_at > 0.0

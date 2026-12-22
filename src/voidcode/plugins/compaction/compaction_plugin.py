@@ -12,7 +12,7 @@ from voidcode.capabilities.context_queries import CompactionTotals, PrePruneStat
 from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand
+from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
 from voidcode.sdk.hooks import ContextOverflowContext, PluginFact, RunFinishedFact, UsageFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import SessionForkContext, parse_plugin_config
@@ -612,6 +612,7 @@ class CompactCommand(PydanticCommand[_CompactArguments]):
         # The projection is session state the core owns; the command declares it as such.
         effects=frozenset({ToolEffect.SESSION}),
         busy_gate=True,
+        entry=SlashEntry(path=("compact",), argument="focus"),
     )
 
     def invoke_args(self, args: _CompactArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:

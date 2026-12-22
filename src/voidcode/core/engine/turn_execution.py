@@ -539,7 +539,11 @@ class TurnDriver:
                 if policy_ask.preview is not None:
                     payload["policy_preview"] = policy_ask.preview
             if definition.approval_preview is not None:
-                preview = extract_diff_preview(call.arguments, spec=definition.approval_preview)
+                preview = extract_diff_preview(
+                    call.arguments,
+                    spec=definition.approval_preview,
+                    workspace=self._host.tool_execution.workspace_for(execution),
+                )
                 if preview is not None:
                     payload["approval_preview"] = preview.as_payload()
             if effective.tool is None:

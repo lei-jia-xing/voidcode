@@ -1167,3 +1167,13 @@ def test_real_core_files_disabled_makes_find_fail_visibly(tmp_path: Path) -> Non
         diagnostics = payload.get("diagnostics")
         assert isinstance(diagnostics, Mapping)
         assert diagnostics.get("kind") == "find_files_unavailable"
+
+
+def test_extract_keywords_handles_unicode_and_cjk_bigrams() -> None:
+    from voidcode.plugins.find.prescreen import extract_keywords
+
+    kept, _dropped = extract_keywords("排查 SQLite 连接池锁冲突")
+    assert "sqlite" in kept
+    assert "连接" in kept
+    assert "接池" in kept
+    assert "排查" in kept

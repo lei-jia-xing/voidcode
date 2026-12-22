@@ -221,6 +221,45 @@ def test_core_tail_window_recent_prompts_and_latest_metrics(tmp_path: Path) -> N
         assert head.latest_output_tps == pytest.approx(expected_tps)
 
 
+def test_tail_window_excludes_provider_progress_events(tmp_path: Path) -> None:
+    from voidcode.core.storage.store import CheckpointKind, EventDraft, SessionStatus
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "voidcode.toml").write_text("schema_version = 1\n", encoding="utf-8")
+    with open_core(ws, state_dir=tmp_path / "state") as core:
+        sid = core.create_session().session_id
+        for idx in range(5):
+            sess = core.store.session(sid)
+            core.store.commit(
+                sid,
+                expected_sequence=sess.last_event_sequence,
+                expected_run_id=None,
+                run_id=f"r-{idx}",
+                revision_id=core.revision_id,
+                events=(EventDraft(EventType.USER_MESSAGE, "user", "user", {"content": f"msg-{idx}"}),),
+                status=SessionStatus.IDLE,
+                checkpoint_kind=CheckpointKind.TERMINAL,
+                checkpoint_payload={},
+            )
+        sess = core.store.session(sid)
+        core.store.commit(
+            sid,
+            expected_sequence=sess.last_event_sequence,
+            expected_run_id=None,
+            run_id="r-prog",
+            revision_id=core.revision_id,
+            events=tuple(EventDraft(EventType.PROVIDER_PROGRESS, "provider", "model", {"text": f"t{i}"}) for i in range(40)),
+            status=SessionStatus.IDLE,
+            checkpoint_kind=CheckpointKind.TERMINAL,
+            checkpoint_payload={},
+        )
+        assert core.store.tail_window(sid, after_sequence=0, tail_limit=10) == (0, 0)
+        cursor, skipped = core.store.tail_window(sid, after_sequence=0, tail_limit=3)
+        assert skipped == 2
+        assert cursor == 2
+
+
 def test_local_and_rpc_clients_tail_window_and_resume_consistency(tmp_path: Path) -> None:
     workspace = _write_scripted_provider_workspace(tmp_path)
     state_dir = tmp_path / "state"

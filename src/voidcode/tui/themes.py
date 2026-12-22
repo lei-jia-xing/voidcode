@@ -259,7 +259,7 @@ _TOKYONIGHT_THEME = _palette_theme(
     palette={
         "fg": "#c0caf5",
         "muted": "#737aa2",
-        "dim": "#565f89",
+        "dim": "#66709e",
         "border": "#3b4261",
         "surface": "#1f2335",
         "selection": "#283457",
@@ -311,7 +311,7 @@ _CATPPUCCIN_LATTE_THEME = _palette_theme(
     palette={
         "fg": "#4c4f69",
         "muted": "#6c6f85",
-        "dim": "#8c8fa1",
+        "dim": "#727588",
         "border": "#acb0be",
         "surface": "#e6e9ef",
         "selection": "#ccd0da",
@@ -319,8 +319,8 @@ _CATPPUCCIN_LATTE_THEME = _palette_theme(
         "title": "#7287fd",
         "info": "#04a5e5",
         "link": "#1e66f5",
-        "success": "#40a02b",
-        "warning": "#df8e1d",
+        "success": "#2f801f",
+        "warning": "#a4670a",
         "error": "#d20f39",
         "keyword": "#8839ef",
         "function": "#1e66f5",
@@ -363,7 +363,7 @@ _NORD_THEME = _palette_theme(
     palette={
         "fg": "#eceff4",
         "muted": "#9aa7b8",
-        "dim": "#616e88",
+        "dim": "#74829e",
         "border": "#4c566a",
         "surface": "#2e3440",
         "selection": "#3b4252",

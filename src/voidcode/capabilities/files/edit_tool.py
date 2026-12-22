@@ -91,7 +91,7 @@ def _replace(
     match_count = content.count(old_string) if old_string else 0
     if match_count == 0:
         near_lines = _whitespace_near_match_lines(content, old_string)
-        guidance = "Read the target path and retry with exact current file text, without line-number prefixes."
+        guidance = "Read the target path and retry with exact current file text."
         details: dict[str, object] | None = None
         if near_lines:
             listed = ", ".join(str(line_no) for line_no in near_lines)
@@ -156,14 +156,14 @@ def _whitespace_near_match_lines(content: str, needle: str, *, limit: int = 5) -
 
 class _EditArgs(Arguments):
     path: str = Field(min_length=1, pattern=r"\S", description="Workspace-relative path or local://<path> session URI.")
-    oldString: str = Field(description="Exact file text to replace (no leading read line-number prefix).")
+    oldString: str = Field(description="Exact file text to replace (copied verbatim from read output).")
     newString: str = Field(description="Replacement text.")
     replaceAll: bool = Field(default=False, description="Replace every occurrence of oldString when true.")
 
 
 _EDIT_MANUAL = (
     "- Replaces exact current text in one existing workspace file or session local://<path> file.\n"
-    "- Omit line-number prefixes (such as '42: ') from read output when constructing oldString.\n"
+    "- Copy exact current text verbatim from read output when constructing oldString.\n"
     "- Matching is EOL-insensitive and preserves uniform LF, CRLF, or lone-CR endings; mixed-ending files and symlinks are refused.\n"
     "- Payload limit: 64 KiB of UTF-8 newString per call.\n"
     "- For multi-file or LSP-versioned 1-based line/character range edits, inspect tool://range_edit."

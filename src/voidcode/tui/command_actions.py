@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from voidcode.config import CONFIG_FILE_NAME
 from voidcode.sdk._client_common import CoreClientError
 from voidcode.sdk._client_protocol import ClientCapability
 from voidcode.sdk._client_run_models import RunSpec
@@ -251,9 +252,12 @@ class CommandCoordinator:
 
     def _tui_theme_config_dir(self) -> Path | None:
         app = self._app
+        is_embedded = app.client.capabilities.supports(ClientCapability.EMBEDDED)
         if app._tui_config_dir is not None:
-            return app._tui_config_dir
-        if app.client.capabilities.supports(ClientCapability.EMBEDDED) and app._workspace_dir is not None:
+            if is_embedded or (app._tui_config_dir / CONFIG_FILE_NAME).is_file():
+                return app._tui_config_dir
+            return None
+        if is_embedded and app._workspace_dir is not None:
             return Path(app._workspace_dir)
         return None
 
@@ -281,7 +285,7 @@ class CommandCoordinator:
         config_dir = self._tui_theme_config_dir()
         if config_dir is None:
             app.status_line = f"Theme set to {applied} (session only)"
-            app.terminal.commit_rows([app.styles.fg("success", f"Theme set: {applied}")])
+            app.terminal.commit_rows([app.styles.fg("success", f"Theme set: {applied} (session only — no local voidcode.toml updated)")])
             return
         session_id, generation = app.state.session_id, app._generation
         app.status_line = f"Theme set: {applied}"
@@ -564,12 +568,19 @@ class CommandCoordinator:
         if not arg_str:
             arguments = {}
         elif isinstance(cmd_desc.entry, SlashEntry) and cmd_desc.entry.argument is not None and not arg_str.lstrip().startswith("{"):
-            arguments = {cmd_desc.entry.argument: arg_str}
+            arg_name = cmd_desc.entry.argument
+            arg_spec = properties.get(arg_name)
+            arg_value: object = arg_str
+            stripped = arg_str.strip()
+            if isinstance(arg_spec, Mapping) and arg_spec.get("type") == "integer" and stripped.lstrip("+-").isdigit():
+                arg_value = int(stripped)
+            arguments = {arg_name: arg_value}
         else:
             try:
                 parsed = json.loads(arg_str)
             except json.JSONDecodeError:
-                app.terminal.commit_rows([app.styles.fg("error", f"Arguments must be valid JSON: {_safe(arg_str)}")])
+                hint = f" ({', '.join(properties)})" if properties else ""
+                app.terminal.commit_rows([app.styles.fg("error", f"Arguments must be valid JSON{hint}: {_safe(arg_str)}")])
                 return
             else:
                 if not isinstance(parsed, dict):

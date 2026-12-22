@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 from tests.fixtures.tui_stubs import StubClient, StubTerminal
@@ -129,6 +130,27 @@ def test_structured_approval_preview_spec_roundtrip_and_custom_tool() -> None:
     assert InteractiveApproval(malformed)._structured_preview() == ApprovalDiffPreview(path="b.py", before="old", after="new")
 
 
+def test_write_approval_preview_reads_existing_workspace_file_safely(tmp_path: Path) -> None:
+    existing = tmp_path / "existing.py"
+    existing.write_text("old = 1\n", encoding="utf-8")
+    outside = tmp_path.parent / "outside_preview.py"
+    spec = WriteTool().definition.approval_preview
+    assert spec is not None
+
+    assert extract_diff_preview({"path": "existing.py", "content": "new = 2\n"}, spec=spec) is None
+    real = extract_diff_preview({"path": "existing.py", "content": "new = 2\n"}, spec=spec, workspace=tmp_path)
+    assert real is not None and real.before == "old = 1\n" and real.after == "new = 2\n"
+    created = extract_diff_preview({"path": "brand_new.py", "content": "x = 1\n"}, spec=spec, workspace=tmp_path)
+    assert created is not None and created.before == "" and created.after == "x = 1\n"
+    assert extract_diff_preview({"path": str(outside), "content": "x"}, spec=spec, workspace=tmp_path) is None
+    link = tmp_path / "link.py"
+    link.symlink_to(existing)
+    assert extract_diff_preview({"path": "link.py", "content": "x"}, spec=spec, workspace=tmp_path) is None
+    binary = tmp_path / "bin.dat"
+    binary.write_bytes(b"\x00\x01\x02")
+    assert extract_diff_preview({"path": "bin.dat", "content": "x"}, spec=spec, workspace=tmp_path) is None
+
+
 # ---------------------------------------------------------------------------
 # Pruned slash commands + schema & local argument completion
 # ---------------------------------------------------------------------------
@@ -163,7 +185,7 @@ def test_pruned_commands_hidden_from_catalog_and_argument_completion_works() -> 
     assert "/goal" not in top
     assert "/workflow" not in top
     assert "/plan" not in top
-    assert "/hotkeys" not in top
+    assert "/hotkeys" in top
     assert "/model" in top
     assert app._input_catalog.resolve("hotkeys") is not None
 

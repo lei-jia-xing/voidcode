@@ -125,5 +125,9 @@ def read_prune_plan(connection: sqlite3.Connection, *, directory: Path, workspac
 
 def inspect_prune_plan(database: Path, *, workspace: str, session_id: str) -> PrunePlan:
     """Inspect committed branch data and known blockers in one read-only snapshot."""
+    try:
+        database.lstat()
+    except FileNotFoundError:
+        raise FileNotFoundError(f"database does not exist: {database}") from None
     with closing(open_read_only(database)) as connection, atomic_transaction(connection, immediate=False):
         return read_prune_plan(connection, directory=database.parent, workspace=workspace, session_id=session_id)

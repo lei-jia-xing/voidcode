@@ -97,6 +97,11 @@ class InputRouter:
                     app.running = False
                     return True
                 app.state.quit_armed_at = now
+                if app.state.working.run_active:
+                    if not app.state.working.cancel_pending:
+                        app._cancel_active_run()
+                    app.status_line = "Cancelling run… · press Ctrl+C again to exit"
+                    continue
                 app.composer.clear()
                 continue
             app.state.quit_armed_at = float("-inf")
@@ -108,9 +113,14 @@ class InputRouter:
                 and app.state.overlays.approval is None
                 and app.state.overlays.active is None
             ):
+                if app.state.working.run_active:
+                    app.status_line = "Run is active — press Ctrl+C to cancel, or type /quit to exit"
+                    continue
                 app.running = False
                 return True
             if app.state.overlays.approval is not None:
+                if app.state.overlays.approval_input_guarded():
+                    continue
                 app._overlay_actions.handle_approval_key(key)
             elif app.state.overlays.active is not None:
                 app._handle_overlay_key(key)

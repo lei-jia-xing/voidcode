@@ -544,6 +544,10 @@ def test_usage_windowing_and_unknown_semantics(tmp_path: Path) -> None:
 
         u3 = core.reports.usage("sess-usage")
         assert u3.has_unknown_usage is True
+        assert u3.input_tokens == 100
+        assert u3.output_tokens == 50
+        assert u3.cache_read_tokens == 20
+        assert u3.uncached_input_tokens == 80
 
         # Windowed usage strictly before the interruption evaluates ONLY the first turn
         u_windowed = core.reports.usage("sess-usage", since_sequence=0, until_sequence=first_seq)

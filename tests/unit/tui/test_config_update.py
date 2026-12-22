@@ -50,10 +50,37 @@ def test_surgical_update_preserves_comments_and_formatting(tmp_path: Path) -> No
     stored = (tmp_path / "voidcode.toml").read_text(encoding="utf-8")
     assert "# my workspace config" in stored
     assert "# primary model" in stored
-    assert 'model = "new/model"' in stored
+    assert 'model = "new/model"  # switch me' in stored
     assert 'reasoning_effort = "low"' in stored
     assert "# keep" in stored
     assert load_config(tmp_path).policy.approval_mode == "write"
+
+
+def test_surgical_update_handles_multiline_array_inside_table() -> None:
+    from voidcode._config_toml import surgical_section_update
+
+    original = (
+        "schema_version = 1\n\n"
+        "[model]\n"
+        "nested = [\n"
+        '  ["a", "b"],\n'
+        '  ["c", "d"],\n'
+        "]\n"
+        'model = "old/model"  # keep comment\n\n'
+        "[policy]\n"
+        'approval_mode = "write"\n'
+    )
+    updated = surgical_section_update(
+        original,
+        section_name="model",
+        field="model",
+        value="new/model",
+        section_present=True,
+        field_present=True,
+    )
+    assert 'model = "new/model"  # keep comment' in updated
+    assert '  ["a", "b"],' in updated
+    assert '  ["c", "d"],' in updated
 
 
 def test_surgical_update_inserts_missing_field_and_section(tmp_path: Path) -> None:

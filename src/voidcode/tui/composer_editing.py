@@ -18,11 +18,11 @@ class ComposerEditing:
     def _layout_width(self: Composer) -> int:
         """Usable input cells after frame inset and prompt gutter."""
         frame = _FRAMES[self._style]
-        inset = int(frame.sides) * 2 + int(frame.sidebar) * 2 + int(frame.rail)
+        inset = int(frame.sides) * 2 + int(frame.sidebar) * 2 + int(frame.rail) * 2
         width = max(1, self._width - inset)
         gutter = self._prompt_gutter()
         gutter_width = min(visible_width(gutter), max(0, width - 2))
-        return max(2, width - gutter_width)
+        return max(1, width - gutter_width)
 
     def _count_display_rows(self: Composer, text: str, layout_width: int) -> int:
         """Wrapped row count for ``text`` at ``layout_width`` (pure viewport math)."""

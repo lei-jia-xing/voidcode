@@ -84,6 +84,98 @@ def dumps_toml(payload: Mapping[str, object]) -> str:
     return ("\n".join(lines) + "\n") if lines else ""
 
 
+def _split_inline_comment(line: str) -> tuple[str, str]:
+    """Split a TOML line into ``(code, trailing_comment)``, preserving spacing before ``#``."""
+    in_double = False
+    in_single = False
+    escape = False
+    for idx, ch in enumerate(line):
+        if in_double:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_double = False
+        elif in_single:
+            if ch == "'":
+                in_single = False
+        elif ch == '"':
+            in_double = True
+        elif ch == "'":
+            in_single = True
+        elif ch == "#":
+            start = idx
+            while start > 0 and line[start - 1] in (" ", "\t"):
+                start -= 1
+            return line[:start], line[start:]
+    return line, ""
+
+
+def _table_span_end(lines: list[str], start_idx: int) -> int:
+    """Find the next TOML table header outside multiline arrays and quoted strings."""
+    segment = r"(?:\"[^\"]+\"|'[^']+'|[A-Za-z0-9_.-]+)"
+    table_header_re = re.compile(rf"^\s*\[\[?\s*{segment}(?:\s*\.\s*{segment})*\s*\]\]?\s*(?:#.*)?$")
+    bracket_depth = 0
+    multiline_delim: str | None = None
+    for idx in range(start_idx, len(lines)):
+        line = lines[idx]
+        if multiline_delim is None and bracket_depth == 0 and table_header_re.match(line):
+            return idx
+        pos = 0
+        length = len(line)
+        in_double = False
+        in_single = False
+        escape = False
+        while pos < length:
+            if multiline_delim is not None:
+                if multiline_delim == '"""' and escape:
+                    escape = False
+                    pos += 1
+                    continue
+                if multiline_delim == '"""' and line[pos] == "\\":
+                    escape = True
+                    pos += 1
+                    continue
+                if line.startswith(multiline_delim, pos):
+                    multiline_delim = None
+                    pos += 3
+                    continue
+                pos += 1
+                continue
+            ch = line[pos]
+            if in_double:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_double = False
+            elif in_single:
+                if ch == "'":
+                    in_single = False
+            elif line.startswith('"""', pos):
+                multiline_delim = '"""'
+                pos += 3
+                continue
+            elif line.startswith("'''", pos):
+                multiline_delim = "'''"
+                pos += 3
+                continue
+            elif ch == '"':
+                in_double = True
+            elif ch == "'":
+                in_single = True
+            elif ch == "#":
+                break
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]" and bracket_depth > 0:
+                bracket_depth -= 1
+            pos += 1
+    return len(lines)
+
+
 def surgical_section_update(
     text: str,
     *,
@@ -105,7 +197,6 @@ def surgical_section_update(
     newline = "\r\n" if "\r\n" in text else "\n"
     lines = text.splitlines()
     header_re = re.compile(rf"^\s*\[\s*(?:\"{re.escape(section_name)}\"|'{re.escape(section_name)}'|{re.escape(section_name)})\s*\]\s*(?:#.*)?$")
-    any_header_re = re.compile(r"^\s*\[")
     field_re = re.compile(rf"^(\s*)(?:\"{re.escape(field)}\"|'{re.escape(field)}'|{re.escape(field)})\s*=")
     header_idx = next((i for i, line in enumerate(lines) if header_re.match(line)), None)
     assignment = f"{_toml_key(field)} = {rendered}"
@@ -117,12 +208,13 @@ def surgical_section_update(
         lines.append(f"[{section_name}]")
         lines.append(assignment)
     else:
-        span_end = next((i for i in range(header_idx + 1, len(lines)) if any_header_re.match(lines[i])), len(lines))
+        span_end = _table_span_end(lines, header_idx + 1)
         target = next((i for i in range(header_idx + 1, span_end) if field_re.match(lines[i])), None)
         if target is not None:
             match = field_re.match(lines[target])
             assert match is not None
-            lines[target] = f"{match.group(1)}{assignment}"
+            _, trailing_comment = _split_inline_comment(lines[target])
+            lines[target] = f"{match.group(1)}{assignment}{trailing_comment}"
         elif field_present:
             raise ValueError(
                 f"[{section_name}] field {field!r} is not written as a plain assignment; convert it to table form before switching it from the TUI"

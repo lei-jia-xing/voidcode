@@ -226,7 +226,7 @@ class InteractivePalette:
 
         if start > 0:
             body.append(f"  ↑ {start} more\n", style=resolved.style("dim"))
-        cursor_glyph = resolved.symbol("cursor") or ">"
+        cursor_glyph = resolved.symbol("nav.cursor") or ">"
         for idx in range(start, end):
             entry = filtered[idx]
             is_sel = idx == self.selected_index

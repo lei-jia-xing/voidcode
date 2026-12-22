@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
 from voidcode.sdk._client_common import StreamEvent
@@ -40,6 +41,7 @@ from .events import (
 )
 from .formatting import command_result_rows, notice_row, prefixed_rows, safe
 from .gates import ApprovalRequested, ConfirmationGate, ConfirmationRequested, GateDecided
+from .input_catalog import _TUI_CONTROLS
 from .stream_handlers import handle_stream_event
 from .views import (
     InteractiveChoices,
@@ -173,7 +175,12 @@ def _handle_command_done(app: CoreTuiApp, frame: CommandDoneEvent, rows: list[st
     if frame.status in ("ok", "error") and not fenced and not gate_open:
         app.status_line = ""
     if frame.result is not None:
-        rows.extend(command_result_rows(frame.name, frame.result, app.styles, app.terminal.width))
+        rows.extend(command_result_rows(frame.name, frame.result, app.styles, app.terminal.content_width))
+        if frame.name == "help" and frame.result.status == "ok" and isinstance(frame.result.data, Mapping) and "commands" in frame.result.data:
+            rows.append("")
+            rows.append("TUI Controls:")
+            for control in _TUI_CONTROLS:
+                rows.append(f"  /{control.usage} — {control.summary}")
     if frame.status == "ok":
         app._refresh_live_views()
 
@@ -207,7 +214,7 @@ def _handle_command_input_ready(app: CoreTuiApp, frame: CommandInputReadyEvent, 
             app._close_live_input()
             rows.append(app.styles.fg("warning", f"Live view {action or 'unavailable'} returned an unsupported type; refresh paused"))
     elif not app._mount_interactive_view(view, app.catalog_revision, from_input=True):
-        rows.extend(render_plugin_view(view, app.terminal.width, app.styles))
+        rows.extend(render_plugin_view(view, app.terminal.content_width, app.styles))
 
 
 def _handle_live_input_ready(app: CoreTuiApp, frame: LiveInputReadyEvent, rows: list[str]) -> None:

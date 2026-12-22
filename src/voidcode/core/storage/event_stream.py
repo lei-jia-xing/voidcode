@@ -177,9 +177,10 @@ class _EventStreamMixin(_ConnectionStore):
             return _decode_event_views(rows, payload_budget=payload_budget)
 
     def tail_window(self, session_id: str, *, after_sequence: int = 0, tail_limit: int) -> tuple[int, int]:
-        """Return ``(start_after_sequence, skipped_events)`` covering at most the newest ``tail_limit`` events after ``after_sequence``."""
+        """Return ``(start_after_sequence, skipped_events)`` covering at most the newest ``tail_limit`` durable events after ``after_sequence``."""
         if type(tail_limit) is not int or tail_limit < 1:
             raise ValueError("tail_limit must be a positive integer")
+        progress_type = EventType.PROVIDER_PROGRESS.value
         with self._lock:
             self._check_open()
             self.session(session_id)
@@ -187,11 +188,11 @@ class _EventStreamMixin(_ConnectionStore):
                 """
                 SELECT sequence
                 FROM session_events
-                WHERE session_id = ? AND sequence > ?
+                WHERE session_id = ? AND sequence > ? AND event_type != ?
                 ORDER BY sequence DESC
                 LIMIT ?
                 """,
-                (session_id, after_sequence, tail_limit),
+                (session_id, after_sequence, progress_type, tail_limit),
             ).fetchall()
             if len(rows) < tail_limit:
                 return after_sequence, 0
@@ -200,9 +201,9 @@ class _EventStreamMixin(_ConnectionStore):
                 """
                 SELECT COUNT(*)
                 FROM session_events
-                WHERE session_id = ? AND sequence > ? AND sequence < ?
+                WHERE session_id = ? AND sequence > ? AND sequence < ? AND event_type != ?
                 """,
-                (session_id, after_sequence, cutoff_sequence),
+                (session_id, after_sequence, cutoff_sequence, progress_type),
             ).fetchone()
             skipped = int(count_row[0]) if count_row is not None else 0
             return (cutoff_sequence - 1 if skipped > 0 else after_sequence), skipped
