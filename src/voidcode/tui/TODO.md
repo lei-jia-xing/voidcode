@@ -74,4 +74,4 @@
   - `format_help_rows(text, width)` 为 `help` 输出与 `TUI Controls:` 补充悬挂缩进。
   - `/subagents monitor` 精简为简洁描述与空 `hint`（保留全部 8 个 schema 字段）；`/context …`、`/snapshots …` 因 catalog 仅含 `has_input=True` 暂保留。
   - 新增 TUI 控制命令 `/usage`，复用已 hydrate 指标展示模型、token、ctx%、cache%、cost 与 speed（指向 `/trace`）。
-- [ ] **补 `tmux` TUI 回归脚本**：将两轮实测探针（启动、`/model`、`/palette`、`/help`、`/context`、`!shell`、多行 `Ctrl+J`、草稿 `Ctrl+C`、`52×20`/`44×18` resize 与 CJK 折行、审批门、流中 `Esc` 中断）沉淀到测试套件或 `scripts/` 便于后续一键复验。
+- [x] **补 `tmux` TUI 回归脚本**：已沉淀为独立离线脚本 [`scripts/tmux_tui_smoke.py`](../../../scripts/tmux_tui_smoke.py)（内置 loopback OpenAI 兼容服务、隔离 `HOME`/`XDG_*` 与独立 `tmux -S` socket），一键复验启动、`/model`、`/palette`、`/help`、`/context`、`!shell`（含 `user_shell` 回显与输出）、多行 `Ctrl+J`、草稿 `Ctrl+C`、`52×20`/`44×18` resize 与 CJK 折行、审批门（无 raw `request:` UUID、避开 `0.3s` arrival guard 后 `y` allow-once 落盘）与流中 `Esc` 中断；已在 `tmux 3.8a` 连续实测 3/3 通过（~5–7s/轮）。

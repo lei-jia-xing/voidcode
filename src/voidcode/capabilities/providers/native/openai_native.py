@@ -6,6 +6,7 @@ module owns API selection, provider configuration, and the shared SDK transport.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
@@ -48,6 +49,27 @@ from .openai_wire import (
 )
 from .provider_config import openai_wire_default_base_url
 from .trace import write_provider_trace
+
+_OPENAI_RESOURCES_LOCK = threading.Lock()
+_openai_resources_ready = False
+
+
+def _ensure_openai_resources_imported() -> None:
+    """Serialize lazy ``openai.resources`` imports to avoid importlib deadlocks across threads.
+
+    ``sdk.models`` (e.g. ``/model``) and ``sdk.chat`` / ``sdk.responses`` trigger
+    overlapping lazy imports inside ``openai.resources.__init__``; racing them
+    raises ``_frozen_importlib._DeadlockError``.
+    """
+    global _openai_resources_ready
+    if _openai_resources_ready:
+        return
+    with _OPENAI_RESOURCES_LOCK:
+        if _openai_resources_ready:
+            return
+        from openai.resources import chat, models, responses  # noqa: F401
+
+        _openai_resources_ready = True
 
 
 class OpenAIChatCompletionsTransport(OpenAIHttpTransport[OpenAI]):
@@ -98,6 +120,7 @@ class OpenAIChatCompletionsTransport(OpenAIHttpTransport[OpenAI]):
                     max_retries=0,
                 )
                 self._sdk_client = client
+            _ensure_openai_resources_imported()
             return client
 
     def request(self, payload: dict[str, object], *, timeout_seconds: float) -> object:

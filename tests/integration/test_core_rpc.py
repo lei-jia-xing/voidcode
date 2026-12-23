@@ -222,8 +222,9 @@ def test_subscription_replays_in_bounded_pages_and_resumes_from_applied_cursor(r
         client.create_session("history")
         assert app._core is not None
         # Use genuine commands to create more events than one replay page.
-        for _ in range(120):
-            client.invoke_command("history", "shell", {"command": "true"}, client.command_catalog().revision_id)
+        revision_id = client.command_catalog().revision_id
+        while app._core.store.session("history").last_event_sequence <= 100:
+            client.invoke_command("history", "shell", {"command": "true"}, revision_id)
 
         async def replay(cursor: int):
             events = []
