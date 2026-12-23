@@ -63,9 +63,9 @@ def _lsp_post_tool_hook(manager: LspManager, ledger: DiagnosticsLedger):
             services=services,
         )
         fresh_notes: list[str] = []
-        for path, raw_items in diagnostics_by_path.items():
+        for path, by_source in diagnostics_by_path.items():
             rel = to_display_path(path, workspace)
-            formatted = format_diagnostics(raw_items, rel_path=rel)
+            formatted = {source: format_diagnostics(items, rel_path=rel) for source, items in by_source.items()}
             fresh = ledger.reduce(session_id, path, formatted)
             fresh_notes.extend(fresh)
         if not fresh_notes:

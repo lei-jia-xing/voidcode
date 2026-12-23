@@ -14,7 +14,7 @@ from voidcode.sdk.services import PluginServices, ProcessServices
 
 from . import documents, protocol
 from .contracts import ResolvedLspServerConfig
-from .lsp_types import LspDocumentState, RuntimeLspConfig
+from .lsp_types import DiagnosticsBySource, LspDocumentState, RuntimeLspConfig
 from .manager_state import LspConfigState, LspManagerState, LspServerState
 from .owner import LspOwner
 from .registry import derive_workspace_lsp_defaults
@@ -61,7 +61,7 @@ class LspManager(Protocol):
         deleted_paths: Sequence[Path],
         services: ProcessServices,
         abort_signal: ProviderAbortSignal | None = None,
-    ) -> dict[Path, list[dict[str, object]]]: ...
+    ) -> dict[Path, DiagnosticsBySource]: ...
 
     def collect_pushed_diagnostics(
         self,
@@ -70,7 +70,7 @@ class LspManager(Protocol):
         workspace: Path,
         file_paths: Sequence[Path],
         services: ProcessServices,
-    ) -> dict[Path, list[dict[str, object]]]: ...
+    ) -> dict[Path, DiagnosticsBySource]: ...
 
     def shutdown(self) -> None: ...
 
@@ -111,7 +111,7 @@ class DisabledLspManager:
         deleted_paths: Sequence[Path],
         services: ProcessServices,
         abort_signal: ProviderAbortSignal | None = None,
-    ) -> dict[Path, list[dict[str, object]]]:
+    ) -> dict[Path, DiagnosticsBySource]:
         _ = session_id, workspace, paths, deleted_paths, services, abort_signal
         return {}
 
@@ -122,7 +122,7 @@ class DisabledLspManager:
         workspace: Path,
         file_paths: Sequence[Path],
         services: ProcessServices,
-    ) -> dict[Path, list[dict[str, object]]]:
+    ) -> dict[Path, DiagnosticsBySource]:
         _ = session_id, workspace, file_paths, services
         return {}
 
@@ -242,7 +242,7 @@ class ManagedLspManager:
         deleted_paths: Sequence[Path],
         services: ProcessServices,
         abort_signal: ProviderAbortSignal | None = None,
-    ) -> dict[Path, list[dict[str, object]]]:
+    ) -> dict[Path, DiagnosticsBySource]:
         return self._owner.call(
             self._reconcile_changes_owned,
             session_id=session_id,
@@ -262,23 +262,23 @@ class ManagedLspManager:
         deleted_paths: tuple[Path, ...],
         services: ProcessServices,
         abort_signal: ProviderAbortSignal | None,
-    ) -> dict[Path, list[dict[str, object]]]:
+    ) -> dict[Path, DiagnosticsBySource]:
         _ = workspace
-        collected: dict[Path, list[dict[str, object]]] = {}
-        active_servers = [(key.server_name, entry.server) for key, entry in self._lifecycle.running_servers.items() if key.session_id == session_id]
-        if not active_servers:
+        collected: dict[Path, DiagnosticsBySource] = {}
+        active = [entry for key, entry in self._lifecycle.running_servers.items() if key.session_id == session_id]
+        if not active:
             return collected
         for del_path in deleted_paths:
             resolved_del = del_path.resolve()
-            for _, srv in active_servers:
-                documents.reconcile_open_document(services, srv, resolved_del)
+            for entry in active:
+                documents.reconcile_open_document(services, entry.server, resolved_del)
+        retired: set[str] = set()
         for path in paths:
             resolved = path.resolve()
             uri = resolved.as_uri()
-            for srv_name, srv in active_servers:
-                if not srv.config.matches_path(resolved):
-                    continue
-                if not resolved.is_relative_to(srv.workspace_root):
+            for entry in active:
+                srv = entry.server
+                if srv.process_id in retired or not srv.config.matches_path(resolved) or not resolved.is_relative_to(srv.workspace_root):
                     continue
                 if uri in srv.documents:
                     documents.reconcile_open_document(services, srv, resolved)
@@ -291,19 +291,26 @@ class ManagedLspManager:
                         srv,
                         method="textDocument/diagnostic",
                         params={"textDocument": {"uri": uri}},
-                        server_name=srv_name,
+                        server_name=entry.key.server_name,
                         abort_signal=abort_signal,
                     )
-                except TimeoutError, ValueError:
+                except (protocol.LspRuntimeError, TimeoutError) as failure:
+                    if abort_signal is not None and abort_signal.cancelled:
+                        return collected
+                    # A hung or broken server would otherwise cost a full deadline per remaining path.
+                    self._lifecycle.cancel_own_server_owned(services, entry, error=str(failure))
+                    retired.add(srv.process_id)
+                    continue
+                except ValueError:
                     continue
                 if pull_resp.get("error") is None:
                     pull_result = pull_resp.get("result")
                     if isinstance(pull_result, Mapping) and isinstance(pull_result.get("items"), list):
                         items = [dict(d) for d in pull_result["items"] if isinstance(d, Mapping)]
-                        collected.setdefault(resolved, []).extend(items)
+                        collected.setdefault(resolved, {}).setdefault(srv.process_id, []).extend(items)
                     continue
                 if srv.seen_publish_diagnostics and uri in srv.diagnostics:
-                    collected.setdefault(resolved, []).extend(dict(d) for d in srv.diagnostics[uri])
+                    collected.setdefault(resolved, {}).setdefault(srv.process_id, []).extend(dict(d) for d in srv.diagnostics[uri])
         return collected
 
     def collect_pushed_diagnostics(
@@ -313,7 +320,7 @@ class ManagedLspManager:
         workspace: Path,
         file_paths: Sequence[Path],
         services: ProcessServices,
-    ) -> dict[Path, list[dict[str, object]]]:
+    ) -> dict[Path, DiagnosticsBySource]:
         return self._owner.call(
             self._collect_pushed_diagnostics_owned,
             session_id=session_id,
@@ -329,9 +336,9 @@ class ManagedLspManager:
         workspace: Path,
         file_paths: tuple[Path, ...],
         services: ProcessServices,
-    ) -> dict[Path, list[dict[str, object]]]:
+    ) -> dict[Path, DiagnosticsBySource]:
         _ = workspace
-        collected: dict[Path, list[dict[str, object]]] = {}
+        collected: dict[Path, DiagnosticsBySource] = {}
         active = [entry.server for key, entry in self._lifecycle.running_servers.items() if key.session_id == session_id]
         if not active or not file_paths:
             return collected
@@ -344,7 +351,7 @@ class ManagedLspManager:
                     continue
                 pushed = srv.diagnostics.get(uri)
                 if pushed is not None:
-                    collected.setdefault(resolved, []).extend(dict(d) for d in pushed)
+                    collected.setdefault(resolved, {}).setdefault(srv.process_id, []).extend(dict(d) for d in pushed)
         return collected
 
     def shutdown(self) -> None:

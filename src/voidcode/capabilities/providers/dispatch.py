@@ -46,6 +46,7 @@ from .native.naming import UnknownProviderIdError, canonical_provider_id
 from .native.provider_config import copilot_provider_config, endpoint_provider_config, vendor_endpoint_config
 from .pricing import price_event, price_result
 from .registry import PROVIDER_TABLE, PROVIDER_TABLE_BY_ID
+from .retry import DEFAULT_RETRY_POLICY, RetryPolicy
 
 #: Provider names this plugin registers with the plugin host: every built-in
 #: provider the shipped table declares. The configured name is the selection and
@@ -453,6 +454,22 @@ class RegisteredProvider:
     @property
     def name(self) -> str:
         return self._name
+
+    def retry_policy_for(self, provider_name: str) -> RetryPolicy:
+        """Resolve per-provider retry overrides onto the default policy."""
+        canonical = canonical_provider_id(provider_name) if isinstance(provider_name, str) and provider_name.strip() else ""
+        entry = _entry_for(self._current_configs(), canonical) if canonical else None
+        cfg = None if entry is None else entry.retry
+        if cfg is None:
+            return DEFAULT_RETRY_POLICY
+        return RetryPolicy(
+            max_attempts=DEFAULT_RETRY_POLICY.max_attempts if cfg.max_attempts is None else cfg.max_attempts,
+            backoff_base_seconds=(DEFAULT_RETRY_POLICY.backoff_base_seconds if cfg.backoff_base_seconds is None else cfg.backoff_base_seconds),
+            backoff_cap_seconds=DEFAULT_RETRY_POLICY.backoff_cap_seconds if cfg.backoff_cap_seconds is None else cfg.backoff_cap_seconds,
+            max_retry_after_seconds=(
+                DEFAULT_RETRY_POLICY.max_retry_after_seconds if cfg.max_retry_after_seconds is None else cfg.max_retry_after_seconds
+            ),
+        )
 
     def _current_configs(self) -> ProviderConfigs:
         return self._oauth.configs if self._oauth is not None else self._configs

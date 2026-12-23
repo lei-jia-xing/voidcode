@@ -29,7 +29,7 @@ from .diagnostics_ledger import DiagnosticsLedger
 from .documents import format_diagnostics
 from .edits import apply_workspace_edit, missing_occurrences_note, resolve_workspace_file_uri
 from .lsp_manager import LspManager
-from .lsp_types import LspDocumentState
+from .lsp_types import DiagnosticsBySource, LspDocumentState
 
 
 class _LspApplyArgs(Arguments):
@@ -114,7 +114,7 @@ class LspApplyTool(PydanticTool[_LspApplyArgs]):
             )
 
         reconcile = getattr(self._manager, "reconcile_changes", None)
-        diagnostics_by_path: dict[Path, list[dict[str, object]]] = {}
+        diagnostics_by_path: dict[Path, DiagnosticsBySource] = {}
         if callable(reconcile):
             diagnostics_by_path = reconcile(
                 session_id=session_id,
@@ -128,9 +128,9 @@ class LspApplyTool(PydanticTool[_LspApplyArgs]):
             self._ledger.clear(session_id, del_path)
 
         diag_notes: list[str] = []
-        for path, raw_items in diagnostics_by_path.items():
+        for path, by_source in diagnostics_by_path.items():
             rel = to_display_path(path, workspace_root)
-            formatted = format_diagnostics(raw_items, rel_path=rel)
+            formatted = {source: format_diagnostics(items, rel_path=rel) for source, items in by_source.items()}
             fresh = self._ledger.reduce(session_id, path, formatted)
             diag_notes.extend(fresh)
 

@@ -287,3 +287,68 @@ def create_plugin(config=None):
                 provider="raw",
             )
         assert getattr(provider, "calls", None) == 1
+
+
+def test_retry_policy_overrides_from_provider_config() -> None:
+    from voidcode.capabilities.providers.dispatch import RegisteredProvider
+    from voidcode.capabilities.providers.native.config import (
+        OpenAICompatibleProviderConfig,
+        openai_compatible_endpoint_config,
+        parse_provider_configs_payload,
+    )
+    from voidcode.capabilities.providers.retry import RetryPolicy, run_with_retry
+
+    with pytest.raises(ValueError, match="max_attempts"):
+        RetryPolicy(max_attempts=0)
+    with pytest.raises(ValueError, match="backoff_cap_seconds"):
+        RetryPolicy(backoff_cap_seconds=-1.0)
+    with pytest.raises(ValueError, match="max_attempts"):
+        parse_provider_configs_payload({"openai": {"retry": {"max_attempts": 0}}}, source="providers")
+    with pytest.raises(ValueError, match="bogus"):
+        parse_provider_configs_payload({"openai": {"retry": {"bogus": 1}}}, source="providers")
+
+    configs = parse_provider_configs_payload(
+        {
+            "openai": {
+                "retry": {
+                    "max_attempts": 2,
+                    "backoff_base_seconds": 0.0,
+                    "backoff_cap_seconds": 0.25,
+                    "max_retry_after_seconds": 5.0,
+                }
+            },
+            "deepseek": {"retry": {"max_attempts": 1}},
+        },
+        source="providers",
+    )
+    assert configs is not None
+    deepseek_entry = configs.entry("deepseek")
+    assert isinstance(deepseek_entry, OpenAICompatibleProviderConfig)
+    assert openai_compatible_endpoint_config("deepseek", deepseek_entry).retry == deepseek_entry.retry
+
+    reg = RegisteredProvider("openai", configs)
+    policy = reg.retry_policy_for("openai")
+    assert policy == RetryPolicy(max_attempts=2, backoff_base_seconds=0.0, backoff_cap_seconds=0.25, max_retry_after_seconds=5.0)
+    assert reg.retry_policy_for("deepseek").max_attempts == 1
+    assert reg.retry_policy_for("anthropic").max_attempts == MAX_ATTEMPTS
+
+    calls: list[int] = []
+
+    def _always_fail(attempt: int) -> str:
+        calls.append(attempt)
+        raise ProviderExecutionError(kind="rate_limit", provider_name="openai", model_name="m", message="429", retryable=True, retry_after=0.0)
+
+    with pytest.raises(ProviderExecutionError, match="429"):
+        run_with_retry(_always_fail, None, provider="openai", model="m", policy=policy)
+    assert calls == [1, 2]
+
+    # max_retry_after_seconds rejects a longer Retry-After hint without retrying.
+    calls.clear()
+
+    def _long_wait(attempt: int) -> str:
+        calls.append(attempt)
+        raise ProviderExecutionError(kind="rate_limit", provider_name="openai", model_name="m", message="429", retryable=True, retry_after=6.0)
+
+    with pytest.raises(ProviderExecutionError, match="429"):
+        run_with_retry(_long_wait, None, provider="openai", model="m", policy=policy)
+    assert calls == [1]

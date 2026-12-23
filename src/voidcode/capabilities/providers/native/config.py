@@ -25,6 +25,8 @@ type RoutedWire = Literal["openai-chat-completions", "anthropic-messages", "goog
 
 BoundaryOptionalString = StrictStr | None
 BoundaryOptionalTimeout = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)] | None
+BoundaryOptionalNonNegativeSeconds = Annotated[float, Field(strict=True, ge=0, allow_inf_nan=False)] | None
+BoundaryOptionalPositiveInt = Annotated[int, Field(strict=True, ge=1)] | None
 BoundaryOptionalBool = StrictBool | None
 BoundaryStringTuple = Annotated[tuple[StrictStr, ...], BeforeValidator(lambda value: () if value is None else value)]
 BoundaryAuthScheme = Annotated[EndpointAuthScheme, BeforeValidator(lambda value: "bearer" if value is None else value)]
@@ -37,12 +39,23 @@ _CONFIG_DATACLASS = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors
 
 
 @pydantic_dataclass(config=_CONFIG_DATACLASS)
+class ProviderRetryConfig:
+    """Optional per-provider overrides for transient transport retries."""
+
+    max_attempts: BoundaryOptionalPositiveInt = None
+    backoff_base_seconds: BoundaryOptionalNonNegativeSeconds = None
+    backoff_cap_seconds: BoundaryOptionalNonNegativeSeconds = None
+    max_retry_after_seconds: BoundaryOptionalNonNegativeSeconds = None
+
+
+@pydantic_dataclass(config=_CONFIG_DATACLASS)
 class OpenAIProviderConfig:
     api_key: BoundaryOptionalString = Field(default=None, repr=False)
     base_url: BoundaryOptionalString = None
     organization: BoundaryOptionalString = None
     project: BoundaryOptionalString = None
     timeout_seconds: BoundaryOptionalTimeout = None
+    retry: ProviderRetryConfig | None = None
     api: Literal["chat_completions", "responses"] = "chat_completions"
     store: StrictBool = True
     stream_only: StrictBool = False
@@ -57,6 +70,7 @@ class AnthropicProviderConfig:
     cache_retention: Literal["none", "short", "long"] = "short"
     auth_header: BoundaryOptionalString = None
     timeout_seconds: BoundaryOptionalTimeout = None
+    retry: ProviderRetryConfig | None = None
 
 
 @pydantic_dataclass(config=_CONFIG_DATACLASS)
@@ -74,6 +88,7 @@ class GoogleProviderConfig:
     project: BoundaryOptionalString = None
     region: BoundaryOptionalString = None
     timeout_seconds: BoundaryOptionalTimeout = None
+    retry: ProviderRetryConfig | None = None
 
 
 @pydantic_dataclass(config=_CONFIG_DATACLASS)
@@ -87,6 +102,7 @@ class CopilotProviderConfig:
     auth: CopilotProviderAuthConfig | None = None
     base_url: BoundaryOptionalString = None
     timeout_seconds: BoundaryOptionalTimeout = None
+    retry: ProviderRetryConfig | None = None
 
 
 @pydantic_dataclass(config=_CONFIG_DATACLASS)
@@ -97,6 +113,7 @@ class ProviderEndpointConfig:
     auth_scheme: BoundaryAuthScheme = "bearer"
     ssl_verify: BoundaryOptionalBool = None
     timeout_seconds: BoundaryOptionalTimeout = None
+    retry: ProviderRetryConfig | None = None
     model_map: BoundaryStringMapping = Field(default_factory=dict)
     api: Literal["chat_completions", "responses"] = "chat_completions"
     store: StrictBool = True
@@ -113,6 +130,7 @@ class OpenAICompatibleProviderConfig:
     base_url: BoundaryOptionalString = None
     ssl_verify: BoundaryOptionalBool = None
     timeout_seconds: BoundaryOptionalTimeout = None
+    retry: ProviderRetryConfig | None = None
     model_map: BoundaryStringMapping = Field(default_factory=dict)
 
 
@@ -322,6 +340,7 @@ def openai_compatible_endpoint_config(
         base_url=config.base_url if config.base_url else default_base_url,
         ssl_verify=config.ssl_verify,
         timeout_seconds=config.timeout_seconds,
+        retry=config.retry,
         model_map=dict(config.model_map),
     )
 
@@ -340,6 +359,7 @@ __all__ = [
     "ProviderConfigEntry",
     "ProviderConfigs",
     "ProviderEndpointConfig",
+    "ProviderRetryConfig",
     "RoutedWire",
     "openai_compatible_endpoint_config",
     "parse_provider_configs_payload",

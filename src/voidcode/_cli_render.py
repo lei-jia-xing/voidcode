@@ -345,7 +345,8 @@ def render_run_result_human(
                 )
             )
     if pending_ask is not None:
-        req_id = _as_str(pending_ask.get("request_id"), "")
+        request = _as_mapping(pending_ask.get("request")) or {}
+        req_id = _as_str(request.get("request_id"), "")
         if req_id:
             rev = _as_str(payload.get("revision_id"))
             stderr_lines.append(

@@ -129,10 +129,22 @@ def test_stream_events_track_cost_and_speed_honestly_and_reset_on_switch() -> No
         assert "6.0k · $0.042" in rendered1
 
         # Turn 2: unpriced model turn marks total approximate (~$0.042) and clears speed when unmeasured
-        malformed_decoded = ModelUsage.from_event({"elapsed_ms": True, "cost_usd": float("nan"), "ttft_ms": -10}, None)
+        malformed_decoded = ModelUsage.from_event(
+            {"elapsed_ms": True, "cost_usd": float("nan"), "ttft_ms": -10, "usage": {"cache_write_tokens": -5}},
+            None,
+        )
         assert malformed_decoded.elapsed_ms is None
         assert malformed_decoded.cost_usd is None
         assert malformed_decoded.ttft_ms is None
+        assert malformed_decoded.cache_write_tokens is None
+
+        typed_cw = ModelUsage.from_event(
+            {},
+            ProviderTurnResult(usage=ProviderTokenUsage(input_tokens=100, output_tokens=20, cache_write_tokens=64)),
+        )
+        assert typed_cw.cache_write_tokens == 64
+        mapping_cw = ModelUsage.from_event({"usage": {"input_tokens": 100, "output_tokens": 20, "cache_write_tokens": 32}}, None)
+        assert mapping_cw.cache_write_tokens == 32
 
         turn2 = ProviderTurnResult(
             usage=ProviderTokenUsage(input_tokens=8000, output_tokens=500, cost_usd=None),

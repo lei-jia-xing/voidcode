@@ -886,14 +886,11 @@ def _emit_waiting_notice(
                 f"voidcode resume {result.session_id} --approval-request-id {req_id} --decision allow",
                 file=sys.stderr,
             )
-    if result.pending_ask is not None:
-        raw_top = result.pending_ask.get("request_id")
+    if mode == "json" and result.pending_ask is not None:
         nested = result.pending_ask.get("request")
         nested_id = nested.get("request_id") if isinstance(nested, Mapping) else None
-        req_id = raw_top if isinstance(raw_top, str) and raw_top else (nested_id if isinstance(nested_id, str) else "")
-        # In text mode, render_run_result_human already prints top-level request_id,
-        # so emit here only for JSON mode or when request_id is nested under "request".
-        if req_id and (mode == "json" or not (isinstance(raw_top, str) and raw_top)):
+        req_id = nested_id if isinstance(nested_id, str) else ""
+        if req_id:
             print(
                 f"Ask parked: voidcode rpc answer-ask {result.session_id} {req_id} --values '{{...}}' --expected-revision {result.revision_id}",
                 file=sys.stderr,

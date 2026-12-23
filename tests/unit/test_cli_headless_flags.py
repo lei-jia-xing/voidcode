@@ -274,6 +274,7 @@ def test_nontty_run_parked_on_approval_or_ask_exits_nonzero_without_reading_stdi
 
     # Nested pending_ask.request.request_id produces an actionable answer-ask hint in both JSON and text modes.
     from voidcode._cli_commands import _emit_waiting_notice
+    from voidcode._cli_render import render_run_result_human
 
     parked_ask = CoreResult(
         session_id="sess-ask",
@@ -284,6 +285,16 @@ def test_nontty_run_parked_on_approval_or_ask_exits_nonzero_without_reading_stdi
     )
     err_buf = StringIO()
     with redirect_stderr(err_buf):
-        _emit_waiting_notice(parked_ask, mode="text", quiet=False, ephemeral=False)
+        _emit_waiting_notice(parked_ask, mode="json", quiet=False, ephemeral=False)
     assert "voidcode rpc answer-ask sess-ask ask-123" in err_buf.getvalue()
     assert "--expected-revision rev-ask" in err_buf.getvalue()
+
+    # Text mode: the human renderer owns the hint; the notice does not duplicate it.
+    text_buf = StringIO()
+    with redirect_stderr(text_buf):
+        _emit_waiting_notice(parked_ask, mode="text", quiet=False, ephemeral=False)
+    assert text_buf.getvalue() == ""
+    _, footer = render_run_result_human(parked_ask.as_payload())
+    assert footer is not None
+    assert "voidcode rpc answer-ask sess-ask ask-123" in footer
+    assert "--expected-revision rev-ask" in footer

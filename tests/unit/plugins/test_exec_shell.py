@@ -505,3 +505,24 @@ def test_expected_failure_boundary_is_shared_and_narrow() -> None:
     assert result.diagnostics is not None
     assert result.diagnostics.kind == "tool_execution_error"
     assert result.diagnostics.details["reason"] == "expected_failure"
+
+
+def test_exec_plugin_config_auto_background_override(tmp_path: Path) -> None:
+    from voidcode.capabilities.exec import create_plugin as create_exec_plugin
+
+    with pytest.raises(ValueError, match="unsupported keys"):
+        create_exec_plugin({"unknown_key": True})
+    with pytest.raises(ValueError, match="bool"):
+        create_exec_plugin({"auto_background": "false"})
+
+    plugin = create_exec_plugin({"auto_background": False})
+    tool = next(t for t in plugin.tools if t.definition.name == "shell_exec")
+    lease = _FakeLease(running=True, stdout="partial\n")
+    result = tool.invoke(
+        ToolCall("shell_exec", {"command": "sleep 10", "timeout": 1, "auto_background": True}),
+        context=_context(tmp_path),
+        services=lease,  # type: ignore[arg-type]
+    )
+    assert isinstance(result, ToolFailure)
+    assert "timed out" in result.error
+    assert len(lease.cancelled) == 1

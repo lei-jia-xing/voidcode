@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import random
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from voidcode.sdk.provider import (
     ModelContextLimits,
@@ -32,6 +33,30 @@ _BACKOFF_CAP_SECONDS: float = 30.0
 MAX_RETRY_AFTER_SECONDS: float = 300.0
 
 
+@dataclass(frozen=True, slots=True)
+class RetryPolicy:
+    """Resolved retry policy for a single provider."""
+
+    max_attempts: int = MAX_ATTEMPTS
+    backoff_base_seconds: float = _BACKOFF_BASE_SECONDS
+    backoff_cap_seconds: float = _BACKOFF_CAP_SECONDS
+    max_retry_after_seconds: float = MAX_RETRY_AFTER_SECONDS
+
+    def __post_init__(self) -> None:
+        if isinstance(self.max_attempts, bool) or not isinstance(self.max_attempts, int) or self.max_attempts < 1:
+            raise ValueError("max_attempts must be an integer >= 1")
+        for name, value in (
+            ("backoff_base_seconds", self.backoff_base_seconds),
+            ("backoff_cap_seconds", self.backoff_cap_seconds),
+            ("max_retry_after_seconds", self.max_retry_after_seconds),
+        ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise ValueError(f"{name} must be a finite number >= 0")
+
+
+DEFAULT_RETRY_POLICY = RetryPolicy()
+
+
 def _should_retry_header_verdict(details: Mapping[str, object] | None) -> bool | None:
     """Return an explicit ``x-should-retry`` verdict from error details if present."""
     if not isinstance(details, Mapping):
@@ -52,14 +77,15 @@ def _should_retry_header_verdict(details: Mapping[str, object] | None) -> bool |
     return None
 
 
-def should_retry(exc: BaseException) -> bool:
+def should_retry(exc: BaseException, *, policy: RetryPolicy | None = None) -> bool:
     """Retry an explicit adapter opt-in, header verdict, or undecided rate limit."""
     if not isinstance(exc, ProviderExecutionError):
         return False
     if exc.kind in {"cancelled", "payload_rejected"}:
         return False
+    resolved = DEFAULT_RETRY_POLICY if policy is None else policy
     hint = exc.retry_after
-    if hint is not None and hint > MAX_RETRY_AFTER_SECONDS:
+    if hint is not None and hint > resolved.max_retry_after_seconds:
         return False
     verdict = _should_retry_header_verdict(exc.details)
     if verdict is not None:
@@ -71,11 +97,12 @@ def should_retry(exc: BaseException) -> bool:
     return True
 
 
-def _retry_delay_seconds(exc: ProviderExecutionError, attempt: int) -> float:
+def _retry_delay_seconds(exc: ProviderExecutionError, attempt: int, *, policy: RetryPolicy | None = None) -> float:
     """Seconds before the next attempt: structured hint first, equal-jitter backoff otherwise."""
     if exc.retry_after is not None:
         return max(0.0, exc.retry_after)
-    ceiling = min(_BACKOFF_CAP_SECONDS, _BACKOFF_BASE_SECONDS * (2.0 ** (max(1, attempt) - 1)))
+    resolved = DEFAULT_RETRY_POLICY if policy is None else policy
+    ceiling = min(resolved.backoff_cap_seconds, resolved.backoff_base_seconds * (2.0 ** (max(1, attempt) - 1)))
     return random.uniform(ceiling / 2.0, ceiling)
 
 
@@ -119,13 +146,14 @@ def _notify_and_backoff(
     provider: str,
     model: str,
     on_retry: Callable[[ProviderRetryNotice], None] | None,
+    policy: RetryPolicy,
 ) -> None:
-    delay = _retry_delay_seconds(exc, attempt)
+    delay = _retry_delay_seconds(exc, attempt, policy=policy)
     if on_retry is not None:
         on_retry(
             ProviderRetryNotice(
                 attempt=attempt,
-                max_attempts=MAX_ATTEMPTS,
+                max_attempts=policy.max_attempts,
                 delay_seconds=delay,
                 error_kind=exc.kind,
                 message=str(exc),
@@ -141,13 +169,15 @@ def run_with_retry[T](
     provider: str,
     model: str,
     on_retry: Callable[[ProviderRetryNotice], None] | None = None,
+    policy: RetryPolicy | None = None,
 ) -> T:
     """Run one unary provider turn, retrying approved transient failures with abort-aware backoff."""
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    resolved = DEFAULT_RETRY_POLICY if policy is None else policy
+    for attempt in range(1, resolved.max_attempts + 1):
         try:
             return call(attempt)
         except ProviderExecutionError as exc:
-            if not should_retry(exc) or attempt >= MAX_ATTEMPTS:
+            if not should_retry(exc, policy=resolved) or attempt >= resolved.max_attempts:
                 raise
             _notify_and_backoff(
                 exc,
@@ -156,6 +186,7 @@ def run_with_retry[T](
                 provider=provider,
                 model=model,
                 on_retry=on_retry,
+                policy=resolved,
             )
     raise AssertionError("unreachable: retry loop always returns or raises")
 
@@ -174,16 +205,18 @@ def stream_with_retry(
     request: ProviderTurnRequest,
     *,
     provider: str,
+    policy: RetryPolicy | None = None,
 ) -> Iterator[ProviderStreamEvent]:
     """Stream one provider turn, retrying approved pre-first-byte transient failures cleanly."""
     model = request.model_name or "unknown"
-    for attempt in range(1, MAX_ATTEMPTS + 1):
+    resolved = DEFAULT_RETRY_POLICY if policy is None else policy
+    for attempt in range(1, resolved.max_attempts + 1):
         bytes_flowed = False
         saw_done = False
         buffered: list[ProviderStreamEvent] = []
         try:
             for event in stream_attempt(attempt):
-                if event.kind == "error" and not bytes_flowed and attempt < MAX_ATTEMPTS:
+                if event.kind == "error" and not bytes_flowed and attempt < resolved.max_attempts:
                     err = ProviderExecutionError(
                         kind=event.error_kind or "provider_error",
                         provider_name=provider,
@@ -192,7 +225,7 @@ def stream_with_retry(
                         retryable=event.retryable,
                         retry_after=event.retry_after,
                     )
-                    if should_retry(err):
+                    if should_retry(err, policy=resolved):
                         raise err
                 if not bytes_flowed and _triggers_first_byte(event):
                     bytes_flowed = True
@@ -205,7 +238,7 @@ def stream_with_retry(
                     yield event
                 else:
                     buffered.append(event)
-            if not saw_done and not bytes_flowed and attempt < MAX_ATTEMPTS:
+            if not saw_done and not bytes_flowed and attempt < resolved.max_attempts:
                 raise ProviderExecutionError(
                     kind="provider_error",
                     provider_name=provider,
@@ -217,7 +250,7 @@ def stream_with_retry(
                 yield from buffered
             return
         except ProviderExecutionError as exc:
-            if bytes_flowed or not should_retry(exc) or attempt >= MAX_ATTEMPTS:
+            if bytes_flowed or not should_retry(exc, policy=resolved) or attempt >= resolved.max_attempts:
                 if buffered:
                     yield from buffered
                 raise
@@ -229,14 +262,28 @@ def stream_with_retry(
                 provider=provider,
                 model=model,
                 on_retry=request.on_retry,
+                policy=resolved,
             )
 
 
 class RetryingTurnProvider:
     """Wrap any ``TurnProvider`` (or ``StreamableTurnProvider``) with standard provider retries."""
 
-    def __init__(self, inner: TurnProvider) -> None:
+    def __init__(
+        self,
+        inner: TurnProvider,
+        *,
+        policy: RetryPolicy | None = None,
+        policy_for: Callable[[str], RetryPolicy] | None = None,
+    ) -> None:
         self._inner = inner
+        self._policy = DEFAULT_RETRY_POLICY if policy is None else policy
+        self._policy_for = policy_for
+
+    def _resolve_policy(self, provider_name: str) -> RetryPolicy:
+        if self._policy_for is not None:
+            return self._policy_for(provider_name)
+        return self._policy
 
     @property
     def name(self) -> str:
@@ -256,6 +303,7 @@ class RetryingTurnProvider:
             provider=provider_name,
             model=model_name,
             on_retry=request.on_retry,
+            policy=self._resolve_policy(provider_name),
         )
 
     def stream_turn(self, request: ProviderTurnRequest) -> Iterator[ProviderStreamEvent]:
@@ -268,8 +316,10 @@ class RetryingTurnProvider:
                 retryable=False,
             )
         inner = self._inner
+        provider_name = request.provider_name or inner.name
         return stream_with_retry(
             lambda attempt: inner.stream_turn(replace(request, attempt=attempt)),
             request,
-            provider=request.provider_name or inner.name,
+            provider=provider_name,
+            policy=self._resolve_policy(provider_name),
         )

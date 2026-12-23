@@ -833,6 +833,52 @@ def test_failed_server_stop_reports_unconfirmed(tmp_path: Path, cancel_result: b
     manager.shutdown()
 
 
+@pytest.mark.parametrize("cancelled", [False, True], ids=["hung", "aborted"])
+def test_reconcile_retires_hung_server_once_instead_of_waiting_per_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancelled: bool) -> None:
+    manager = build_lsp_manager(_config(tmp_path / "record.jsonl"))
+    assert isinstance(manager, ManagedLspManager)
+    key = LspRegistryKey("session", "echo", tmp_path.resolve())
+    server = RunningLspServer(config=_resolved(manager, "echo"), process_id="hung", workspace_root=tmp_path.resolve())
+    manager._lifecycle.running_servers[key] = SharedLspServer(key, server)
+    paths = [tmp_path / f"f{index}.txt" for index in range(3)]
+    for path in paths:
+        path.write_text("x\n", encoding="utf-8")
+    requests: list[str] = []
+    cancels: list[str] = []
+
+    def _hung_request(*args: object, **kwargs: object) -> dict[str, object]:
+        requests.append(str(kwargs["method"]))
+        raise TimeoutError("LSP server echo did not respond within 30.0s")
+
+    class CancelOnly(FakeServices):
+        def cancel_process(self, process_id: str, reason: str = "owner cancellation") -> bool:
+            cancels.append(process_id)
+            return True
+
+    monkeypatch.setattr(documents, "synchronize_document", lambda *args, **kwargs: None)
+    monkeypatch.setattr(protocol, "drain_notifications", lambda *args, **kwargs: None)
+    monkeypatch.setattr(protocol, "send_request", _hung_request)
+    collected = manager.reconcile_changes(
+        session_id="session",
+        workspace=tmp_path,
+        paths=paths,
+        deleted_paths=(),
+        services=CancelOnly(),
+        abort_signal=_Abort(cancelled=cancelled),
+    )
+    assert collected == {}
+    assert requests == ["textDocument/diagnostic"]
+    if cancelled:
+        # A user abort stops the reconcile without killing a healthy server.
+        assert cancels == []
+        assert key in manager._lifecycle.running_servers
+    else:
+        assert cancels == ["hung"]
+        assert key not in manager._lifecycle.running_servers
+        assert manager.current_state().servers["echo"].status == "failed"
+    manager.shutdown()
+
+
 def test_alternating_roots_keep_separate_servers(harness: tuple[_Services, Path]) -> None:
     services, tmp_path = harness
     workspace = tmp_path / "ws"

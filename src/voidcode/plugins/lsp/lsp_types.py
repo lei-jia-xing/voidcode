@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 
 type LspServerStatus = Literal["stopped", "starting", "running", "failed"]
 type LspManagerMode = Literal["disabled", "managed"]
+# Raw LSP Diagnostic dicts for one file, keyed by the reporting server's process id.
+type DiagnosticsBySource = dict[str, list[dict[str, object]]]
 
 
 @dataclass(frozen=True, slots=True)

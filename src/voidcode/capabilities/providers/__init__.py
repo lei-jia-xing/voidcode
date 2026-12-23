@@ -43,7 +43,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
 
     config = strict_plugin_config(config, "providers", keep_injected=("providers", "model_roles", "oauth_refresh"))
     registered = build_registered_providers(dict(config or {}))
-    providers = tuple(RetryingTurnProvider(provider) for provider in registered)
+    providers = tuple(RetryingTurnProvider(provider, policy_for=provider.retry_policy_for) for provider in registered)
     facts = ProviderFacts.from_config(config)
     roles = _parse_model_roles(config)
 

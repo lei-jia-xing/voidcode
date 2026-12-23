@@ -314,6 +314,9 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
         output_schema=SHELL_EXEC_RESULT_SCHEMA,
     )
 
+    def __init__(self, *, allow_auto_background: bool = True) -> None:
+        self._allow_auto_background = allow_auto_background
+
     @expected_failures
     def invoke_args(self, args: ShellExecArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         workspace = context.require_workspace()
@@ -333,7 +336,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
             description=args.description or "",
             workspace_root=workspace_root,
             timeout_seconds=timeout_seconds,
-            auto_background=args.auto_background,
+            auto_background=args.auto_background and self._allow_auto_background,
             context=context,
             services=services,
         )

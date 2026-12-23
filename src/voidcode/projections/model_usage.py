@@ -24,6 +24,7 @@ class ModelUsage:
     input_tokens: int | None = None
     output_tokens: int | None = None
     cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
     cost_usd: float | None = None
     elapsed_ms: int | None = None
     ttft_ms: int | None = None
@@ -44,21 +45,29 @@ class ModelUsage:
         if usage is None:
             usage = payload.get("usage")
         if isinstance(usage, ProviderTokenUsage):
-            input_tokens, output_tokens, cache_read, cost = usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cost_usd
+            input_tokens, output_tokens, cache_read, cache_write, cost = (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cache_read_tokens,
+                usage.cache_write_tokens,
+                usage.cost_usd,
+            )
         elif isinstance(usage, Mapping):
-            input_tokens, output_tokens, cache_read, cost = (
+            input_tokens, output_tokens, cache_read, cache_write, cost = (
                 usage.get("input_tokens"),
                 usage.get("output_tokens"),
                 usage.get("cache_read_tokens"),
+                usage.get("cache_write_tokens"),
                 usage.get("cost_usd"),
             )
         else:
-            input_tokens = output_tokens = cache_read = cost = None
+            input_tokens = output_tokens = cache_read = cache_write = cost = None
         explicit_cost = _cost(payload.get("cost_usd"))
         return ModelUsage(
             input_tokens=_nonnegative_int(input_tokens),
             output_tokens=_nonnegative_int(output_tokens),
             cache_read_tokens=_nonnegative_int(cache_read),
+            cache_write_tokens=_nonnegative_int(cache_write),
             cost_usd=explicit_cost if explicit_cost is not None else _cost(cost),
             elapsed_ms=_nonnegative_int(payload.get("elapsed_ms")),
             ttft_ms=_nonnegative_int(payload.get("ttft_ms")),

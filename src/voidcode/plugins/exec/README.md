@@ -24,7 +24,11 @@ This package is a thin adapter: `create_plugin` forwards to the shared `voidcode
 
 ## Configuration
 
-Takes no plugin config; `create_plugin` ignores it. See [configuration](../../../../docs/configuration.md) for global config.
+Optional plugin-only keys (strict; injected keys ignored):
+
+- `auto_background` (bool, default `true`): when `false`, disables `shell_exec` auto-backgrounding globally (even if a tool call passes `auto_background=true`), terminating timed-out or cancelled foreground commands and reporting partial capture.
+
+See [configuration](../../../../docs/configuration.md) for global config.
 
 ## Behavior and limits
 

@@ -21,7 +21,7 @@ from voidcode.plugins.lsp.edits import (
 )
 from voidcode.plugins.lsp.lsp_manager import DisabledLspManager, LspRequest, LspRequestResult
 from voidcode.plugins.lsp.lsp_tool import LspApplyTool, LspTool
-from voidcode.plugins.lsp.lsp_types import LspDocumentState
+from voidcode.plugins.lsp.lsp_types import DiagnosticsBySource, LspDocumentState
 from voidcode.plugins.lsp.protocol import encode_lsp_message, try_read_lsp_frame
 from voidcode.plugins.lsp.server_registry import RunningLspServer
 from voidcode.sdk.hooks import ToolOutcome
@@ -245,21 +245,31 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
     target.write_text("x = bad\n", encoding="utf-8")
 
     assert diagnostic_identity("app.py:12:4 [ERROR] Undefined name 'bad'") == "[ERROR] Undefined name 'bad'"
-    first = ledger.reduce("s1", target, ["app.py:1:5 [ERROR] Undefined name 'bad' (pyright E1)"])
+    first = ledger.reduce("s1", target, {"proc-a": ["app.py:1:5 [ERROR] Undefined name 'bad' (pyright E1)"]})
     assert first == ("app.py:1:5 [ERROR] Undefined name 'bad' (pyright E1)",)
     # Shifted line number only -> deduplicated
-    second = ledger.reduce("s1", target, ["app.py:4:5 [ERROR] Undefined name 'bad' (pyright E1)"])
+    second = ledger.reduce("s1", target, {"proc-a": ["app.py:4:5 [ERROR] Undefined name 'bad' (pyright E1)"]})
     assert second == ()
     # New second diagnostic appears alone
     third = ledger.reduce(
         "s1",
         target,
-        [
-            "app.py:4:5 [ERROR] Undefined name 'bad' (pyright E1)",
-            "app.py:5:1 [WARNING] Unused import (pyright W1)",
-        ],
+        {
+            "proc-a": [
+                "app.py:4:5 [ERROR] Undefined name 'bad' (pyright E1)",
+                "app.py:5:1 [WARNING] Unused import (pyright W1)",
+            ]
+        },
     )
     assert third == ("app.py:5:1 [WARNING] Unused import (pyright W1)",)
+    # A restarted server (new process id) is never suppressed by the retired process's entries,
+    # and the retired entry is dropped so it cannot suppress anything later either.
+    restarted = ledger.reduce("s1", target, {"proc-b": ["app.py:4:5 [ERROR] Undefined name 'bad' (pyright E1)"]})
+    assert restarted == ("app.py:4:5 [ERROR] Undefined name 'bad' (pyright E1)",)
+    assert ledger.reduce("s1", target, {"proc-b": ["app.py:4:5 [ERROR] Undefined name 'bad' (pyright E1)"]}) == ()
+    assert ledger.reduce("s1", target, {"proc-a": ["app.py:5:1 [WARNING] Unused import (pyright W1)"]}) == (
+        "app.py:5:1 [WARNING] Unused import (pyright W1)",
+    )
 
     # Frame drain & push notification handling via try_read_lsp_frame (read-only safe)
     services = _Services()
@@ -306,12 +316,18 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
             workspace: Path,
             file_paths: Sequence[Path],
             services: ProcessServices,
-        ) -> dict[Path, list[dict[str, object]]]:
+        ) -> dict[Path, DiagnosticsBySource]:
             _ = session_id, workspace, services
             return {
-                p.resolve(): [
-                    {"range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 7}}, "severity": 1, "message": "Undefined 'bad'"}
-                ]
+                p.resolve(): {
+                    "proc-1": [
+                        {
+                            "range": {"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 7}},
+                            "severity": 1,
+                            "message": "Undefined 'bad'",
+                        }
+                    ]
+                }
                 for p in file_paths
             }
 
@@ -324,7 +340,7 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
             deleted_paths: Sequence[Path],
             services: ProcessServices,
             abort_signal: ProviderAbortSignal | None = None,
-        ) -> dict[Path, list[dict[str, object]]]:
+        ) -> dict[Path, DiagnosticsBySource]:
             _ = session_id, workspace, deleted_paths, services, abort_signal
             return self.collect_pushed_diagnostics(session_id="x", workspace=tmp_path, file_paths=paths, services=services)
 
