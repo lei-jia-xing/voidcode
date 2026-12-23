@@ -35,6 +35,7 @@ from ..tool_errors import ToolDiagnosticKind, ToolDiagnosticReason, expected_fai
 from .mutation import (
     TextFileState,
     check_expected_hash,
+    clip_diff_text,
     enforce_content_bound,
     invalid_path_failure,
     load_text_state,
@@ -63,8 +64,6 @@ _RANGE_EDIT_MANUAL = (
     "- Optional expectedHash checks current bytes; optional version checks the document-state provider (workspace only).\n"
     "- Preflights all files and uniform line endings before committing; payload cap is 64 KiB of newText total."
 )
-
-_MAX_RANGE_EDIT_OUTPUT_DIFF_BYTES = 8 * 1024
 
 
 class _RangeTextEdit(Arguments):
@@ -369,6 +368,8 @@ def apply_range_edits(
         if edit.startCharacter is None or edit.endCharacter is None:
             start = starts[edit.startLine - 1]
             end = starts[edit.endLine - 1] + len(lines[edit.endLine - 1])
+            if edit.startLine == 1 and lf_texts[path].startswith("\ufeff") and not edit.newText.startswith("\ufeff"):
+                start = 1
         else:
             start = starts[edit.startLine - 1] + _position_to_offset(
                 lines[edit.startLine - 1],
@@ -471,11 +472,7 @@ def apply_range_edits(
     content.extend(f"SHA-256 content hash ({path}): {applied_files_by_path[path].content_hash}" for path in ordered_paths)
     diff_chunks = [applied_files_by_path[path].diff.rstrip("\n") for path in ordered_paths if applied_files_by_path[path].diff]
     if diff_chunks:
-        combined_diff = "\n".join(diff_chunks)
-        encoded_diff = combined_diff.encode("utf-8")
-        if len(encoded_diff) > _MAX_RANGE_EDIT_OUTPUT_DIFF_BYTES:
-            combined_diff = encoded_diff[:_MAX_RANGE_EDIT_OUTPUT_DIFF_BYTES].decode("utf-8", errors="ignore") + "\n... (diff truncated)"
-        content.append(combined_diff)
+        content.append(clip_diff_text("\n".join(diff_chunks)))
     return ToolSuccess(
         tool_name=_TOOL_NAME,
         output=TextOutput("\n".join(content)),

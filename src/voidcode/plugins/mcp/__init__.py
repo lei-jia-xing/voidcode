@@ -61,6 +61,7 @@ def _mcp_config(config: Mapping[str, object] | None) -> McpConfig:
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     manager = build_mcp_manager(_mcp_config(config))
+    enabled = not isinstance(manager, DisabledMcpManager)
 
     def contribute(context: ToolContext, services: PluginServices) -> ContextContribution | None:
         _ = services
@@ -72,18 +73,22 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
             release_bridge=manager.release_elicitation_bridge,
             project_result=_project_tool_result,
         )
-        if not isinstance(manager, DisabledMcpManager)
+        if enabled
         else None
     )
 
     return Plugin(
         tools=(
-            McpDiscoverTool(manager=manager),
-            McpListResourcesTool(manager=manager),
-            McpReadResourceTool(manager=manager),
-            McpListResourceTemplatesTool(manager=manager),
+            (
+                McpDiscoverTool(manager=manager),
+                McpListResourcesTool(manager=manager),
+                McpReadResourceTool(manager=manager),
+                McpListResourceTemplatesTool(manager=manager),
+            )
+            if enabled
+            else ()
         ),
-        tool_source=mcp_tool_source(manager),
+        tool_source=mcp_tool_source(manager) if enabled else None,
         commands=(McpInventoryCommand(manager), McpPromptsCommand(manager), McpPromptCommand(manager)),
         context=contribute,
         foreground_composition=foreground_composition,

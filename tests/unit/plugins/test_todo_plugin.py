@@ -1346,3 +1346,11 @@ def test_todo_browser_emoji_pages_and_end_navigation(tmp_path: Path) -> None:
     previous_offset = previous.arguments["offset"]
     assert isinstance(previous_offset, int)
     assert previous_offset < 25
+
+
+def test_todo_manual_omits_phantom_task_id_and_documents_edit() -> None:
+    manual = TodoTool.definition.manual or ""
+    assert "task_id" not in manual
+    props = as_mapping(TodoTool.definition.input_schema["properties"])
+    assert "edit" in str(as_mapping(props["task"])["description"])
+    assert "edit" in str(as_mapping(props["phase"])["description"])

@@ -66,6 +66,7 @@ _PROGRESS_CHUNK_CHARS = 12_000
 #: truncate the captured result during the host's post-exit drain.
 _PROGRESS_EAGER_CHARS: Final[int] = 64 * 1024
 _PROGRESS_INTERVAL_SECONDS: Final[float] = 0.25
+_SECONDARY_STREAM_TAIL_BYTES: Final[int] = 2 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -528,6 +529,14 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                     display=badge,
                 )
             if current.exit_code != 0:
+                if primary is stderr and stdout.bytes:
+                    stdout_tail = _format_stream_tail(captured["stdout"], max_bytes=_SECONDARY_STREAM_TAIL_BYTES)
+                    if stdout_tail:
+                        output = f"{output}\n[stdout]\n{stdout_tail}"
+                elif primary is stdout and stderr.bytes:
+                    stderr_tail = _format_stream_tail(captured["stderr"], max_bytes=_SECONDARY_STREAM_TAIL_BYTES)
+                    if stderr_tail:
+                        output = f"{output}\n[stderr]\n{stderr_tail}"
                 preview = _format_tail_preview(captured["stdout"], captured["stderr"])
                 err_msg = f"Command exited with code {current.exit_code}; captured stderr: {stderr.uri}."
                 if preview:
@@ -539,6 +548,10 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                     body=body,
                     display=badge,
                 )
+            if stderr.bytes:
+                stderr_tail = _format_stream_tail(captured["stderr"], max_bytes=_SECONDARY_STREAM_TAIL_BYTES)
+                if stderr_tail:
+                    output = f"{output}\n[stderr]\n{stderr_tail}"
             return ToolSuccess(
                 tool_name=self.definition.name,
                 output=EmptyOutput(presentation=output, bounds=bounds),
@@ -603,23 +616,28 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
         )
 
 
+def _format_stream_tail(chunks: list[bytes], *, max_bytes: int) -> str:
+    total = 0
+    kept: list[bytes] = []
+    for chunk in reversed(chunks):
+        room = max_bytes - total
+        if room <= 0:
+            break
+        slice_bytes = chunk[-room:]
+        kept.append(slice_bytes)
+        total += len(slice_bytes)
+    if not kept:
+        return ""
+    kept.reverse()
+    return b"".join(kept).decode("utf-8", errors="replace").strip()
+
+
 def _format_tail_preview(stdout_chunks: list[bytes], stderr_chunks: list[bytes], *, max_bytes: int = 1024) -> str:
     parts: list[str] = []
     for label, chunks in (("stdout", stdout_chunks), ("stderr", stderr_chunks)):
-        total = 0
-        kept: list[bytes] = []
-        for chunk in reversed(chunks):
-            room = max_bytes - total
-            if room <= 0:
-                break
-            slice_bytes = chunk[-room:]
-            kept.append(slice_bytes)
-            total += len(slice_bytes)
-        if kept:
-            kept.reverse()
-            text = b"".join(kept).decode("utf-8", errors="replace").strip()
-            if text:
-                parts.append(f"[{label} tail] {text}")
+        text = _format_stream_tail(chunks, max_bytes=max_bytes)
+        if text:
+            parts.append(f"[{label} tail] {text}")
     return "\n".join(parts)
 
 

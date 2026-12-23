@@ -351,6 +351,7 @@ def test_auto_locates_behavior_with_read_verified_evidence(tmp_path: Path) -> No
     assert list(body.coverage.judged_files) == ["shop/cart.py", "shop/ship.py"]
     assert "shop/cart.py" in body.coverage.screened_files
     assert body.coverage.truncated is False
+    assert "10: def _apply_discount(total):" in body.detail
 
 
 def test_genuine_no_hit_when_judge_declines(tmp_path: Path) -> None:
@@ -1177,3 +1178,44 @@ def test_extract_keywords_handles_unicode_and_cjk_bigrams() -> None:
     assert "连接" in kept
     assert "接池" in kept
     assert "排查" in kept
+
+
+def test_find_rendering_inlines_bounded_excerpts_in_literal_and_auto_modes(tmp_path: Path) -> None:
+    from voidcode.plugins.find.models import FindLocation
+    from voidcode.plugins.find.rendering import _MAX_EXCERPT_BYTES_PER_LOCATION, _auto_detail, _literal_detail
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    (root / "sample.py").write_text("line1\nneedle_marker = 1\nline3\n", encoding="utf-8")
+    body = _invoke(root, FakeServices(), {"query": "needle_marker", "mode": "literal"})
+    assert "2: needle_marker = 1" in body.detail
+
+    huge = "\n".join(f"{idx}: " + ("x" * 200) for idx in range(1, 30))
+    loc = FindLocation(
+        path="big.py",
+        start_line=1,
+        end_line=29,
+        excerpt=huge,
+        rationale="big match",
+        via="judge",
+        evidence_offset=1,
+        evidence_limit=29,
+    )
+    rendered_auto = _auto_detail(
+        "ok",
+        [loc],
+        dropped_results=0,
+        rejected=[],
+        declined=0,
+        unjudged=[],
+        snippet_cuts=(),
+        dropped_terms=[],
+        prescreen_notes=[],
+        truncated=False,
+        reasons=[],
+    )
+    rendered_lit = _literal_detail(FindArgs(query="x", mode="literal"), "ok", [loc], skipped=(), truncated=False)
+    for rendered in (rendered_auto, rendered_lit):
+        assert "1: " in rendered
+        assert "..." in rendered
+        assert len(rendered.encode("utf-8")) <= _MAX_EXCERPT_BYTES_PER_LOCATION + 256

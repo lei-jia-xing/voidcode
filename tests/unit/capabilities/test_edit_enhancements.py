@@ -135,7 +135,86 @@ def test_edit_reports_match_lines_and_near_match_guidance(tmp_path: Path) -> Non
     assert near.diagnostics is not None
     assert near.diagnostics.details is not None
     assert near.diagnostics.details["near_match_lines"] == (4,)
-    assert "line(s) 4" in (near.diagnostics.guidance or "")
+    guidance = near.diagnostics.guidance or ""
+    assert "line(s) 4" in guidance
+    assert "2: beta = 2" in guidance
+    assert "4:     indented = True" in guidance
+
+
+def test_edit_and_write_inline_bounded_diffs_and_keep_creates_concise(tmp_path: Path) -> None:
+    from voidcode.capabilities.files.mutation import MAX_OUTPUT_DIFF_BYTES, clip_diff_text
+    from voidcode.capabilities.files.write_tool import WriteTool
+
+    created = WriteTool().invoke(
+        ToolCall(tool_name="write", arguments={"path": "note.py", "content": "a = 1\nb = 2\n"}),
+        context=_context(tmp_path),
+        services=_NoopServices(),
+    )
+    assert isinstance(created, ToolSuccess) and isinstance(created.output, TextOutput)
+    assert created.output.text.startswith("Wrote ") and "---" not in created.output.text
+
+    overwritten = WriteTool().invoke(
+        ToolCall(tool_name="write", arguments={"path": "note.py", "content": "a = 1\nb = 20\n"}),
+        context=_context(tmp_path),
+        services=_NoopServices(),
+    )
+    assert isinstance(overwritten, ToolSuccess) and isinstance(overwritten.output, TextOutput)
+    assert "-b = 2" in overwritten.output.text
+    assert "+b = 20" in overwritten.output.text
+
+    edited = EditTool().invoke(
+        ToolCall(tool_name="edit", arguments={"path": "note.py", "oldString": "b = 20", "newString": "b = 30"}),
+        context=_context(tmp_path),
+        services=_NoopServices(),
+    )
+    assert isinstance(edited, ToolSuccess) and isinstance(edited.output, TextOutput)
+    assert "-b = 20" in edited.output.text
+    assert "+b = 30" in edited.output.text
+
+    large_diff = "@@ -1 +1 @@\n+" + ("界" * 4000) + "\n"
+    clipped = clip_diff_text(large_diff)
+    assert clipped.endswith("\n... (diff truncated)")
+    prefix = clipped.removesuffix("\n... (diff truncated)")
+    assert len(prefix.encode("utf-8")) <= MAX_OUTPUT_DIFF_BYTES
+    prefix.encode("utf-8").decode("utf-8")
+
+
+def test_edit_and_range_edit_preserve_utf8_bom_and_eof_newline(tmp_path: Path) -> None:
+    bom = b"\xef\xbb\xbf"
+    no_eof = tmp_path / "bom_no_eof.txt"
+    no_eof.write_bytes(bom + b"first = 1\nsecond = 2")
+
+    res_edit = EditTool().invoke(
+        ToolCall(tool_name="edit", arguments={"path": "bom_no_eof.txt", "oldString": "first = 1", "newString": "first = 10"}),
+        context=_context(tmp_path),
+        services=_NoopServices(),
+    )
+    assert isinstance(res_edit, ToolSuccess)
+    assert no_eof.read_bytes() == bom + b"first = 10\nsecond = 2"
+
+    res_range_line1 = RangeEditTool().invoke(
+        ToolCall(
+            tool_name="range_edit",
+            arguments={"edits": [{"path": "bom_no_eof.txt", "startLine": 1, "endLine": 1, "newText": "first = 100"}]},
+        ),
+        context=_context(tmp_path),
+        services=_NoopServices(),
+    )
+    assert isinstance(res_range_line1, ToolSuccess)
+    assert no_eof.read_bytes() == bom + b"first = 100\nsecond = 2"
+
+    with_eof = tmp_path / "bom_with_eof.txt"
+    with_eof.write_bytes(bom + b"first = 1\nsecond = 2\n")
+    res_range_line2 = RangeEditTool().invoke(
+        ToolCall(
+            tool_name="range_edit",
+            arguments={"edits": [{"path": "bom_with_eof.txt", "startLine": 2, "endLine": 2, "newText": "second = 20"}]},
+        ),
+        context=_context(tmp_path),
+        services=_NoopServices(),
+    )
+    assert isinstance(res_range_line2, ToolSuccess)
+    assert with_eof.read_bytes() == bom + b"first = 1\nsecond = 20\n"
 
 
 def test_grep_invalid_regex_returns_diagnostic_error(tmp_path: Path) -> None:

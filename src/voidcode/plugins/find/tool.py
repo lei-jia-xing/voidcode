@@ -75,13 +75,7 @@ class FindTool(PydanticTool[FindArgs]):
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="find",
         icon=Icon(glyph="◎"),
-        description=(
-            "Locate code by behavior: describe what the code does in natural language and get "
-            "file locations with evidence excerpts. Lexical prescreen plus one structured "
-            "model judgment; every line is validated against a real file read. Literal mode "
-            "searches exact text without any model call. Symbol and semantic navigation are out of scope here. "
-            "Respects the search root's .gitignore by default; set respect_gitignore=false to include ignored files."
-        ),
+        description="Locate code by behavior (natural language + verified excerpts); prefer grep for exact text/regex. Not for symbol navigation.",
         effects=frozenset({ToolEffect.READ, ToolEffect.NETWORK}),
         path_argument_keys=("path",),
         deferred=True,

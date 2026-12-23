@@ -12,10 +12,21 @@ import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
-from voidcode.sdk.tools import TextOutput, ToolDiagnostics, ToolFailure
+from voidcode.sdk.tools import TextOutput, ToolDiagnostics, ToolFailure, clip_utf8_bytes
 
 from ..tool_errors import raise_tool_diagnostic
 from .paths import MAX_MUTATION_CONTENT_BYTES, line_ending_kinds
+
+MAX_OUTPUT_DIFF_BYTES = 8 * 1024
+
+
+def clip_diff_text(diff: str, *, max_bytes: int = MAX_OUTPUT_DIFF_BYTES) -> str:
+    """Clip a unified diff on a UTF-8 boundary with a truncation marker."""
+    trimmed = diff.rstrip("\n")
+    if len(trimmed.encode("utf-8")) <= max_bytes:
+        return trimmed
+    clipped, _ = clip_utf8_bytes(trimmed, max_bytes)
+    return clipped + "\n... (diff truncated)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,8 +159,10 @@ def uniform_line_ending(text: str, *, display_path: str, tool_name: str) -> str 
 
 
 __all__ = [
+    "MAX_OUTPUT_DIFF_BYTES",
     "TextFileState",
     "check_expected_hash",
+    "clip_diff_text",
     "enforce_content_bound",
     "invalid_path_failure",
     "literal_target",

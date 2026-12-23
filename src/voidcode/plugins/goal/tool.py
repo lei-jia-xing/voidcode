@@ -48,7 +48,7 @@ class GetGoalTool(PydanticTool[NoArguments]):
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="get_goal",
         icon=Icon(glyph="◎"),
-        description=("Get the current goal for this thread, including status, budgets, token and elapsed-time usage, and remaining token budget."),
+        description="Get current goal, status, budgets, and usage.",
         effects=frozenset({ToolEffect.READ}),
         replay_policy="safe",
         deferred=True,
@@ -82,9 +82,8 @@ class CreateGoalTool(PydanticTool[_CreateGoalArgs]):
         name="create_goal",
         icon=Icon(glyph="◎"),
         description=(
-            "Create a goal only when explicitly requested by the user or system/developer instructions; "
-            "do not infer goals from ordinary tasks. Set token_budget only when an explicit token budget "
-            "is requested. Fails if an unfinished goal exists; use update_goal only for status."
+            "Create a goal only when explicitly requested; never infer from ordinary tasks. "
+            "Set token_budget only if requested. Fails if an unfinished goal exists."
         ),
         effects=frozenset({ToolEffect.SESSION}),
         replay_policy="never",
@@ -157,11 +156,8 @@ class UpdateGoalTool(PydanticTool[_UpdateGoalArgs]):
         name="update_goal",
         icon=Icon(glyph="◎"),
         description=(
-            "Update the existing goal. Use this tool only to mark the goal achieved or genuinely blocked. "
-            "Set status to complete only when the objective has actually been achieved and no required work remains. "
-            "Set status to blocked only when the same blocking condition has repeated for at least three consecutive "
-            "goal turns, counting the original/user-triggered turn and any automatic continuations, and the agent "
-            "cannot make meaningful progress without user input or an external-state change."
+            "Mark the current goal complete (achieved, no work left) or blocked "
+            "(same blocker for 3+ consecutive goal turns, counting continuations, needing user/external input)."
         ),
         effects=frozenset({ToolEffect.SESSION}),
         replay_policy="never",

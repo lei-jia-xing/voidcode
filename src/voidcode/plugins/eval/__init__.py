@@ -165,6 +165,7 @@ class _EvalTool(PydanticTool[_EvalArguments]):
             ),
             effects=frozenset({ToolEffect.EXECUTE}),
             replay_policy="never",
+            deferred=True,
         )
 
     def invoke_args(self, args: _EvalArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:

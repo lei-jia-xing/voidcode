@@ -30,7 +30,7 @@ from voidcode.sdk.tools import (
 )
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
-from .mutation import enforce_content_bound, invalid_path_failure, outside_workspace_failure, raise_symlink_target
+from .mutation import clip_diff_text, enforce_content_bound, invalid_path_failure, outside_workspace_failure, raise_symlink_target
 from .paths import (
     MAX_MUTATION_CONTENT_BYTES,
     PathEscapesWorkspaceError,
@@ -293,6 +293,8 @@ class WriteTool(PydanticTool[_WriteArgs]):
         deletions: int | None = None
         if before_text is not None and before_text != args.content:
             diff_text, additions, deletions = summarize_diff(path=display_path, before=before_text, after=args.content)
+            if diff_text:
+                output_text += f"\n{clip_diff_text(diff_text)}"
 
         body = WriteResultBody(
             path=display_path,

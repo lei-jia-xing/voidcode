@@ -98,6 +98,7 @@ def test_create_plugin_registers_typed_session_tool_and_answer_schema() -> None:
     assert isinstance(tool, AskTool)
     assert tool.definition.effects == frozenset({ToolEffect.SESSION})
     assert tool.definition.effective_replay_policy == "never"
+    assert tool.definition.deferred is True
     assert json_wire_object(tool.definition.input_schema) == json_wire_object(tool.argument_schema())
     Draft202012Validator.check_schema(json_wire_object(tool.definition.input_schema))
 

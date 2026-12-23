@@ -13,7 +13,7 @@ from voidcode.sdk.services import PluginServices
 from .diagnostics_ledger import DiagnosticsLedger
 from .documents import format_diagnostics
 from .inventory import LspInventoryCommand
-from .lsp_manager import LspManager, build_lsp_manager
+from .lsp_manager import DisabledLspManager, LspManager, build_lsp_manager
 from .lsp_tool import LspApplyTool, LspTool
 from .lsp_types import lsp_config_from_mapping
 
@@ -102,15 +102,16 @@ def _lsp_context(
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     manager = build_lsp_manager(lsp_config_from_mapping(config))
+    enabled = not isinstance(manager, DisabledLspManager)
     ledger = DiagnosticsLedger()
 
     return Plugin(
-        tools=(LspTool(manager), LspApplyTool(manager, ledger)),
+        tools=(LspTool(manager), LspApplyTool(manager, ledger)) if enabled else (),
         commands=(LspInventoryCommand(manager),),
         queries=(_document_version_query(manager),),
         context=_lsp_context(manager),
-        post_tool=_lsp_post_tool_hook(manager, ledger),
-        post_tool_match=("edit", "range_edit", "write", "ast_grep_replace", "lsp_apply"),
+        post_tool=_lsp_post_tool_hook(manager, ledger) if enabled else None,
+        post_tool_match=("edit", "range_edit", "write", "ast_grep_replace", "lsp_apply") if enabled else ("*",),
         post_tool_mutating=False,
         close=manager.shutdown,
     )

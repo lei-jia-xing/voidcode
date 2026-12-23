@@ -188,9 +188,9 @@ class WaitTool(PydanticTool[WaitArgsModel]):
         name="wait",
         icon=Icon(glyph="⧉"),
         description=(
-            "Wait for undelivered results from child subagents or supervised background processes (proc:// IDs). "
-            "With no arguments, waits for child subagents; with process_ids, waits only on those processes unless "
-            "include_children=true is also set. Approval-parked children remain pending."
+            "Wait for child subagents or proc:// processes. "
+            "No args waits for children; process_ids waits only on those unless include_children=true. "
+            "Approval-parked children stay pending."
         ),
         effects=frozenset({ToolEffect.READ, ToolEffect.SESSION}),
         replay_policy="never",

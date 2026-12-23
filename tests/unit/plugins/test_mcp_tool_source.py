@@ -134,6 +134,27 @@ def test_plugin_registers_discovery_resources_and_prompt_commands_without_call_p
         close()
 
 
+@pytest.mark.parametrize(
+    "config",
+    [
+        None,
+        {"servers": {}},
+        {"enabled": False, "servers": {"demo": {"command": ["unused"]}}},
+    ],
+)
+def test_plugin_registers_no_tools_when_disabled_or_unconfigured(config: Mapping[str, object] | None) -> None:
+    plugin = create_plugin(config)
+    try:
+        assert plugin.tools == ()
+        assert plugin.tool_source is None
+        assert plugin.foreground_composition is None
+        assert {command.definition.name for command in plugin.commands} == {"mcp", "mcp.prompts", "mcp.prompt"}
+    finally:
+        close = plugin.close
+        assert close is not None
+        close()
+
+
 def test_discovery_persists_tools_and_prompts_for_passive_restore(tmp_path: Path) -> None:
     manager = Manager()
     services = Services()

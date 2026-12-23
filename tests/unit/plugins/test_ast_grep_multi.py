@@ -11,7 +11,7 @@ from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.ast_grep.replace_tool import AstGrepReplaceTool
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference, ProcessResult
-from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolSuccess
 
 
 class _MultiAstServices(FakeServices):
@@ -89,6 +89,9 @@ def test_multi_file_ast_replace_applies_and_reports_all_changes(tmp_path: Path) 
     )
     assert isinstance(res, ToolSuccess)
     assert len(res.changes) == 2
+    assert isinstance(res.output, TextOutput)
+    assert "-foo(1)" in res.output.text
+    assert "+bar(2)" in res.output.text
     assert a.read_text(encoding="utf-8") == "bar(1)\n"
     assert b.read_text(encoding="utf-8") == "bar(2)\n"
     preview, apply_cmd = services.commands

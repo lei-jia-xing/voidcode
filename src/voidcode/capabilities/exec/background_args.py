@@ -91,31 +91,29 @@ _ARGS_ADAPTER = TypeAdapter(_ProcessArgs)
 class BackgroundProcessArgs(Arguments):
     """Flat strict-mode wire arguments validated per-operation into narrowed dataclasses/models."""
 
-    op: BackgroundOp = Field(description="Operation: start, ps, wait, logs, send, or stop.")
-    command: str | None = Field(default=None, description="Shell command for op=start (null for other ops).")
-    description: str | None = Field(default=None, description="Optional label for op=start.")
+    op: BackgroundOp = Field(description="start, ps, wait, logs, send, or stop.")
+    command: str | None = Field(default=None, description="Shell command (start).")
+    description: str | None = Field(default=None, description="Optional label (start).")
     ready_pattern: str | None = Field(
         default=None,
         min_length=1,
         max_length=512,
-        description="Optional startup output match text for op=start.",
+        description="Startup output text to wait for (start).",
     )
-    ready_timeout: int | None = Field(default=None, ge=1, le=30, description="Seconds to wait for ready_pattern in op=start (1-30, default 10).")
+    ready_timeout: int | None = Field(default=None, ge=1, le=30, description="Seconds for ready_pattern (start, default 10).")
     notify_pattern: str | None = Field(
         default=None,
         min_length=1,
         max_length=512,
-        description="Optional continuous line regex pattern for op=start.",
+        description="Line regex for continuous alerts (start).",
     )
-    process_id: str | None = Field(default=None, description="Process id for wait/logs/send/stop (null for start/ps).")
-    timeout_seconds: int | None = Field(default=None, ge=1, le=30, description="Required seconds to wait for op=wait (1-30).")
-    stream: Literal["stdout", "stderr", "both"] | None = Field(
-        default=None, description="Stream for op=logs: stdout, stderr, or both (default both)."
-    )
-    offset: int | None = Field(default=None, ge=0, description="0-based leading lines to skip for op=logs (default 0).")
-    limit: int | None = Field(default=None, ge=1, le=500, description="Maximum lines for op=logs (1-500, default 500).")
-    input: str | None = Field(default=None, min_length=1, max_length=MAX_SEND_BYTES, description="Stdin text required for op=send.")
-    newline: bool | None = Field(default=None, description="Append newline in op=send (default true).")
+    process_id: str | None = Field(default=None, description="Target id (wait/logs/send/stop).")
+    timeout_seconds: int | None = Field(default=None, ge=1, le=30, description="Wait seconds (wait, required).")
+    stream: Literal["stdout", "stderr", "both"] | None = Field(default=None, description="stdout, stderr, or both (logs, default both).")
+    offset: int | None = Field(default=None, ge=0, description="Leading lines to skip (logs, default 0).")
+    limit: int | None = Field(default=None, ge=1, le=500, description="Max lines (logs, default 500).")
+    input: str | None = Field(default=None, min_length=1, max_length=MAX_SEND_BYTES, description="Stdin text (send, required).")
+    newline: bool | None = Field(default=None, description="Append newline (send, default true).")
 
     @model_validator(mode="after")
     def _validate_operation(self) -> BackgroundProcessArgs:

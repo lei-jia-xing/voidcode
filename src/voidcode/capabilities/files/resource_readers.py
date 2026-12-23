@@ -386,7 +386,7 @@ def read_local_resource(request: ResourceReadRequest, caller: ResourceReadCaller
         if target == root:
             return render_text_resource_page(
                 uri=LOCAL_URI_PREFIX,
-                text="No local scratch files in this session yet.\n",
+                text="",
                 resource_type="local",
                 offset=request.offset,
                 limit=request.limit,
@@ -395,11 +395,10 @@ def read_local_resource(request: ResourceReadRequest, caller: ResourceReadCaller
         return None
     if target.is_dir():
         entries = tuple(uri for uri, _ in _iter_local_files(root, target, caller))
-        listing = "\n".join(entries) if entries else "No local scratch files."
         summary = "No local scratch files in this session yet." if not entries else f"Listed {len(entries)} local:// file(s)."
         return render_text_resource_page(
             uri=request.uri,
-            text=listing + ("\n" if entries else ""),
+            text="\n".join(entries) + "\n" if entries else "",
             resource_type="local",
             offset=request.offset,
             limit=request.limit,

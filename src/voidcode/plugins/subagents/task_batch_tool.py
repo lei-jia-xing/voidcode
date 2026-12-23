@@ -41,11 +41,9 @@ from .worktrees import (
 )
 
 TASK_BATCH_DESCRIPTION = (
-    "Dispatch 1-100 independent background children under one group.\n"
-    "- Each item requires prompt (optional label, subagent_type, tool_allowlist, "
-    "max_steps for initial run only — not a lifetime cap, result_schema, isolate).\n"
-    "- context prepends shared background on spawn only; partial=true reports created and failed items (no auto-retry/cancel).\n"
-    '- Completions arrive automatically (use wait for undelivered results), or pass operation="output" with parallel_group_id.'
+    "Dispatch 1-100 independent background children as a group; completions auto-deliver "
+    '(or use wait / operation="output" with parallel_group_id). '
+    "max_steps caps initial run only (not lifetime). context prepends on spawn; partial=true reports per-item failures."
 )
 
 
@@ -67,37 +65,37 @@ class TaskBatchTool(PydanticTool[BatchArgsModel]):
                     "type": "array",
                     "minItems": 1,
                     "maxItems": MAX_BATCH_SIZE,
-                    "description": "Independent background child specs.",
+                    "description": "Child specs.",
                     "items": {
                         "type": "object",
                         "additionalProperties": False,
                         "properties": {
-                            "prompt": {"type": "string", "minLength": 1, "description": "Child task prompt."},
+                            "prompt": {"type": "string", "minLength": 1, "description": "Task prompt."},
                             "label": {"type": "string", "description": "Short label."},
                             "subagent_type": {
                                 "type": "string",
                                 "minLength": 1,
-                                "description": "Child profile id (builtin or custom).",
+                                "description": "Profile id.",
                             },
                             "tool_allowlist": {
                                 "type": "array",
                                 "minItems": 1,
                                 "items": {"type": "string", "minLength": 1},
-                                "description": "Subset of your tools allowed for this child.",
+                                "description": "Allowed tool subset.",
                             },
                             "max_steps": {
                                 "type": "integer",
                                 "minimum": 1,
-                                "description": "Turn cap for this item's initial run only.",
+                                "description": "Initial run turn cap.",
                             },
                             "result_schema": {
                                 "type": "object",
-                                "description": "JSON Schema object the child's final result must match.",
+                                "description": "JSON Schema for final result.",
                             },
                             "isolate": {
                                 "type": "boolean",
                                 "default": False,
-                                "description": "Run in an isolated git worktree; merge on settle.",
+                                "description": "Isolated git worktree; merge on settle.",
                             },
                         },
                         "required": ["prompt"],
@@ -106,16 +104,16 @@ class TaskBatchTool(PydanticTool[BatchArgsModel]):
                 "operation": {
                     "type": "string",
                     "enum": list(_BATCH_OPERATIONS),
-                    "description": "output reads an existing group.",
+                    "description": "Read existing group.",
                 },
                 "parallel_group_id": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Group id from task_batch spawn.",
+                    "description": "Spawn group id.",
                 },
                 "context": {
                     "type": "string",
-                    "description": "Shared background merged into every item prompt on spawn.",
+                    "description": "Shared spawn background.",
                 },
             },
             "required": [],

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from voidcode.sdk.tools import clip_utf8_bytes
+
 from .models import (
     FindArgs,
     FindCoverage,
@@ -15,6 +17,41 @@ from .models import (
     UnjudgedCandidate,
 )
 
+_MAX_EXCERPT_LINES_PER_LOCATION = 12
+_MAX_EXCERPT_BYTES_PER_LOCATION = 1024
+_MAX_TOTAL_EXCERPT_BYTES = 12 * 1024
+
+
+def _format_location_excerpt(excerpt: str, *, remaining_bytes: int) -> str | None:
+    if remaining_bytes <= 0 or not excerpt.strip():
+        return None
+    excerpt_lines = excerpt.splitlines()
+    truncated_lines = len(excerpt_lines) > _MAX_EXCERPT_LINES_PER_LOCATION
+    if truncated_lines:
+        excerpt_lines = excerpt_lines[:_MAX_EXCERPT_LINES_PER_LOCATION]
+    body = "\n".join(excerpt_lines)
+    if truncated_lines:
+        body += "\n..."
+    clipped, was_clipped = clip_utf8_bytes(body, min(_MAX_EXCERPT_BYTES_PER_LOCATION, remaining_bytes))
+    if was_clipped:
+        clipped += "\n..."
+    return "\n".join(f"  {line}" for line in clipped.splitlines())
+
+
+def _append_location_lines(lines: list[str], locations: list[FindLocation], *, span: bool) -> None:
+    remaining_bytes = _MAX_TOTAL_EXCERPT_BYTES
+    for location in locations:
+        header = (
+            f"{location.path}:{location.start_line}-{location.end_line}: {location.rationale}"
+            if span
+            else f"{location.path}:{location.start_line}: {location.rationale}"
+        )
+        lines.append(header)
+        rendered_excerpt = _format_location_excerpt(location.excerpt, remaining_bytes=remaining_bytes)
+        if rendered_excerpt is not None:
+            lines.append(rendered_excerpt)
+            remaining_bytes -= len(rendered_excerpt.encode("utf-8"))
+
 
 def _literal_detail(
     args: FindArgs,
@@ -25,7 +62,7 @@ def _literal_detail(
     truncated: bool,
 ) -> str:
     lines = [f"find [{status}]: {len(locations)} literal location(s) for {args.query!r}"]
-    lines.extend(f"{location.path}:{location.start_line}: {location.rationale}" for location in locations)
+    _append_location_lines(lines, locations, span=False)
     if skipped:
         lines.append(f"{len(skipped)} match(es) skipped as unreadable")
     if truncated:
@@ -49,8 +86,7 @@ def _auto_detail(
     reasons: list[str],
 ) -> str:
     lines = [f"find [{status}]: {len(locations)} verified location(s)"]
-    for location in locations:
-        lines.append(f"{location.path}:{location.start_line}-{location.end_line}: {location.rationale}")
+    _append_location_lines(lines, locations, span=True)
     if dropped_results:
         lines.append(f"showing {len(locations)} of {len(locations) + dropped_results} verified location(s); raise limit to include more")
     if declined:

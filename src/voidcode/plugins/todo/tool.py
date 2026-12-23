@@ -45,13 +45,12 @@ class TodoResultBody:
 
 TODO_DESCRIPTION = "Manage the runtime todo list (init, start, done, drop, block, unblock, append, edit, rm, view)."
 TODO_MANUAL = (
-    "- Operations: init, start, done, drop, block, unblock, append, edit, rm, view.\n"
-    "- init creates the plan with list=[{phase, items}] or items (+ optional phase), never both.\n"
-    "- Use exact task content (or task_id if shown) and exact phase names for targeting.\n"
-    "- start requires task; done, drop, block, unblock, edit, and rm require task or phase (there is no implicit all-task op).\n"
-    "- edit requires non-empty content to rewrite a task's text or rename a phase.\n"
-    "- Only one task can be in_progress at once; start before implementing and mark done right after.\n"
-    "- block accepts optional reason; view reads without mutating state."
+    "- init: list=[{phase, items}] or items (+ optional phase), never both.\n"
+    "- Target by exact task content or exact phase name (no implicit all-task op).\n"
+    "- start: task only. done/drop/block/unblock/edit/rm: task or phase.\n"
+    "- edit: non-empty content to rewrite task text or rename a phase.\n"
+    "- One task in_progress at a time; start before work, mark done right after.\n"
+    "- block: optional reason. view: read-only."
 )
 
 
@@ -101,21 +100,21 @@ class TodoTool(PydanticTool[_TodoToolArgs]):
                         },
                         {"type": "null"},
                     ],
-                    "description": "init phases ([{phase, items}]); null for other ops.",
+                    "description": "init phases ([{phase, items}]); else null.",
                 },
                 "task": {
                     "anyOf": [
                         {"type": "string", "maxLength": limits.MAX_TODO_TASK_CONTENT_BYTES},
                         {"type": "null"},
                     ],
-                    "description": "Exact task content target (required for op='start'; valid target for done/drop/block/unblock/rm).",
+                    "description": "Exact task content (start/done/drop/block/unblock/edit/rm).",
                 },
                 "phase": {
                     "anyOf": [
                         {"type": "string", "maxLength": limits.MAX_TODO_PHASE_NAME_BYTES},
                         {"type": "null"},
                     ],
-                    "description": "Exact phase name for init/append or whole-phase done/drop/block/unblock/rm (not valid for start).",
+                    "description": "Exact phase name (init/append or done/drop/block/unblock/edit/rm; not start).",
                 },
                 "items": {
                     "anyOf": [
@@ -126,21 +125,21 @@ class TodoTool(PydanticTool[_TodoToolArgs]):
                         },
                         {"type": "null"},
                     ],
-                    "description": "Task strings for init or append; null for other ops.",
+                    "description": "Task strings for init/append; else null.",
                 },
                 "reason": {
                     "anyOf": [
                         {"type": "string", "maxLength": limits.MAX_TODO_BLOCKER_BYTES},
                         {"type": "null"},
                     ],
-                    "description": "Optional reason for op='block'; null otherwise.",
+                    "description": "Optional blocker reason for block; else null.",
                 },
                 "content": {
                     "anyOf": [
                         {"type": "string", "maxLength": limits.MAX_TODO_TASK_CONTENT_BYTES},
                         {"type": "null"},
                     ],
-                    "description": "Replacement task content or phase name for op='edit'; null otherwise.",
+                    "description": "New task text or phase name for edit; else null.",
                 },
             },
             "required": ["op"],

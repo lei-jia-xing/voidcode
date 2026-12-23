@@ -2792,9 +2792,14 @@ def test_local_resource_reader_read_enumerate_search(tmp_path: Path) -> None:
     services = _UriServices(local_dir=local_dir)
     empty_page = read_local_resource(ResourceReadRequest("local://"), caller, services)
     assert empty_page is not None
-    assert "No local scratch files" in empty_page.output.text
+    assert empty_page.output.text == "No local scratch files in this session yet."
 
     local_dir.mkdir()
+    empty_subdir = local_dir / "empty"
+    empty_subdir.mkdir()
+    empty_subdir_page = read_local_resource(ResourceReadRequest("local://empty"), caller, services)
+    assert empty_subdir_page is not None
+    assert empty_subdir_page.output.text == "No local scratch files in this session yet."
     (local_dir / "plan.md").write_text("# Plan\nstep alpha\n", encoding="utf-8")
 
     listed = read_local_resource(ResourceReadRequest("local://"), caller, services)
@@ -2855,3 +2860,13 @@ def test_read_tool_routes_local_subdirectory_to_resource_reader(tmp_path: Path) 
     assert seen_uris == ["local://plans"]
     assert isinstance(result, ToolSuccess)
     assert "local://plans/01-auth.md" in result.output.text  # type: ignore[union-attr]
+
+    missing = read_tool.invoke(
+        ToolCall(tool_name="read", arguments={"path": "local://missing.txt"}),
+        context=_context(tmp_path),
+        services=_LocalServices(),  # type: ignore[arg-type]
+    )
+    assert isinstance(missing, ToolFailure)
+    assert missing.diagnostics is not None
+    assert missing.diagnostics.details["reason"] == "target_not_found"
+    assert "local://" in (missing.diagnostics.guidance or "")

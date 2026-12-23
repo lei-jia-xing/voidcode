@@ -65,11 +65,7 @@ class GrepArgs(Arguments):
     )
     respect_gitignore: bool = Field(
         default=True,
-        description=(
-            "Skip paths matched by the search root's ignore stack: .git/info/exclude, the root "
-            ".gitignore, and nested .gitignore files, with deeper files and later rules overriding earlier ones; "
-            "defaults to true. Set false to include ignored files. Global excludes are not read."
-        ),
+        description="Honor .git/info/exclude and nested .gitignore rules (default true; no global).",
     )
     offset: int = Field(default=1, ge=1, description="1-based matching-line cursor for result paging; defaults to 1.")
     limit: int = Field(default=MAX_MATCHES, ge=1, le=MAX_RESULT_LIMIT, description="Maximum matching lines to return; defaults to 200.")

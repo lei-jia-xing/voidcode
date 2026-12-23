@@ -131,14 +131,12 @@ class AskTool(PydanticTool[_AskArguments]):
 
     definition: ClassVar[ToolDefinition] = ToolDefinition(
         name="ask",
-        description=(
-            "Ask the user for missing information or preferences using one structured form. "
-            "Do not use this to request tool approval or confirmation; Core handles those separately."
-        ),
+        description="Ask the user for missing info/preferences via a structured form (not for tool approval/confirmation).",
         input_schema=_ASK_INPUT_SCHEMA,
         output_schema=_ASK_OUTPUT_SCHEMA,
         effects=frozenset({ToolEffect.SESSION}),
         replay_policy="never",
+        deferred=True,
     )
 
     def invoke_args(self, args: _AskArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:

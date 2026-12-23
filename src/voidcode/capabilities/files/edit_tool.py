@@ -22,10 +22,12 @@ from voidcode.sdk.tools import (
     ToolFailure,
     ToolResult,
     ToolSuccess,
+    clip_utf8_bytes,
 )
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
 from .mutation import (
+    clip_diff_text,
     enforce_content_bound,
     invalid_path_failure,
     load_text_state,
@@ -95,9 +97,11 @@ def _replace(
         details: dict[str, object] | None = None
         if near_lines:
             listed = ", ".join(str(line_no) for line_no in near_lines)
+            snippet = _near_match_snippet(content, near_lines[0], old_string)
             guidance = (
                 f"Whitespace-trimmed match found near line(s) {listed}. "
-                "Read the target path around those lines and retry with exact indentation/text."
+                "Retry with exact indentation/text from the snippet below (without line-number prefixes):\n"
+                f"{snippet}"
             )
             details = {"near_match_lines": list(near_lines)}
         raise_tool_diagnostic(
@@ -152,6 +156,30 @@ def _whitespace_near_match_lines(content: str, needle: str, *, limit: int = 5) -
             if len(found) >= limit:
                 break
     return tuple(found)
+
+
+def _near_match_snippet(
+    content: str,
+    start_line: int,
+    needle: str,
+    *,
+    context_lines: int = 2,
+    max_lines: int = 12,
+    max_bytes: int = 1024,
+) -> str:
+    """Format a bounded ±context line snippet around the first near match."""
+    lines = content.splitlines()
+    needle_span = max(1, len([line for line in needle.splitlines() if line.strip()]))
+    first_idx = max(0, start_line - 1 - context_lines)
+    end_idx = min(len(lines), start_line - 1 + needle_span + context_lines)
+    truncated_lines = (end_idx - first_idx) > max_lines
+    if truncated_lines:
+        end_idx = first_idx + max_lines
+    snippet = "\n".join(f"{idx + 1}: {lines[idx]}" for idx in range(first_idx, end_idx))
+    if truncated_lines:
+        snippet += "\n..."
+    clipped, was_clipped = clip_utf8_bytes(snippet, max_bytes)
+    return clipped + "\n..." if was_clipped else clipped
 
 
 class _EditArgs(Arguments):
@@ -270,6 +298,8 @@ class EditTool(PydanticTool[_EditArgs]):
         if match_count > 1:
             content += f" ({match_count} occurrences replaced)"
         content += f"\nSHA-256 content hash: {final_disk_hash}"
+        if diff:
+            content += f"\n{clip_diff_text(diff)}"
 
         return ToolSuccess(
             self.definition.name,

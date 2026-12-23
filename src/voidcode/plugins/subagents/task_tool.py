@@ -49,16 +49,10 @@ from .worktrees import (
 )
 
 TASK_DESCRIPTION = (
-    "Delegate work to a child session, follow up, page its history, or read/cancel it.\n"
-    "- Spawn: set prompt (optional label, subagent_type profile, tool_allowlist narrowing, "
-    "max_steps for the initial run only — not a session lifetime cap or inherited by send, "
-    "result_schema JSON Schema, isolate=true git worktree).\n"
-    "- run_in_background=true (default) returns task_id and delivers completion automatically "
-    "(use wait for undelivered results); false waits in-call.\n"
-    '- Control with task_id: operation="output" (join current run, page with output_offset/output_limit), '
-    '"send" (follow-up; receipt is started/queued/parked), '
-    '"history" (page transcript with after_sequence/history_offset/limit; untrusted data), or "cancel".\n'
-    "- Never relaunch equivalent work; answer waiting children via send before waiting again."
+    "Delegate work to a child session, message it, page history, or cancel.\n"
+    "Spawn: prompt (optional label, subagent_type, tool_allowlist, max_steps=initial run only not lifetime, result_schema, isolate). "
+    "run_in_background=true (default) notifies on completion; false waits.\n"
+    "Control: task_id + operation=output|send|history|cancel. Answer waiting children via send; don't relaunch equivalent work."
 )
 
 
@@ -79,50 +73,50 @@ class TaskTool(PydanticTool[TaskArgsModel]):
                 "prompt": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Delegated prompt (spawn) or follow-up text (operation=send).",
+                    "description": "Spawn prompt or send follow-up.",
                 },
                 "label": {"type": "string", "description": "Short label."},
                 "subagent_type": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Child profile id (builtin or custom); inherits scope, never widens read-only.",
+                    "description": "Profile id; never widens read-only.",
                 },
                 "tool_allowlist": {
                     "type": "array",
                     "minItems": 1,
                     "items": {"type": "string", "minLength": 1},
-                    "description": "Subset of your tools allowed for the child.",
+                    "description": "Allowed tool subset.",
                 },
                 "max_steps": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Turn cap for this spawn's initial run only (not inherited by send).",
+                    "description": "Initial run turn cap (not send).",
                 },
                 "result_schema": {
                     "type": "object",
-                    "description": "JSON Schema object the child's final result must match (spawn only).",
+                    "description": "JSON Schema for final result.",
                 },
                 "run_in_background": {
                     "type": "boolean",
                     "default": True,
-                    "description": "true returns task_id immediately; false waits.",
+                    "description": "true returns task_id; false waits.",
                 },
                 "isolate": {
                     "type": "boolean",
                     "default": False,
-                    "description": "Run in an isolated git worktree; merge on settle.",
+                    "description": "Isolated git worktree; merge on settle.",
                 },
                 "operation": {
                     "type": "string",
                     "enum": list(_TASK_OPERATIONS),
-                    "description": "output | send | history | cancel for an existing task_id.",
+                    "description": "Control op for task_id.",
                 },
                 "task_id": {"type": "string", "minLength": 1, "description": "Child session id."},
                 "timeout_seconds": {
                     "type": "number",
                     "minimum": 0,
                     "default": DEFAULT_JOIN_TIMEOUT_SECONDS,
-                    "description": "Wait timeout in seconds.",
+                    "description": "Wait seconds.",
                 },
                 "output_offset": {
                     "type": "integer",
@@ -138,18 +132,18 @@ class TaskTool(PydanticTool[TaskArgsModel]):
                 "after_sequence": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Last returned history sequence.",
+                    "description": "Last history sequence.",
                 },
                 "history_offset": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "Byte offset within next history block.",
+                    "description": "History byte offset.",
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": MAX_HISTORY_EVENTS,
-                    "description": "Max history events (default 100).",
+                    "description": "Max events (default 100).",
                 },
             },
             "required": [],

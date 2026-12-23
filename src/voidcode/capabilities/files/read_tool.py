@@ -224,11 +224,16 @@ class ReadTool(PydanticTool[ReadArgs]):
         limit = args.limit or DEFAULT_READ_LIMIT
 
         if not candidate.exists():
+            guidance = (
+                "Retry with an existing local:// file path, or read local:// to list session scratch files."
+                if local_root is not None
+                else "Retry with an existing file path."
+            )
             raise_tool_diagnostic(
                 message=f"read target does not exist: {args.path}",
                 error_kind="tool_input_mismatch",
                 reason="target_not_found",
-                retry_guidance="Retry with an existing file path.",
+                retry_guidance=guidance,
                 details={"path": args.path},
             )
         if not candidate.is_file():

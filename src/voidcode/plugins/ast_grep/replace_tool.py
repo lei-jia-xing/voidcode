@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, ClassVar
 
+from voidcode.capabilities.files.mutation import clip_diff_text
 from voidcode.capabilities.files.paths import MAX_MUTATION_CONTENT_BYTES, summarize_diff
 from voidcode.capabilities.tool_errors import expected_failures, raise_tool_diagnostic
 from voidcode.sdk.icons import Icon
@@ -194,12 +195,18 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
         if reported is not None and reported != len(matches):
             apply_warnings += (f"ast-grep reported {reported} applied change(s) but preview found {len(matches)} match(es).",)
         all_warnings = warnings + apply_warnings
+        diff_block = f"\n{clip_diff_text(diff)}" if diff else ""
         header = f"Applied {len(matches)} AST replacement(s) in {display_path}"
-        preview, rendered_matches, budget_truncated = _select_matches_for_budget(matches, header_text=header, rewrite=args.rewrite)
+        preview, rendered_matches, budget_truncated = _select_matches_for_budget(
+            matches,
+            header_text=header + diff_block,
+            rewrite=args.rewrite,
+        )
         if budget_truncated:
             header += f"\nShowing the first {len(preview)} matches."
         if rendered_matches:
             header += "\n" + rendered_matches
+        header += diff_block
         header += _warnings_block(all_warnings)
         output, _ = _match_result_output(header, completed.stdout, services=services, truncated=budget_truncated)
         body = {
@@ -408,6 +415,7 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
 
         file_entries: list[dict[str, Any]] = []
         changes: list[Change] = []
+        diff_chunks: list[str] = []
         for target in matched_targets:
             final = _load_replace_target(target.path, target.display_path)
             if final.source_hash != target.source_hash:
@@ -427,6 +435,8 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
                 entry["diff"] = file_diff
                 entry["additions"] = file_adds
                 entry["deletions"] = file_dels
+                if file_diff:
+                    diff_chunks.append(file_diff.rstrip("\n"))
             elif final.source_hash != target.source_hash:
                 entry["diff_omitted"] = f"target exceeds the {MAX_MUTATION_CONTENT_BYTES // 1024} KiB diff budget"
             file_entries.append(entry)
@@ -450,12 +460,18 @@ class AstGrepReplaceTool(PydanticTool[AstGrepReplaceArgs]):
         if reported is not None and reported != len(matches):
             apply_warnings += (f"ast-grep reported {reported} applied change(s) but preview found {len(matches)} match(es).",)
         all_warnings = warnings + apply_warnings
+        diff_block = f"\n{clip_diff_text('\n'.join(diff_chunks))}" if diff_chunks else ""
         header = f"Applied {len(matches)} AST replacement(s) across {len(changes)} file(s)"
-        preview, rendered_matches, budget_truncated = _select_matches_for_budget(matches, header_text=header, rewrite=args.rewrite)
+        preview, rendered_matches, budget_truncated = _select_matches_for_budget(
+            matches,
+            header_text=header + diff_block,
+            rewrite=args.rewrite,
+        )
         if budget_truncated:
             header += f"\nShowing the first {len(preview)} matches."
         if rendered_matches:
             header += "\n" + rendered_matches
+        header += diff_block
         header += _warnings_block(all_warnings)
         output, _ = _match_result_output(header, completed.stdout, services=services, truncated=budget_truncated)
         body = {

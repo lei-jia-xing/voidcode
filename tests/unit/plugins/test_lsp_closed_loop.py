@@ -392,8 +392,17 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
 
 def test_lsp_static_context_lists_configured_servers_when_enabled(tmp_path: Path) -> None:
     disabled_plugin = create_plugin({"enabled": False, "servers": {}})
+    assert disabled_plugin.tools == ()
+    assert disabled_plugin.post_tool is None
     assert disabled_plugin.context is not None
     assert disabled_plugin.context(_ctx(tmp_path), _Services()) is None
+
+    managed_empty = create_plugin({"enabled": True, "servers": {}})
+    assert [(tool.definition.name, tool.definition.deferred) for tool in managed_empty.tools] == [
+        ("lsp", True),
+        ("lsp_apply", True),
+    ]
+    assert managed_empty.post_tool is not None
 
     enabled_plugin = create_plugin({"enabled": True, "servers": {"pyright": {"command": ["pyright-langserver", "--stdio"], "extensions": [".py"]}}})
     assert enabled_plugin.context is not None

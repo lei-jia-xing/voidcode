@@ -578,6 +578,8 @@ def test_replace_success_reports_hash_bound_change_and_diff(tmp_path: Path) -> N
     assert "diff" in payload
     assert payload["additions"] == 1
     assert payload["deletions"] == 1
+    assert "-foo()" in _text(result)
+    assert "+bar()" in _text(result)
     assert len(result.changes) == 1
     assert result.changes[0].path == "sample.py"
     assert result.changes[0].content_hash == payload["final_hash"]

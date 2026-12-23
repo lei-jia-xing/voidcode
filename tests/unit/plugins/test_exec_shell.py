@@ -246,13 +246,50 @@ def test_shell_exec_nonzero_exit_keeps_streams_apart(tmp_path: Path) -> None:
     assert isinstance(result, ToolFailure)
     assert isinstance(result.output, EmptyOutput)
     assert result.output.presentation is not None and "Captured raw stdout:" in result.output.presentation
+    assert "[stdout]\nstdout" in result.output.presentation
+    assert "[stderr]" not in result.output.presentation
     assert "Command exited with code 7" in result.error
     assert "[stdout tail] stdout" in result.error
     assert "[stderr tail] stderr" in result.error
     assert isinstance(result.body, ShellExecResultBody)
     assert result.body.exit_code == 7
+    assert result.output.bounds.reference == result.body.stderr
     assert result.body.stdout.sha256 == hashlib.sha256(b"stdout\n").hexdigest()
     assert result.body.stderr.sha256 == hashlib.sha256(b"stderr\n").hexdigest()
+
+
+def test_shell_exec_exit_zero_with_stderr_surfaces_bounded_stderr_tail(tmp_path: Path) -> None:
+    noisy_stderr = "w" * 3000 + "\nfinal warning\n"
+    lease = _FakeLease(stdout="ok\n", stderr=noisy_stderr, exit_code=0)
+
+    result = _invoke("warn", tmp_path, lease)
+
+    assert isinstance(result, ToolSuccess)
+    assert isinstance(result.body, ShellExecResultBody)
+    assert isinstance(result.output, EmptyOutput)
+    assert result.output.bounds.reference == result.body.stdout
+    presentation = result.output.presentation or ""
+    assert "Captured raw stdout:" in presentation
+    assert "\n[stderr]\n" in presentation
+    stderr_section = presentation.split("\n[stderr]\n", 1)[1]
+    assert "final warning" in stderr_section
+    assert len(stderr_section.encode("utf-8")) <= 2048
+
+
+def test_shell_exec_exit_zero_with_whitespace_stderr_omits_empty_header(tmp_path: Path) -> None:
+    lease = _FakeLease(stdout="ok\n", stderr="   \n", exit_code=0)
+    result = _invoke("quiet", tmp_path, lease)
+    assert isinstance(result, ToolSuccess) and isinstance(result.output, EmptyOutput)
+    assert "[stderr]" not in (result.output.presentation or "")
+
+
+def test_shell_exec_none_exit_code_with_stderr_keeps_stderr_visible(tmp_path: Path) -> None:
+    lease = _FakeLease(stdout="out\n", stderr="err\n", exit_code=None)
+    result = _invoke("unknown-exit", tmp_path, lease)
+    assert isinstance(result, ToolFailure) and isinstance(result.output, EmptyOutput)
+    assert isinstance(result.body, ShellExecResultBody)
+    assert result.output.bounds.reference == result.body.stdout
+    assert "[stderr]\nerr" in (result.output.presentation or "")
 
 
 def test_shell_exec_reports_a_zero_exit_without_streams(tmp_path: Path) -> None:
