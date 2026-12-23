@@ -14,7 +14,18 @@ from typing import Literal
 
 from voidcode.sdk.trace import TraceSpan
 
+from ._edit_arms import write_eval_arm_plugin
 from .ledger import EvalLedger, EvalRunRecord, ExperimentSummary
+
+EditArm = Literal["edit", "range_edit", "range_edit_numbered", "snapshot_tag", "apply_patch"]
+
+ALL_EDIT_ARMS: tuple[EditArm, ...] = (
+    "edit",
+    "range_edit",
+    "range_edit_numbered",
+    "snapshot_tag",
+    "apply_patch",
+)
 
 EditCategory = Literal[
     "indentation",
@@ -231,7 +242,62 @@ def _iter_spans(spans: Sequence[TraceSpan]) -> Iterator[TraceSpan]:
         yield from _iter_spans(span.children)
 
 
-def _oracle_steps(case: EditCase, arm: Literal["edit", "range_edit"]) -> list[dict[str, object]]:
+def _arm_plugins(plugins_root: Path, arm: EditArm) -> dict[str, dict[str, object]]:
+    if arm in ("snapshot_tag", "apply_patch"):
+        plugin_id, pkg = write_eval_arm_plugin(plugins_root, arm)
+        return {plugin_id: {"enabled": True, "path": str(pkg)}}
+    return {}
+
+
+def _arm_tool_hint(arm: EditArm) -> str:
+    if arm == "range_edit":
+        return "Use `range_edit` (check `tool://range_edit` if needed)"
+    if arm == "range_edit_numbered":
+        return (
+            "Read the target file with `read(path=..., line_numbers=True)`, then apply whole-line edits using "
+            "`range_edit` (check `tool://range_edit` if needed; no hashes)"
+        )
+    if arm == "snapshot_tag":
+        return (
+            "Use `tagged_read` to inspect the file with its `[path#4HEX]` snapshot tag, then apply edits with "
+            "`tag_edit` (`PUT N.=M:` / `PUT <N:` / `PUT >N:` / `CUT N.=M`). Do not use `edit` or `range_edit`"
+        )
+    if arm == "apply_patch":
+        return (
+            "Use `read` to inspect the file, then apply edits with `apply_patch` using a "
+            "`*** Begin Patch` / `*** Update File: <path>` / `@@` / `-old` / `+new` / `*** End Patch` patch. "
+            "Do not use `edit` or `range_edit`"
+        )
+    return "Use `edit`"
+
+
+def _oracle_steps(case: EditCase, arm: EditArm) -> list[dict[str, object]]:
+    if arm == "snapshot_tag":
+        tag = hashlib.sha256(case.initial_content.encode("utf-8")).hexdigest()[:4].upper()
+        lines = [f"[{case.rel_path}#{tag}]"]
+        for hunk in case.oracle_hunks:
+            lines.append(f"PUT {hunk.start_line}.={hunk.end_line}:")
+            for new_line in hunk.new_string.removesuffix("\n").split("\n"):
+                lines.append(f"+{new_line}")
+        return [
+            {"tool": "tagged_read", "arguments": {"path": case.rel_path}},
+            {"tool": "tag_edit", "arguments": {"input": "\n".join(lines) + "\n"}},
+        ]
+
+    if arm == "apply_patch":
+        patch_lines = ["*** Begin Patch", f"*** Update File: {case.rel_path}"]
+        for hunk in case.oracle_hunks:
+            patch_lines.append("@@")
+            for old_line in hunk.old_string.removesuffix("\n").split("\n"):
+                patch_lines.append(f"-{old_line}")
+            for new_line in hunk.new_string.removesuffix("\n").split("\n"):
+                patch_lines.append(f"+{new_line}")
+        patch_lines.append("*** End Patch")
+        return [
+            {"tool": "read", "arguments": {"path": case.rel_path}},
+            {"tool": "apply_patch", "arguments": {"patch": "\n".join(patch_lines) + "\n"}},
+        ]
+
     steps: list[dict[str, object]] = [{"tool": "read", "arguments": {"path": case.rel_path}}]
     if arm == "edit":
         for hunk in case.oracle_hunks:
@@ -246,6 +312,8 @@ def _oracle_steps(case: EditCase, arm: Literal["edit", "range_edit"]) -> list[di
                 }
             )
     else:
+        # Both `range_edit` and `range_edit_numbered` mutate via `range_edit`; the oracle omits
+        # `line_numbers=True` on `read` so it stays green regardless of read-schema merge order.
         file_edits = [
             {
                 "path": case.rel_path,
@@ -370,12 +438,12 @@ def _record_core_trial(
 def run_edit_oracle_bench(
     ledger: EvalLedger,
     *,
-    arm: Literal["edit", "range_edit"] = "edit",
+    arm: EditArm = "edit",
     seed: int = 42,
     count_per_category: int = 1,
     categories: Sequence[EditCategory] = ALL_EDIT_CATEGORIES,
 ) -> ExperimentSummary:
-    """Offline deterministic verification of VoidCode's edit/range_edit tools through real ``open_core``."""
+    """Offline deterministic verification of edit arms through real ``open_core``."""
     from voidcode.bootstrap import open_core
     from voidcode.config import dumps_toml
 
@@ -396,6 +464,10 @@ def run_edit_oracle_bench(
         plan_path = base / "oracle-plan.json"
         plan_path.write_text('{"steps": []}', encoding="utf-8")
         plugin_root = _write_oracle_provider_plugin(base / "plugins", plan_path)
+        plugins: dict[str, dict[str, object]] = {
+            "eval_oracle_provider": {"enabled": True, "path": str(plugin_root)},
+            **_arm_plugins(base / "plugins", arm),
+        }
         (ws / "voidcode.toml").write_text(
             dumps_toml(
                 {
@@ -403,9 +475,7 @@ def run_edit_oracle_bench(
                     "model": {"model": "eval_oracle/deterministic"},
                     "policy": {"approval_mode": "yolo"},
                     "providers": {"eval_oracle": {"api_key": "eval-key", "base_url": "http://127.0.0.1:1"}},
-                    "plugins": {
-                        "eval_oracle_provider": {"enabled": True, "path": str(plugin_root)},
-                    },
+                    "plugins": plugins,
                 }
             ),
             encoding="utf-8",
@@ -451,7 +521,7 @@ def run_edit_live_bench(
     ledger: EvalLedger,
     *,
     model: str,
-    arm: Literal["edit", "range_edit"] = "edit",
+    arm: EditArm = "edit",
     seed: int = 42,
     count_per_category: int = 1,
     categories: Sequence[EditCategory] = ALL_EDIT_CATEGORIES,
@@ -480,11 +550,12 @@ def run_edit_live_bench(
             target = ws / case.rel_path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(case.initial_content, encoding="utf-8")
-            (ws / "voidcode.toml").write_text(
-                dumps_toml({"schema_version": 1, "model": {"model": model}, "policy": {"approval_mode": "yolo"}}),
-                encoding="utf-8",
-            )
-            tool_hint = "Use `range_edit` (check `tool://range_edit` if needed)" if arm == "range_edit" else "Use `edit`"
+            config_data: dict[str, object] = {"schema_version": 1, "model": {"model": model}, "policy": {"approval_mode": "yolo"}}
+            extra_plugins = _arm_plugins(base / "plugins", arm)
+            if extra_plugins:
+                config_data["plugins"] = extra_plugins
+            (ws / "voidcode.toml").write_text(dumps_toml(config_data), encoding="utf-8")
+            tool_hint = _arm_tool_hint(arm)
             prompt = f"{case.instruction}\n{tool_hint}. Do not modify any other files."
             with open_core(ws, state_dir=state) as core:
                 sess = core.create_session(f"eval-{case.case_id}")

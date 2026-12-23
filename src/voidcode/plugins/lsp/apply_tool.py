@@ -147,7 +147,7 @@ class LspApplyTool(PydanticTool[_LspApplyArgs]):
                 summary_lines.append(completeness)
         if diag_notes:
             summary_lines.append("")
-            summary_lines.append("LSP diagnostics (new):")
+            summary_lines.append("[Post-edit LSP diagnostics — edit succeeded; non-fatal]")
             summary_lines.extend(f"  {note}" for note in diag_notes)
 
         body_payload: dict[str, object] = {

@@ -70,7 +70,7 @@ def _lsp_post_tool_hook(manager: LspManager, ledger: DiagnosticsLedger):
             fresh_notes.extend(fresh)
         if not fresh_notes:
             return None
-        return "LSP diagnostics (new):\n" + "\n".join(f"  {note}" for note in fresh_notes)
+        return "[Post-edit LSP diagnostics — edit succeeded; non-fatal]\n" + "\n".join(f"  {note}" for note in fresh_notes)
 
     return post_tool
 

@@ -8,8 +8,9 @@ from pathlib import Path
 from tests.fixtures.fake_services import FakeServices
 from voidcode.capabilities.files.edit_tool import EditTool
 from voidcode.capabilities.files.range_edit import RangeEditTool
+from voidcode.sdk.hooks import InvocationFinishedFact
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import Change, ReadObservation, TextOutput, ToolCall, ToolFailure, ToolSuccess
 
 
 class _NoopServices(FakeServices):
@@ -230,3 +231,210 @@ def test_grep_invalid_regex_returns_diagnostic_error(tmp_path: Path) -> None:
     assert res.diagnostics is not None
     assert res.diagnostics.details is not None
     assert res.diagnostics.details["reason"] == "invalid_regex"
+
+
+def _invocation_fact(
+    seq: int,
+    tool_name: str,
+    *,
+    status: str = "ok",
+    reads: tuple[ReadObservation, ...] = (),
+    changes: tuple[Change, ...] | None = (),
+) -> InvocationFinishedFact:
+    return InvocationFinishedFact(
+        session_id="s-edit",
+        run_id="r-edit",
+        revision_id="rev-edit",
+        logical_turn="1",
+        event_sequence=seq,
+        tool_name=tool_name,
+        tool_call_id=f"c-{seq}",
+        status="ok" if status == "ok" else "error",
+        reads=reads,
+        changes=changes,
+    )
+
+
+def test_write_stale_read_guard_blocks_external_drift_and_avoids_false_positives(tmp_path: Path) -> None:
+    from voidcode.capabilities.files.write_tool import WriteTool
+
+    tool = WriteTool()
+    target = tmp_path / "app.py"
+    target.write_text("line1 = 1\nline2 = 2\n", encoding="utf-8")
+    h1 = _sha256(target)
+
+    # 1. Unread existing file overwrite is allowed.
+    unread_services = _NoopServices()
+    unread_res = tool.invoke(
+        ToolCall(tool_name="write", arguments={"path": "app.py", "content": "line1 = 1\nline2 = 2\n"}),
+        context=_context(tmp_path),
+        services=unread_services,
+    )
+    assert isinstance(unread_res, ToolSuccess)
+
+    # 2. Brand-new file creation is allowed even with unrelated facts.
+    new_res = tool.invoke(
+        ToolCall(tool_name="write", arguments={"path": "new.py", "content": "x = 1\n"}),
+        context=_context(tmp_path),
+        services=unread_services,
+    )
+    assert isinstance(new_res, ToolSuccess)
+
+    # 3. External drift after read blocks overwrite visibly and preserves disk contents.
+    target.write_text("line1 = 1\nline2 = 999\n", encoding="utf-8")
+    h2 = _sha256(target)
+    drift_services = _NoopServices()
+    drift_services.facts = [
+        _invocation_fact(1, "read", reads=(ReadObservation(path="app.py", content_hash=h1, lines=(1, 2), line_count=2, whole_file=True),)),
+        _invocation_fact(2, "shell_exec", changes=None),
+    ]
+    blocked = tool.invoke(
+        ToolCall(tool_name="write", arguments={"path": "app.py", "content": "line1 = 1\nline2 = 3\n"}),
+        context=_context(tmp_path),
+        services=drift_services,
+    )
+    assert isinstance(blocked, ToolFailure)
+    assert blocked.diagnostics is not None
+    assert blocked.diagnostics.kind == "stale_read"
+    assert blocked.diagnostics.details is not None
+    assert blocked.diagnostics.details["reason"] == "stale_read"
+    assert blocked.diagnostics.details["expected_hash"] == h1
+    assert blocked.diagnostics.details["actual_hash"] == h2
+    assert "-line2 = 999" in blocked.error
+    assert "+line2 = 3" in blocked.error
+    assert "Read app.py before overwriting" in (blocked.diagnostics.guidance or "")
+    assert target.read_text(encoding="utf-8") == "line1 = 1\nline2 = 999\n"
+
+    # 4. read -> edit (recording post-hash H2) -> write succeeds when disk still matches H2.
+    edit_services = _NoopServices()
+    edit_services.facts = [
+        _invocation_fact(1, "read", reads=(ReadObservation(path="app.py", content_hash=h1, lines=(1, 2), line_count=2, whole_file=True),)),
+        _invocation_fact(2, "edit", changes=(Change(path="app.py", operation="update", content_hash=h2),)),
+    ]
+    allowed_after_edit = tool.invoke(
+        ToolCall(tool_name="write", arguments={"path": "app.py", "content": "line1 = 1\nline2 = 1000\n"}),
+        context=_context(tmp_path),
+        services=edit_services,
+    )
+    assert isinstance(allowed_after_edit, ToolSuccess)
+
+    # 5. read -> edit (no post-hash) -> write is NOT falsely blocked.
+    target.write_text("line1 = 1\nline2 = 42\n", encoding="utf-8")
+    no_hash_services = _NoopServices()
+    no_hash_services.facts = [
+        _invocation_fact(1, "read", reads=(ReadObservation(path="app.py", content_hash=h1, lines=(1, 2), line_count=2, whole_file=True),)),
+        _invocation_fact(2, "edit", changes=(Change(path="app.py", operation="update", content_hash=None),)),
+    ]
+    assert isinstance(
+        tool.invoke(
+            ToolCall(tool_name="write", arguments={"path": "app.py", "content": "line1 = 1\nline2 = 43\n"}),
+            context=_context(tmp_path),
+            services=no_hash_services,
+        ),
+        ToolSuccess,
+    )
+
+    # 6. read -> delete -> external recreate -> write is allowed.
+    delete_services = _NoopServices()
+    delete_services.facts = [
+        _invocation_fact(1, "read", reads=(ReadObservation(path="app.py", content_hash=h1, lines=(1, 2), line_count=2, whole_file=True),)),
+        _invocation_fact(2, "lsp_apply", changes=(Change(path="app.py", operation="delete"),)),
+    ]
+    assert isinstance(
+        tool.invoke(
+            ToolCall(tool_name="write", arguments={"path": "app.py", "content": "line1 = 1\nline2 = 44\n"}),
+            context=_context(tmp_path),
+            services=delete_services,
+        ),
+        ToolSuccess,
+    )
+
+    # 7. read -> move away -> external recreate -> write is allowed.
+    move_services = _NoopServices()
+    move_services.facts = [
+        _invocation_fact(1, "read", reads=(ReadObservation(path="app.py", content_hash=h1, lines=(1, 2), line_count=2, whole_file=True),)),
+        _invocation_fact(2, "lsp_apply", changes=(Change(path="moved.py", operation="move", old_path="app.py", content_hash=h2),)),
+    ]
+    assert isinstance(
+        tool.invoke(
+            ToolCall(tool_name="write", arguments={"path": "app.py", "content": "line1 = 1\nline2 = 45\n"}),
+            context=_context(tmp_path),
+            services=move_services,
+        ),
+        ToolSuccess,
+    )
+
+    # 8. Large file (>64 KiB) drift preview uses bounded byte preview instead of full diff.
+    big = tmp_path / "big.txt"
+    big.write_text("header\n" + ("a" * 70_000) + "\n", encoding="utf-8")
+    big_old_hash = _sha256(big)
+    big.write_text("changed-header\n" + ("b" * 70_000) + "\n", encoding="utf-8")
+    big_services = _NoopServices()
+    big_services.facts = [
+        _invocation_fact(1, "read", reads=(ReadObservation(path="big.txt", content_hash=big_old_hash, lines=(1,), line_count=2, whole_file=True),)),
+    ]
+    big_blocked = tool.invoke(
+        ToolCall(tool_name="write", arguments={"path": "big.txt", "content": "replacement\n"}),
+        context=_context(tmp_path),
+        services=big_services,
+    )
+    assert isinstance(big_blocked, ToolFailure)
+    assert "Current on-disk content preview" in big_blocked.error
+    assert "changed-header" in big_blocked.error
+
+
+def test_glob_and_grep_honest_truncation_notices_at_max_limit(tmp_path: Path) -> None:
+    from voidcode.capabilities.files.glob_tool import GlobTool
+    from voidcode.capabilities.files.grep_tool import GrepTool
+    from voidcode.capabilities.files.paths import MAX_RESULT_LIMIT
+
+    (tmp_path / "a.txt").write_text("1\n", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("2\n", encoding="utf-8")
+
+    # Glob offset error suppresses "increase limit" when already at MAX_RESULT_LIMIT.
+    at_max = GlobTool().invoke(
+        ToolCall(tool_name="glob", arguments={"pattern": "*.txt", "offset": 2, "limit": MAX_RESULT_LIMIT}),
+        context=_context(tmp_path),
+        services=_NoopServices(),
+    )
+    assert isinstance(at_max, ToolFailure)
+    assert at_max.diagnostics is not None
+    assert "increase limit" not in (at_max.diagnostics.guidance or "")
+    assert "already at maximum limit" in (at_max.diagnostics.guidance or "")
+
+    below_max = GlobTool().invoke(
+        ToolCall(tool_name="glob", arguments={"pattern": "*.txt", "offset": 2, "limit": 1}),
+        context=_context(tmp_path),
+        services=_NoopServices(),
+    )
+    assert isinstance(below_max, ToolFailure)
+    assert below_max.diagnostics is not None
+    assert "increase limit" in (below_max.diagnostics.guidance or "")
+
+    # Glob truncation message reflects cap honesty at MAX_RESULT_LIMIT.
+    max_glob = GlobTool()._finish_filesystem_glob(
+        pattern_value="*.txt",
+        path_display=".",
+        relative_matches=["a.txt"],
+        truncated=True,
+        search_error=None,
+        limit=MAX_RESULT_LIMIT,
+    )
+    assert isinstance(max_glob, ToolSuccess) and isinstance(max_glob.output, TextOutput)
+    assert "increase limit" not in max_glob.output.text
+    assert f"maximum limit={MAX_RESULT_LIMIT}" in max_glob.output.text
+
+    # Grep truncation message notes MAX_RESULT_LIMIT when capped.
+    from voidcode.capabilities.files.grep_tool import GrepArgs, GrepResultMatch
+
+    max_grep = GrepTool._success(
+        GrepArgs(pattern="x", limit=MAX_RESULT_LIMIT),
+        path_display=".",
+        matches=[GrepResultMatch("a.txt", 1, "x", (1,), (), ())],
+        truncated=True,
+        next_offset=MAX_RESULT_LIMIT + 1,
+    )
+    assert isinstance(max_grep.output, TextOutput)
+    assert f"maximum limit={MAX_RESULT_LIMIT}" in max_grep.output.text
+    assert "increase limit" not in max_grep.output.text
+    assert "raise limit" not in max_grep.output.text

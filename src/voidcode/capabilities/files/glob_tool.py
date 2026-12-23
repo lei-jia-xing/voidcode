@@ -40,6 +40,12 @@ from .paths import (
 LIMIT = 100
 
 
+def _offset_retry_guidance(limit: int) -> str:
+    if limit >= MAX_RESULT_LIMIT:
+        return f"Narrow the file pattern or search directory (already at maximum limit={MAX_RESULT_LIMIT})."
+    return "Narrow the file pattern or increase limit."
+
+
 class GlobArgs(Arguments):
     pattern: str = Field(description="Glob for relative paths or the part of a URI after ://.")
     path: str | None = Field(
@@ -213,7 +219,7 @@ class GlobTool(PydanticTool[GlobArgs]):
                 message="glob offset requires a resource URI",
                 error_kind="tool_input_mismatch",
                 reason="invalid_arguments",
-                retry_guidance="Narrow the file pattern or increase limit.",
+                retry_guidance=_offset_retry_guidance(args.limit),
             )
         try:
             local_root = services.session_local_dir(create=False)
@@ -289,6 +295,7 @@ class GlobTool(PydanticTool[GlobArgs]):
             relative_matches=relative_matches,
             truncated=truncated,
             search_error=search_error,
+            limit=args.limit,
         )
 
     def _finish_filesystem_glob(
@@ -299,8 +306,14 @@ class GlobTool(PydanticTool[GlobArgs]):
         relative_matches: list[str],
         truncated: bool,
         search_error: str | None,
+        limit: int,
     ) -> ToolResult:
         output = "\n".join(relative_matches) or "No files found."
+        if truncated and search_error is None:
+            if limit >= MAX_RESULT_LIMIT:
+                output += f"\n(Results truncated at maximum limit={MAX_RESULT_LIMIT}; narrow the pattern or path.)"
+            else:
+                output += f"\n(Results truncated to {limit} newest match(es); narrow the pattern/path or increase limit up to {MAX_RESULT_LIMIT}.)"
         body = GlobResultBody(
             pattern=pattern_value,
             path=path_display,
@@ -353,7 +366,7 @@ class GlobTool(PydanticTool[GlobArgs]):
                 message="glob offset requires a resource URI",
                 error_kind="tool_input_mismatch",
                 reason="invalid_arguments",
-                retry_guidance="Narrow the file pattern or increase limit.",
+                retry_guidance=_offset_retry_guidance(args.limit),
             )
         workspace = context.require_workspace()
         pattern_value = args.pattern
@@ -418,4 +431,5 @@ class GlobTool(PydanticTool[GlobArgs]):
             relative_matches=relative_matches,
             truncated=truncated,
             search_error=search_error,
+            limit=limit,
         )

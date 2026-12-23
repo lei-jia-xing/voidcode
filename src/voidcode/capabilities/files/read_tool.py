@@ -21,6 +21,7 @@ from voidcode.sdk.tools import (
     PydanticTool,
     TextOutput,
     ToolDefinition,
+    ToolDiagnostics,
     ToolEffect,
     ToolFailure,
     ToolResult,
@@ -46,6 +47,7 @@ from ._read_paging import (
     ReadResultBody,
     _ReadCancelled,
     _ReadOutcome,
+    _with_line_numbers,
 )
 from ._resource_access import resource_page
 from .paths import parse_local_relative, validate_non_empty
@@ -89,6 +91,10 @@ class ReadArgs(Arguments):
     )
     byte_limit: int | None = Field(
         default=None, ge=4, le=MAX_RESOURCE_PAGE_BYTES, description="Maximum UTF-8 bytes in a resource page; requires byte_offset."
+    )
+    line_numbers: bool = Field(
+        default=False,
+        description="Prefix lines with 1-based line numbers (omit prefixes when copying into edit oldString).",
     )
 
     _path_non_empty = field_validator("path", mode="after")(validate_non_empty)
@@ -182,6 +188,19 @@ class ReadTool(PydanticTool[ReadArgs]):
                 return self.read_workspace_file(args, context=context, artifacts=services, local_root=local_root)
 
         if "://" in args.path:
+            if args.line_numbers:
+                message = "line_numbers only supports regular file paths"
+                return ToolFailure(
+                    self.definition.name,
+                    error=message,
+                    output=TextOutput(message),
+                    diagnostics=ToolDiagnostics(
+                        kind="tool_input_mismatch",
+                        summary=message,
+                        details={"reason": "line_numbers_uri", "path": args.path},
+                        guidance="Retry with a regular file path, or omit line_numbers for resource URIs.",
+                    ),
+                )
             page = resource_page(
                 "read",
                 args.path,
@@ -258,4 +277,8 @@ class ReadTool(PydanticTool[ReadArgs]):
             return ToolFailure(self.definition.name, error="read cancelled", execution=CONFIRMED_CANCELLED_STOP)
         except OSError as exc:
             _read_failure(self.definition.name, relative_path, exc)
-        return outcome if isinstance(outcome, ToolFailure) else _read_success(outcome)
+        if isinstance(outcome, ToolFailure):
+            return outcome
+        if args.line_numbers:
+            outcome = _with_line_numbers(outcome, relative_path=relative_path)
+        return _read_success(outcome)

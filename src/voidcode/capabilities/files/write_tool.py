@@ -13,6 +13,7 @@ from pydantic import Field
 
 from voidcode.capabilities.atomic_file import replace_file
 from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.hooks import InvocationFinishedFact
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
@@ -23,10 +24,12 @@ from voidcode.sdk.tools import (
     PydanticTool,
     TextOutput,
     ToolDefinition,
+    ToolDiagnostics,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
+    clip_utf8_bytes,
 )
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
@@ -77,9 +80,85 @@ def _hash_file(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+_STALE_PREVIEW_MAX_LINES = 12
+_STALE_PREVIEW_MAX_BYTES = 1024
+
+
 def _raise_if_cancelled(context: ToolContext) -> None:
     if context.abort_signal is not None and context.abort_signal.cancelled:
         raise _WriteCancelled
+
+
+def _last_known_path_hash(
+    services: PluginServices,
+    display_path: str,
+    *,
+    context: ToolContext,
+) -> str | None:
+    """Return the latest recorded SHA-256 hash for ``display_path`` from committed facts.
+
+    Returns ``None`` if the path was never observed, was deleted/moved away, or had a
+    tracked mutation without a post-change hash so valid writes are never blocked falsely.
+    """
+    last_hash: str | None = None
+    after_sequence = 0
+    while True:
+        _raise_if_cancelled(context)
+        page = services.read_facts(after_sequence=after_sequence, limit=200)
+        for fact in page.facts:
+            if not isinstance(fact, InvocationFinishedFact) or fact.status != "ok":
+                continue
+            for observation in fact.reads:
+                if observation.path == display_path and not observation.clipped:
+                    last_hash = observation.content_hash
+            if fact.changes is not None:
+                for change in fact.changes:
+                    if change.operation == "delete" and change.path == display_path:
+                        last_hash = None
+                    elif change.operation == "move":
+                        if change.old_path == display_path:
+                            last_hash = None
+                        if change.path == display_path:
+                            last_hash = change.content_hash
+                    elif change.path == display_path:
+                        last_hash = change.content_hash
+        if not page.has_more or page.next_sequence <= after_sequence:
+            break
+        after_sequence = page.next_sequence
+    return last_hash
+
+
+def _clip_preview_lines(text: str) -> str:
+    lines = text.splitlines()
+    truncated_lines = len(lines) > _STALE_PREVIEW_MAX_LINES
+    if truncated_lines:
+        lines = lines[:_STALE_PREVIEW_MAX_LINES]
+    body = "\n".join(lines)
+    if truncated_lines:
+        body += "\n..."
+    clipped, was_clipped = clip_utf8_bytes(body, _STALE_PREVIEW_MAX_BYTES)
+    return clipped + "\n..." if was_clipped else clipped
+
+
+def _stale_read_preview(
+    candidate: Path,
+    *,
+    initial_stat: os.stat_result,
+    display_path: str,
+    proposed_content: str,
+) -> str:
+    try:
+        if initial_stat.st_size <= MAX_MUTATION_CONTENT_BYTES:
+            current_text = candidate.read_bytes().decode("utf-8", errors="replace")
+            diff_text, _, _ = summarize_diff(path=display_path, before=current_text, after=proposed_content)
+            if diff_text:
+                return f"Current diff against proposed content:\n{_clip_preview_lines(diff_text)}"
+            return f"Current on-disk content ({initial_stat.st_size} bytes, SHA-256 differs from proposed content)."
+        with candidate.open("rb") as stream:
+            sample = stream.read(_STALE_PREVIEW_MAX_BYTES * 2).decode("utf-8", errors="replace")
+        return f"Current on-disk content preview ({initial_stat.st_size} bytes):\n{_clip_preview_lines(sample)}"
+    except OSError as exc:
+        return f"(unable to preview current content: {exc})"
 
 
 def _commit_overwrite(
@@ -226,6 +305,44 @@ class WriteTool(PydanticTool[_WriteArgs]):
                 error="write cancelled before committing the file",
                 execution=CONFIRMED_CANCELLED_STOP,
             )
+
+        if initial_stat is not None and not is_local:
+            try:
+                expected_hash = _last_known_path_hash(services, display_path, context=context)
+            except _WriteCancelled:
+                return ToolFailure(
+                    self.definition.name,
+                    error="write cancelled before committing the file",
+                    execution=CONFIRMED_CANCELLED_STOP,
+                )
+            if expected_hash is not None and expected_hash != initial_hash:
+                preview = _stale_read_preview(
+                    candidate,
+                    initial_stat=initial_stat,
+                    display_path=display_path,
+                    proposed_content=args.content,
+                )
+                message = (
+                    f"write rejected because {display_path} changed on disk since it was last read "
+                    f"(expected SHA-256 {expected_hash}, found {initial_hash}).\n"
+                    f"{preview}"
+                )
+                return ToolFailure(
+                    self.definition.name,
+                    error=message,
+                    output=TextOutput(message),
+                    diagnostics=ToolDiagnostics(
+                        kind="stale_read",
+                        summary=message,
+                        details={
+                            "reason": "stale_read",
+                            "path": display_path,
+                            "expected_hash": expected_hash,
+                            "actual_hash": initial_hash,
+                        },
+                        guidance=f"Read {display_path} before overwriting, then retry write (or use edit) after reviewing the changes.",
+                    ),
+                )
 
         try:
             containment_root = local_root.resolve() if local_root is not None else workspace

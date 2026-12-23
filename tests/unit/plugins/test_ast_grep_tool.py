@@ -289,6 +289,7 @@ def test_malformed_pattern_warning_is_visible_with_zero_matches(tmp_path: Path) 
             "Help: ast-grep parsed the pattern but it matched nothing in this run.",
         ]
         assert "0 AST" in _text(result)
+        assert "not evidence of absence" in _text(result)
     assert services.spilled == []
 
 
@@ -306,6 +307,7 @@ def test_success_warnings_are_visible_in_output_and_body(tmp_path: Path) -> None
     result = _success(_invoke_search(tmp_path, services))
     assert "Warnings:" in _text(result)
     assert "Warning: check this" in _text(result)
+    assert "not evidence of absence" not in _text(result)
     assert _payload(result)["warnings"] == ["Warning: check this"]
 
 

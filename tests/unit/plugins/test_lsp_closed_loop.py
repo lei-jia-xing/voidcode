@@ -341,7 +341,9 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
         changes=(Change(path="app.py", operation="update"),),
     )
     first_note = hook_fn(outcome, _ctx(tmp_path), _Services())
-    assert first_note is not None and "Undefined 'bad'" in first_note
+    assert first_note is not None
+    assert first_note.startswith("[Post-edit LSP diagnostics — edit succeeded; non-fatal]\n")
+    assert "Undefined 'bad'" in first_note
     # Second identical hook pass produces no repeat noise
     assert hook_fn(outcome, _ctx(tmp_path), _Services()) is None
 

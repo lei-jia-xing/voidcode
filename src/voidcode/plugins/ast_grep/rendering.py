@@ -111,10 +111,20 @@ def _with_match_counts(
     }
 
 
-def _warnings_block(warnings: tuple[str, ...]) -> str:
+_PARSE_ERROR_MARKERS = ("error node", "parse error", "parsing error", "syntax error", "failed to parse", "cannot parse")
+
+
+def _has_parse_error_warning(warnings: tuple[str, ...]) -> bool:
+    return any(any(marker in line.lower() for marker in _PARSE_ERROR_MARKERS) for line in warnings)
+
+
+def _warnings_block(warnings: tuple[str, ...], *, zero_matches: bool = False) -> str:
     if not warnings:
         return ""
-    return "\nWarnings:\n" + "\n".join(f"- {line}" for line in warnings)
+    block = "\nWarnings:\n" + "\n".join(f"- {line}" for line in warnings)
+    if zero_matches and _has_parse_error_warning(warnings):
+        block += "\nNote: Parse errors occurred with 0 matches; the query may be mis-scoped or malformed and this is not evidence of absence."
+    return block
 
 
 def _search_budget(

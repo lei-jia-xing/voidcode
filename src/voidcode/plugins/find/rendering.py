@@ -92,7 +92,8 @@ def _auto_detail(
     if declined:
         lines.append(f"{declined} candidate(s) declined by the judge")
     if unjudged:
-        lines.append(f"{len(unjudged)} candidate(s) received no verdict; judge coverage is incomplete")
+        suffix = ". This is not evidence of absence; use grep." if not locations else ""
+        lines.append(f"{len(unjudged)} candidate(s) received no verdict; judge coverage is incomplete{suffix}")
     for rejection in rejected:
         lines.append(f"rejected {rejection.get('path')}:{rejection.get('line')} ({rejection.get('reason')})")
     if snippet_cuts:

@@ -309,7 +309,10 @@ class GrepTool(PydanticTool[GrepArgs]):
             ]
         summary = f"Found {total_occurrences} match(es) for {args.pattern!r} in {path_display}"
         if next_offset is not None:
-            summary += f"\nContinue with offset={next_offset}."
+            if args.limit >= MAX_RESULT_LIMIT:
+                summary += f"\nContinue with offset={next_offset} (at maximum limit={MAX_RESULT_LIMIT}; narrow path, pattern, or filters)."
+            else:
+                summary += f"\nContinue with offset={next_offset}."
         if partial_reason:
             summary += f"\n{partial_reason}"
         elif truncated and next_offset is None and "://" in args.target_path:

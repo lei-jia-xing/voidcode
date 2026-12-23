@@ -2870,3 +2870,68 @@ def test_read_tool_routes_local_subdirectory_to_resource_reader(tmp_path: Path) 
     assert missing.diagnostics is not None
     assert missing.diagnostics.details["reason"] == "target_not_found"
     assert "local://" in (missing.diagnostics.guidance or "")
+
+
+def test_read_tool_line_numbers_opt_in_keeps_raw_content_and_respects_budget(tmp_path: Path) -> None:
+    plugin = create_plugin({})
+    read_tool = next(t for t in plugin.tools if t.definition.name == "read")
+
+    target = tmp_path / "numbered.py"
+    target.write_bytes(b"first = 1\r\nsecond = 2\r\nthird = 3")
+    numbered = read_tool.invoke(
+        ToolCall(tool_name="read", arguments={"path": "numbered.py", "line_numbers": True}),
+        context=_context(tmp_path),
+    )
+    assert isinstance(numbered, ToolSuccess)
+    assert isinstance(numbered.body, ReadResultBody)
+    assert numbered.body.whole_file is True
+    assert numbered.body.raw_content == "first = 1\r\nsecond = 2\r\nthird = 3"
+    assert len(numbered.coverage) == 1 and numbered.coverage[0].whole_file is True
+    assert "1: first = 1\r\n2: second = 2\r\n3: third = 3" in _text(numbered)
+
+    # Default line_numbers=False stays un-numbered.
+    plain = read_tool.invoke(
+        ToolCall(tool_name="read", arguments={"path": "numbered.py"}),
+        context=_context(tmp_path),
+    )
+    assert isinstance(plain, ToolSuccess)
+    assert "1: first = 1" not in _text(plain)
+
+    # tail + line_numbers preserves aligned real 1-based line numbers.
+    log = tmp_path / "log.txt"
+    log.write_text("".join(f"row-{i}\n" for i in range(1, 12)), encoding="utf-8")
+    tailed = read_tool.invoke(
+        ToolCall(tool_name="read", arguments={"path": "log.txt", "tail": 3, "line_numbers": True}),
+        context=_context(tmp_path),
+    )
+    assert isinstance(tailed, ToolSuccess)
+    assert isinstance(tailed.body, ReadResultBody)
+    assert tailed.body.raw_content == "row-9\nrow-10\nrow-11\n"
+    assert " 9: row-9\n10: row-10\n11: row-11\n" in _text(tailed)
+
+    # Near-budget whole file clipped by line-number prefixes drops whole_file coverage honestly.
+    line = "x" * 100 + "\n"
+    count = MAX_RESOURCE_PAGE_BYTES // len(line)
+    near = tmp_path / "near.txt"
+    near.write_text(line * count, encoding="utf-8")
+    clipped = read_tool.invoke(
+        ToolCall(tool_name="read", arguments={"path": "near.txt", "line_numbers": True}),
+        context=_context(tmp_path),
+    )
+    assert isinstance(clipped, ToolSuccess)
+    assert isinstance(clipped.body, ReadResultBody)
+    assert clipped.body.truncated is True
+    assert clipped.body.whole_file is False
+    assert clipped.body.content_hash is None
+    assert clipped.body.next_offset is not None
+    assert clipped.coverage == ()
+    assert len(_text(clipped).encode("utf-8")) <= TOOL_OUTPUT_BYTES
+
+    # Non-local resource URI rejects line_numbers=True visibly.
+    uri_err = read_tool.invoke(
+        ToolCall(tool_name="read", arguments={"path": "info://help", "line_numbers": True}),
+        context=_context(tmp_path),
+    )
+    assert isinstance(uri_err, ToolFailure)
+    assert uri_err.diagnostics is not None
+    assert uri_err.diagnostics.details["reason"] == "line_numbers_uri"

@@ -111,7 +111,7 @@ class AstGrepTool(PydanticTool[AstGrepArgs]):
             header += f"\nShowing the first {len(preview)} matches."
         if rendered_matches:
             header += "\n" + rendered_matches
-        header += _warnings_block(warnings)
+        header += _warnings_block(warnings, zero_matches=(total_count == 0))
         output, _ = _match_result_output(header, native_jsonl, services=services, truncated=truncated)
         body: dict[str, Any] = {
             "path": relative_path,
@@ -201,7 +201,7 @@ class AstGrepTool(PydanticTool[AstGrepArgs]):
             header += f"\nShowing the first {len(preview)} matches."
         if rendered_matches:
             header += "\n" + rendered_matches
-        header += _warnings_block(warnings)
+        header += _warnings_block(warnings, zero_matches=(total_count == 0))
         output, _ = _match_result_output(header, native_jsonl, services=services, truncated=truncated)
         body: dict[str, Any] = {
             "path": relative_path,

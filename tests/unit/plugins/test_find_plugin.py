@@ -402,6 +402,7 @@ def test_provider_failures_are_typed_and_distinguish_kind(tmp_path: Path) -> Non
         assert result.body.status == "judge_unavailable"
         assert result.body.cost == {"model_calls": 1, "candidates_judged": 2}
         assert kind in result.error
+        assert "This is not evidence of absence; use grep." in result.error
         assert result.diagnostics is not None
         assert result.diagnostics.kind == "find_judge_unavailable"
         assert result.diagnostics.details["provider_error_kind"] == kind
@@ -463,6 +464,16 @@ def test_unparseable_judge_reply_is_judge_error(tmp_path: Path) -> None:
     assert body.status == "judge_error"
     assert body.locations == ()
     assert "invalid_json" in body.detail
+    assert "This is not evidence of absence; use grep." in body.detail
+
+
+def test_all_unjudged_with_no_locations_warns_not_evidence_of_absence(tmp_path: Path) -> None:
+    root = _tree(tmp_path / "workspace")
+    result = _invoke_raw(root, FakeServices(structured_answer=_scripted([])), {"query": "applies discount at checkout"})
+    assert isinstance(result, ToolSuccess)
+    assert isinstance(result.body, FindResultBody)
+    assert result.body.locations == ()
+    assert "This is not evidence of absence; use grep." in result.body.detail
 
 
 def test_partial_when_candidate_cap_skips_files(tmp_path: Path) -> None:

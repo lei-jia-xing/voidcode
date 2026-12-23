@@ -429,6 +429,9 @@ class FindTool(PydanticTool[FindArgs]):
         guidance: str | None = None,
     ) -> ToolFailure[FindResultBody]:
         _ = args
+        non_absence_note = "This is not evidence of absence; use grep."
+        if "not evidence of absence" not in detail.lower():
+            detail = f"{detail.rstrip('.')}. {non_absence_note}"
         body = _build_body(
             status=status,
             detail=detail,

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import Literal
 
 from .compaction_bench import run_compaction_checkpoint_bench
 from .delegation_bench import run_delegation_live_bench, run_delegation_oracle_bench
 from .discovery_bench import run_discovery_live_bench, run_discovery_oracle_bench
-from .edit_bench import ALL_EDIT_CATEGORIES, run_edit_live_bench, run_edit_oracle_bench
+from .edit_bench import ALL_EDIT_ARMS, ALL_EDIT_CATEGORIES, EditArm, run_edit_live_bench, run_edit_oracle_bench
 from .ledger import EvalLedger, ExperimentSummary, format_summary_table
 
 
@@ -23,7 +22,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", type=Path, default=Path(".evals/ledger.db"), help="SQLite ledger path.")
     parser.add_argument("--seed", type=int, default=42, help="Deterministic fixture seed.")
     parser.add_argument("--count", type=int, default=1, help="Fixtures per edit mutation category.")
-    parser.add_argument("--arm", choices=("edit", "range_edit", "both"), default="both", help="Edit tool arm(s) to evaluate.")
+    parser.add_argument(
+        "--arm",
+        choices=(*ALL_EDIT_ARMS, "both", "all"),
+        default="both",
+        help="Edit tool arm(s) to evaluate ('both' runs edit+range_edit; 'all' runs all 5 arms).",
+    )
     parser.add_argument("--offline", action="store_true", help="Run deterministic offline baseline arms only (no API calls).")
     parser.add_argument("--model", type=str, default=None, help="Optional live provider/model id (e.g. openai/gpt-4o) for live edit evals.")
     args = parser.parse_args(argv)
@@ -35,7 +39,13 @@ def main(argv: list[str] | None = None) -> int:
 
         results: list[ExperimentSummary] = []
         if args.suite in ("edit", "all"):
-            arms: tuple[Literal["edit", "range_edit"], ...] = ("edit", "range_edit") if args.arm == "both" else (args.arm,)
+            arms: tuple[EditArm, ...]
+            if args.arm == "both":
+                arms = ("edit", "range_edit")
+            elif args.arm == "all":
+                arms = ALL_EDIT_ARMS
+            else:
+                arms = (args.arm,)
             for arm in arms:
                 if args.model and not args.offline:
                     results.append(

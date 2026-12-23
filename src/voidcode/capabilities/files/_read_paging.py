@@ -13,7 +13,7 @@ from typing import BinaryIO, NoReturn, Protocol
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import MAX_RESOURCE_PAGE_BYTES, format_resource_text
 from voidcode.sdk.services import ArtifactReference
-from voidcode.sdk.tools import OpaqueToolBody, OutputBounds, ReadObservation, ToolOutput
+from voidcode.sdk.tools import OpaqueToolBody, OutputBounds, ReadObservation, TextOutput, ToolOutput
 
 from ..tool_errors import raise_tool_diagnostic
 
@@ -443,6 +443,83 @@ def _assemble_page_outcome(
         output=format_resource_text(
             summary,
             raw_content=raw_content,
+            content_hash=content_hash,
+            next_offset=next_offset,
+            truncated=truncated,
+            partial=truncated,
+            bounds=OutputBounds(truncated=truncated, partial=truncated, reference=recovery_reference, source=relative_path),
+        ),
+        body=body,
+        coverage=coverage,
+    )
+
+
+def _with_line_numbers(outcome: _ReadOutcome, *, relative_path: str) -> _ReadOutcome:
+    """Prefix rendered text lines with aligned 1-based line numbers while keeping ``body.raw_content`` raw."""
+    body = outcome.body
+    if not isinstance(body, ReadResultBody) or not body.lines or not isinstance(outcome.output, TextOutput):
+        return outcome
+    width = len(str(body.lines[-1].line))
+    numbered_lines: list[str] = []
+    raw_lines: list[str] = []
+    pos = 0
+    bytes_used = 0
+    clipped = False
+    raw = body.raw_content
+    for entry in body.lines:
+        end = pos + len(entry.text)
+        if raw.startswith("\r\n", end):
+            ending = "\r\n"
+        elif end < len(raw) and raw[end] in ("\r", "\n"):
+            ending = raw[end]
+        else:
+            ending = ""
+        raw_line = f"{entry.text}{ending}"
+        numbered_line = f"{entry.line:>{width}}: {raw_line}"
+        encoded_len = len(numbered_line.encode("utf-8"))
+        if bytes_used + encoded_len > MAX_PAGE_CONTENT_BYTES:
+            clipped = True
+            break
+        numbered_lines.append(numbered_line)
+        raw_lines.append(raw_line)
+        bytes_used += encoded_len
+        pos = end + len(ending)
+
+    kept_lines = body.lines[: len(numbered_lines)]
+    if clipped:
+        truncated = True
+        next_offset = body.offset + len(kept_lines)
+        content_hash: str | None = None
+        raw_content = "".join(raw_lines)
+        body = ReadResultBody(
+            line_count=body.line_count,
+            offset=body.offset,
+            limit=body.limit,
+            next_offset=next_offset,
+            truncated=True,
+            partial=True,
+            byte_count=len(raw_content.encode("utf-8")),
+            content_hash=None,
+            lines=kept_lines,
+            raw_content=raw_content,
+        )
+        coverage: tuple[ReadObservation, ...] = ()
+    else:
+        truncated = body.truncated
+        next_offset = body.next_offset
+        content_hash = body.content_hash
+        coverage = outcome.coverage
+
+    recovery_reference = outcome.output.bounds.reference
+    summary = f"Read {len(kept_lines)} line(s) from {relative_path}"
+    summary += "; output is truncated." if truncated else "."
+    if recovery_reference is not None:
+        recovery_uri = recovery_reference.uri if isinstance(recovery_reference, ArtifactReference) else recovery_reference
+        summary += f" Full text: read(path={json.dumps(recovery_uri)}, byte_offset=0)."
+    return _ReadOutcome(
+        output=format_resource_text(
+            summary,
+            raw_content="".join(numbered_lines),
             content_hash=content_hash,
             next_offset=next_offset,
             truncated=truncated,
