@@ -49,6 +49,7 @@ from ..output_projection import ResultProjector
 from ..plugins import PluginSource
 from ..processes import ProcessHost, Sandbox
 from ..state_lock import state_directory_lease
+from ..storage.recovery import recover_running_sessions
 from ..storage.store import (
     DATABASE_FILENAME,
     CheckpointKind,
@@ -204,6 +205,14 @@ class Core(
             # A parked composition's Python frame belongs to its old generation. Adopt a committed
             # result or interrupt it before replaying facts; never replay the frame after restart.
             self.recover_foreground_compositions()
+            # Construction holds the exclusive workspace lease, so any session still marked running
+            # for this workspace and revision belongs to a dead process. Settle it before replay.
+            recover_running_sessions(
+                self.store,
+                workspace=str(self.workspace),
+                revision_id=revision_id,
+                fact_observers=self.observer_owners,
+            )
             # Deliver recovered run-finished facts (and every other unsettled fact) only after
             # recovery has appended its exactly-once interruption events.
             self._fact_delivery.replay_pending()

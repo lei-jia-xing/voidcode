@@ -49,3 +49,29 @@
 - [x] **修复 `InteractiveApproval`（分页/换行/去重复 JSON/防误触/字素退格）**（[`view_overlays.py`](view_overlays.py)）：`pageUp`/`pageDown`/`space` 按 `body_budget` 翻页、仅省略被 diff 预览覆盖的参数、`[s]` 整会话授权增加二次确认（`[s/Enter] confirm · [Esc] cancel`）、`reason_input` 改用 `grapheme_spans` 退格并加 `«` 溢出滚动指示。
 - [x] **修复 `InteractiveAsk` 与 `InteractiveForm` 长表单滚动**（[`view_forms.py`](view_forms.py)）：`InteractiveAsk` 防护空 `options` 并完整渲染上下文/媒体/标签；`InteractiveForm` 按 `max_rows` 跟随焦点纵向滚动并预留 `↑`/`↓` 溢出指示行。
 - [x] **修复 `InteractiveMarkdown` 与自动表单**（[`view_overlays.py`](view_overlays.py#L184-L204)、[`command_actions.py`](command_actions.py#L469-L522)）：`actions` 为空时不再预留动作行/提示并转发 `max_rows`；自动表单支持 `anyOf`/nullable 与 `enum`，遇到仍无法表单化的必填 schema 时明确报错而非静默空 `{}` 调用。
+
+## Batch Q · `tmux` 实测 TUI/UX 缺陷修复
+
+> 源于 `tmux 3.8a` + `openrouter/openai/gpt-6-luna` 两轮端到端实测（复现了 `90×26` / `52×20` / `44×18` 宽屏与窄屏、CJK 折行、审批门、`/model`、`/palette`、`/help`、`/context`、`/todo`、`!shell`）。
+
+### P1 · 明显误导或破坏日常交互的问题
+
+- [ ] **消除启动首帧 `no model` 闪现**：头信息 hydrate 完成前状态栏上方短暂刷出 `no model`（下一行已显示 `openrouter/openai/gpt-6-luna`）；未 hydrate 前应保持占位/等待态或直接读取已激活配置模型。
+- [ ] **修复 `/model` 加载态自相矛盾**：打开瞬间同时显示 `Loading model catalog…` 和 `Choose an option (0/0): No options.`；加载中只展示加载态，完成后再切换列表或空态提示。
+- [ ] **收敛 `/model <id>` 切换确认并提示未知模型**：当前单次切换同时打印 `[Model switched: revision <32位UUID> admitted]` 和 `[Reloaded: revision <8位> admitted]` 两条重复通知；合并为一条简洁提示（去掉长 UUID），且当目标不在本地 catalog 中时附带轻提示（仍允许自定义模型名）。
+- [ ] **修正草稿非空时 `Ctrl+C` 语义与退出提示滞留**：一次 `Ctrl+C` 清空两行草稿的同时立刻挂出 `Press Ctrl+C again to exit`，且跨两次 resize 持续滞留；改为首次 `Ctrl+C` 仅清草稿（空草稿再按才提示退出），并在输入/失焦/resize/超时后清除提示。
+- [ ] **修复 `52×20` 中等窄屏状态栏左侧裁切**：`52×20` 下显示成 `tui-probe-2zxmmyq_/ws · openrouter/openai/gpt-6-luna`（丢了左侧 `/tmp/vc-`），而 `44×18` 能正确舍弃 workspace 只留模型名；统一为优先截断/省略 workspace 前缀或改用 basename/尾段，不从左侧硬切。
+- [ ] **`!command` shell 转义保留命令回显**：`!echo hello-from-shell` 执行后输出区仅留 `hello-from-shell`，回看丢失原始命令；在输出上方补一行简洁回显（如 `! echo hello-from-shell`）。
+- [ ] **`/context` 首轮派发前补齐本地 catalog 窗口大小**：当前首轮前显示 `Window / Limit unknown` 与 `[Auto unsized]`（尽管 `openrouter/openai/gpt-6-luna` 已知 `1,050,000` 上下文）；无 dispatch 事件时回退读取当前模型 catalog 元数据展示窗口上限与触发阈值。
+
+### P2 · 降噪、排版与常用习惯
+
+- [ ] **收紧 `Artifacts: Ctrl+O` 与 `read` 摘要展示**：1 行 `glob` 输出（`1 match(es)`）也显示 `Artifacts: Ctrl+O`；改为仅存在实际 artifact/截断/可展开详情时提示。`read path=...` 下方纯空行补充简洁行数摘要（如 `2 lines`）。
+- [ ] **消除 `edit` 卡片头部与 diff 的双重重复**：标题行当前打印转义后的 `newString="..." oldString="..."`，紧接着下面又渲染完整 diff；存在 diff card 时头部仅保留 `path`（及行号/增删统计）。
+- [ ] **清理审批界面 UUID 噪声与重复提示**：`request: <32位UUID>` 对人无意义（降噪/折叠或截短）；底部状态栏不再重复渲染 `Tool approval required: edit`；按键栏评估兼容习惯键 `y`/`n`（或维持 `[a]/[p]/[s]/[d]/[r]` 并保持清晰高亮）。
+- [ ] **修复 `/palette` 硬截断与晦涩徽章**：`Usage: /session ...|unarchive [id]|pr` 在词中硬截断且无 `…`；补省略号截断，并将 `[con]` / `[com]` 改为更直观的标签（如 `[ui]` / `[cmd]` 或 `[ctrl]` / `[cmd]`）。
+- [ ] **改善 `/help` 折行排版与常用命令入口**：
+  - 多行描述补悬挂缩进（当前 `[id]] —`、`expansion.` 顶到 col 0）。
+  - `/subagents monitor` 隐藏 7 个内部分页参数名，`/context …`、`/snapshots …` 展开或简要列出子命令。
+  - 补充 `/usage`（或 `/cost`）别名/引导，避免用户输入 `/usage` 直接报 Unknown（当前成本与用量分散在状态栏、`/context` 与 `/trace`）。
+- [ ] **补 `tmux` TUI 回归脚本**：将两轮实测探针（启动、`/model`、`/palette`、`/help`、`/context`、`!shell`、多行 `Ctrl+J`、草稿 `Ctrl+C`、`52×20`/`44×18` resize 与 CJK 折行、审批门、流中 `Esc` 中断）沉淀到测试套件或 `scripts/` 便于后续一键复验。

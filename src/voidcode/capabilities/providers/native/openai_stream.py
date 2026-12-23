@@ -60,6 +60,7 @@ def stream_turn_events(
     done_reason = "unknown"
     finish_reason_reported = False
     raw_finish_reason_token: str | None = None
+    emitted_output = False
     accumulators: dict[int, ToolAccumulator] = {}
     reverse = tool_name_maps(request)[1]
     for raw_chunk in iter_stream_with_timeout(
@@ -93,9 +94,11 @@ def stream_turn_events(
         for key in ("reasoning_content", "reasoning"):
             value = delta.get(key)
             if isinstance(value, str) and value:
+                emitted_output = True
                 yield ProviderStreamEvent(kind="delta", channel="reasoning", text=value, metadata={"source": f"delta.{key}"})
         content = delta.get("content")
         if isinstance(content, str) and content:
+            emitted_output = True
             yield ProviderStreamEvent(kind="delta", channel="text", text=content)
         raw_tool_calls = delta.get("tool_calls")
         if raw_tool_calls is None:
@@ -193,6 +196,7 @@ def stream_turn_events(
                     kind="tool_call_start", channel="tool", tool_call_id=tool_id, tool_name=reverse.get(name, name), tool_call_ordinal=index
                 )
             if fragment:
+                emitted_output = True
                 yield ProviderStreamEvent(
                     kind="tool_call_delta",
                     channel="tool",
@@ -211,7 +215,7 @@ def stream_turn_events(
             provider_name=provider_name,
             model_name=model_name,
             message="provider stream ended without a finish_reason",
-            retryable=False,
+            retryable=not emitted_output,
             details={"source": "stream", "reason": "missing_terminal_event"},
         )
     if raw_finish_reason_token is not None:

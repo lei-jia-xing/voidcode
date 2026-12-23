@@ -56,6 +56,24 @@ from .trace import write_provider_trace
 _DEFAULT_ANTHROPIC_VERSION = "2023-06-01"
 
 
+def _raise_if_context_window_exceeded(
+    stop_reason: object,
+    *,
+    provider_name: str,
+    model_name: str,
+    source: ProviderErrorSource,
+) -> None:
+    if isinstance(stop_reason, str) and stop_reason.strip().lower() == "model_context_window_exceeded":
+        raise ProviderExecutionError(
+            kind="context_limit",
+            provider_name=provider_name,
+            model_name=model_name,
+            message="Anthropic stop_reason 'model_context_window_exceeded': model context window exceeded",
+            retryable=False,
+            details={"source": source, "stop_reason": stop_reason},
+        )
+
+
 @dataclass(slots=True)
 class _ToolAccumulator:
     tool_call_id: str
@@ -336,6 +354,7 @@ class AnthropicMessagesProvider:
             if response.get("type") == "error" or response.get("error") is not None:
                 raise TransportError(response)
             stop_reason = response.get("stop_reason")
+            _raise_if_context_window_exceeded(stop_reason, provider_name=provider_name, model_name=model_name, source="api")
             # Missing/empty reasons close the model turn as unknown; only this
             # turn is known to have ended, not the user turn or session.
             finish_reason_reported = isinstance(stop_reason, str) and bool(stop_reason.strip())
@@ -398,6 +417,7 @@ class AnthropicMessagesProvider:
             reverse = tool_name_maps(request)[1]
             stop_reason: str | None = None
             message_stopped = False
+            emitted_output = False
             for raw_chunk in iter_stream_with_timeout(
                 raw_stream,
                 timeout_seconds=self._timeout(),
@@ -454,8 +474,12 @@ class AnthropicMessagesProvider:
                         continue
                     delta_type = delta.get("type")
                     if delta_type == "text_delta" and isinstance(delta.get("text"), str):
+                        if delta["text"]:
+                            emitted_output = True
                         yield ProviderStreamEvent(kind="delta", channel="text", text=delta["text"])
                     elif delta_type == "thinking_delta" and isinstance(delta.get("thinking"), str):
+                        if delta["thinking"]:
+                            emitted_output = True
                         thinking_fragments[index].append(delta["thinking"])
                         yield ProviderStreamEvent(kind="delta", channel="reasoning", text=delta["thinking"], metadata={"source": "delta.thinking"})
                     elif delta_type == "signature_delta" and isinstance(delta.get("signature"), str):
@@ -464,6 +488,8 @@ class AnthropicMessagesProvider:
                         block["signature"] = (prior_sig if isinstance(prior_sig, str) else "") + delta["signature"]
                     elif delta_type == "input_json_delta" and isinstance(delta.get("partial_json"), str):
                         fragment = delta["partial_json"]
+                        if fragment:
+                            emitted_output = True
                         prior = accumulators[index]
                         prior.fragments.append(fragment)
                         yield ProviderStreamEvent(
@@ -486,13 +512,14 @@ class AnthropicMessagesProvider:
                     continue
                 elif event_type in {"content_block_stop", "message_start"}:
                     continue
+            _raise_if_context_window_exceeded(stop_reason, provider_name=provider_name, model_name=model_name, source="stream")
             if not message_stopped:
                 raise ProviderExecutionError(
                     kind="provider_error",
                     provider_name=provider_name,
                     model_name=model_name,
                     message="provider stream ended without terminal message_stop",
-                    retryable=False,
+                    retryable=not emitted_output,
                     details={"source": "stream", "reason": "missing_terminal_event"},
                 )
             # message_stop is terminal; without deltas the wire's explicit input object is complete.

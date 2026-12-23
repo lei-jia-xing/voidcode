@@ -38,15 +38,18 @@ from .governance import request_window
 MAX_PAUSED_TURN_CONTINUATIONS = 4
 
 
-def _provider_error_hint(exc: ProviderExecutionError) -> str | None:
-    provider = exc.provider_name or "<provider>"
-    status: int | None = None
+def _provider_error_status_code(exc: ProviderExecutionError) -> int | None:
     if isinstance(exc.details, Mapping):
         for key in ("status_code", "status"):
             raw = exc.details.get(key)
             if type(raw) is int:
-                status = raw
-                break
+                return raw
+    return None
+
+
+def _provider_error_hint(exc: ProviderExecutionError) -> str | None:
+    provider = exc.provider_name or "<provider>"
+    status = _provider_error_status_code(exc)
     if exc.kind == "missing_auth" or status in (401, 403):
         return f"check the API key or run `voidcode auth login {provider}`"
     if exc.kind == "not_configured":
@@ -396,17 +399,25 @@ def execute_provider_call(
     except Exception as exc:
         # A join observing the first interrupted checkpoint must already
         # know why the run stopped. Commit the dispatch and run together.
+        interrupted_payload: dict[str, object] = {
+            "error": str(exc),
+            "unknown_usage": True,
+            "dispatch_sequence": intent_seq,
+            **dispatch.identity,
+            "elapsed_ms": max(0, int((time.monotonic() - t0) * 1000)),
+        }
+        if isinstance(exc, ProviderExecutionError):
+            interrupted_payload["error_kind"] = exc.kind
+            status_code = _provider_error_status_code(exc)
+            if status_code is not None:
+                interrupted_payload["status_code"] = status_code
+            if exc.retryable is not None:
+                interrupted_payload["retryable"] = exc.retryable
         interrupted = EventDraft(
             EventType.PROVIDER_INTERRUPTED,
             "core",
             "core",
-            {
-                "error": str(exc),
-                "unknown_usage": True,
-                "dispatch_sequence": intent_seq,
-                **dispatch.identity,
-                "elapsed_ms": max(0, int((time.monotonic() - t0) * 1000)),
-            },
+            interrupted_payload,
         )
         if isinstance(exc, ProviderExecutionError) and dispatch.effective_abort.cancelled:
             return stop_fn(execution, str(exc), interrupted, stop_cause=dispatch.effective_abort.stop_cause)

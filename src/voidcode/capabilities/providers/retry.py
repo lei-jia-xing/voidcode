@@ -25,7 +25,7 @@ RetryNotice = ProviderRetryNotice
 
 #: Total provider calls per turn (the first call plus this many minus one retries).
 MAX_ATTEMPTS: int = 4
-#: Backoff when the failure carries no structured wait: uniform(0, 1s), (0, 2s), (0, 4s)…
+#: Backoff when the failure carries no structured wait: equal jitter [cap/2, cap] for 1s, 2s, 4s…
 _BACKOFF_BASE_SECONDS: float = 1.0
 _BACKOFF_CAP_SECONDS: float = 30.0
 #: A structured ``retry_after`` above this refuses the retry instead of stalling the run.
@@ -72,10 +72,11 @@ def should_retry(exc: BaseException) -> bool:
 
 
 def _retry_delay_seconds(exc: ProviderExecutionError, attempt: int) -> float:
-    """Seconds before the next attempt: structured hint first, jittered backoff otherwise."""
+    """Seconds before the next attempt: structured hint first, equal-jitter backoff otherwise."""
     if exc.retry_after is not None:
         return max(0.0, exc.retry_after)
-    return random.uniform(0.0, min(_BACKOFF_CAP_SECONDS, _BACKOFF_BASE_SECONDS * (2.0 ** (attempt - 1))))
+    ceiling = min(_BACKOFF_CAP_SECONDS, _BACKOFF_BASE_SECONDS * (2.0 ** (max(1, attempt) - 1)))
+    return random.uniform(ceiling / 2.0, ceiling)
 
 
 def _cancelled_error(provider: str, model: str) -> ProviderExecutionError:

@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING
 
 from ...sdk.hooks import ObservedFactKind
 from ..events import EventType
 from ._values import CheckpointKind, EventDraft, SessionRecord, SessionStatus, StoreConflict
+from .session_queries import read_session
 from .writes import (
     checkpoint_logical_turn_locked,
     event_stop_cause_locked,
     insert_session_event_locked,
     interrupted_terminal_status,
 )
+
+if TYPE_CHECKING:
+    from .store import SqliteStore
 
 
 def recover_run_locked(
@@ -75,3 +80,32 @@ def recover_run_locked(
         (kind.value, revision_id, sequence, now, session_id),
     )
     return outcome
+
+
+def recover_running_sessions(
+    store: SqliteStore,
+    *,
+    workspace: str,
+    revision_id: str,
+    fact_observers: Mapping[ObservedFactKind, Sequence[str]],
+) -> tuple[str, ...]:
+    """Settle orphaned running sessions for one workspace and revision under the workspace lease."""
+    recovered: list[str] = []
+    with store._lock:
+        store._check_open()
+        with store._atomic():
+            now = store._clock.now_ms()
+            rows = store._connection.execute(
+                "SELECT session_id FROM sessions WHERE workspace = ? AND active_revision_id = ? AND status = 'running' ORDER BY session_id",
+                (workspace, revision_id),
+            ).fetchall()
+            for (session_id,) in rows:
+                recover_run_locked(
+                    store._connection,
+                    read_session(store._connection, session_id),
+                    revision_id=revision_id,
+                    fact_observers=fact_observers,
+                    now=now,
+                )
+                recovered.append(str(session_id))
+    return tuple(recovered)

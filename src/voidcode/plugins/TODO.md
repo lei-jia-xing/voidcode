@@ -53,3 +53,14 @@
   - [x] 子 Agent 自定义配置增加 `.voidcode/agents` 发现（[`registry.py`](subagents/profiles/registry.py)，覆盖 `.claude/agents`）；按仓库严格校验约定，未知 frontmatter 键继续显式报错拒绝加载。
 - [x] **收口工具小瑕疵**：已补齐 [`ask/tool.py`](ask/tool.py) 全部参数 `Field(description=...)`；已为 [`/compact`](compaction/compaction_plugin.py) 增加可选 `focus` 参数；`ast_grep_replace` 的 `include_hidden`/`respect_gitignore` 实际传入 `_ignore_flags`（非空转），保留 `apply: Literal[True]` 防误改。
 - [x] **清理 `subagents` / `find` / `ast_grep` 兼容路径**：已删除 `awaiting_approval` 兼容字段与 `find_tool.py`/`ast_grep_tool.py`/`subagents/tools.py` 三个纯转发门面。（`hooks` 的 `pre_tool`/`post_tool` 为现有配置面，删改前需先确认是否淘汰扁平配置。）
+
+## Batch Q · 可靠性与现代 Agent 基础能力
+
+> 源于源码可靠性体检与 OMP/Codex/Claude Code/Pi 对比调研（跨层核心修复与 TUI 缺陷见 [`src/voidcode/TODO.md`](../TODO.md#batch-q--可靠性实锤缺陷现代-agent-基础能力与-tui-实测扫尾) 与 [`src/voidcode/tui/TODO.md`](../tui/TODO.md#batch-q--tmux-实测-tuiux-缺陷修复)）。
+
+- [x] **`compaction`：溢出恢复捕获 `ValueError` 回退 `keep_recent=0`**：[`compaction_plugin.py`](compaction/compaction_plugin.py#L428-L444) 已逐候选捕获 `ValueError` 继续尝试 `keep_recent=0`（全部失败或回退 noop 时仍显式抛出 `last_error`），已补回归测试。
+- [ ] **`compaction`：评估压缩前 useless-result elision 与空闲压缩**：在现有 stale-read 裁剪与 `shake` 之外，评估零 LLM 剔除空搜索匹配/无变更轮询输出（参考 OMP `pruning.ts`/`shake.ts`）；若引入 idle compaction，注意配置/reload 后重设定时器（OMP `#10242`/`#10244`）。
+- [ ] **`mcp`：运行时重连与首连 HTTP 429 退避**：[`_session.py`](mcp/_session.py) 当前仅在 `tools/list` 断连重试一次，未覆盖 `resources/list`、`resources/read` 与崩溃 stdio 服务重拉起，且远端 HTTP `429` 无 `Retry-After` 退避（OMP `#19240`）。`tools/call` 保持 `replay_policy="never"` 不盲重放；重连时显式释放旧监听/工具引用防泄漏（OMP `#11784`）。
+- [ ] **`lsp`：评估单 owner 线程队头阻塞与重启清旧诊断**：确认单个卡死语言服务器阻塞跨服务器/跨会话请求的边界（[`plugins/lsp/README.md`](lsp/README.md)），并确认进程重启时清空 `diagnostics_ledger.py` 陈旧条目。
+- [ ] **`snapshots` / `/rewind`：评估独立“仅恢复代码保留对话”模式**：对齐 Claude Code `/rewind` 选项，允许恢复工作区文件而保留失败排查对话上下文。
+- [ ] **`subagents`：精简 `/subagents monitor` 帮助行参数噪音**：将 7 个内部分页参数隐藏或收拢为简洁 usage（与 [`tui/TODO.md`](../tui/TODO.md) `/help` 改进协同）。

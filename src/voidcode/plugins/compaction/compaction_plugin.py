@@ -425,22 +425,29 @@ def compaction_overflow_handler(
     )
     emergency_tail = min(config.keep_recent_tokens, max(2_000, config.keep_recent_tokens // 4))
     candidates = (emergency_tail, 0) if emergency_tail > 0 else (0,)
+    last_error: ValueError | None = None
     for keep_recent in candidates:
-        outcome = apply_projection(
-            services,
-            state=state,
-            version=version,
-            config=config,
-            reason="overflow",
-            events=events,
-            reached_end=reached_end,
-            measured_input_tokens=measured_input,
-            keep_recent_tokens_override=keep_recent,
-        )
+        try:
+            outcome = apply_projection(
+                services,
+                state=state,
+                version=version,
+                config=config,
+                reason="overflow",
+                events=events,
+                reached_end=reached_end,
+                measured_input_tokens=measured_input,
+                keep_recent_tokens_override=keep_recent,
+            )
+        except ValueError as exc:
+            last_error = exc
+            continue
         if outcome.status == "projected":
             if on_update is not None:
                 on_update(services.session_info().session_id)
             return True
+    if last_error is not None:
+        raise last_error
     return False
 
 

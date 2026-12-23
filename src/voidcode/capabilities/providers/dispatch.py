@@ -205,6 +205,19 @@ def _redact_value(value: object, secrets: tuple[str, ...]) -> object:
     return value
 
 
+def _is_auth_failure(exc: ProviderExecutionError) -> bool:
+    if exc.kind == "missing_auth":
+        return True
+    details = exc.details
+    if not isinstance(details, Mapping):
+        return False
+    for key in ("status_code", "status"):
+        raw = details.get(key)
+        if type(raw) is int and raw == 401:
+            return True
+    return False
+
+
 def _redacted_execution_error(error: ProviderExecutionError, secrets: tuple[str, ...]) -> ProviderExecutionError:
     """The same provider error with every configured credential removed.
 
@@ -547,7 +560,7 @@ class RegisteredProvider:
             try:
                 return price_result(request, self._selected(request).propose_turn(request))
             except ProviderExecutionError as exc:
-                if exc.kind == "missing_auth" and canonical is not None and self._sync_oauth(canonical, force=True, stale_access=used_access):
+                if _is_auth_failure(exc) and canonical is not None and self._sync_oauth(canonical, force=True, stale_access=used_access):
                     return price_result(request, self._selected(request).propose_turn(request))
                 raise
         except ProviderExecutionError as exc:
@@ -580,7 +593,7 @@ class RegisteredProvider:
                     if (
                         attempt == 0
                         and not yielded_any
-                        and exc.kind == "missing_auth"
+                        and _is_auth_failure(exc)
                         and canonical is not None
                         and self._sync_oauth(canonical, force=True, stale_access=used_access)
                     ):

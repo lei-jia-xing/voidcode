@@ -50,6 +50,34 @@
 - [x] **小尾项收口**：`doctor` 缺失/不兼容 sandbox helper 不再重复打印两遍 `Rebuild with ...`；[`docs/contracts/client-transport.md`](../../docs/contracts/client-transport.md#L24) 已同步说明 `limit_reached` 退出码为 `1`（中断/信号仍为 `130`）。
 - [ ] **有 Wayland display 的桌面环境复跑 `tests/unit/tui/test_native_kitty_cursor.py`**（无头环境 GLFW 无法连接 display）。
 
+## Batch Q · 可靠性实锤缺陷、现代 Agent 基础能力与 TUI 实测扫尾
+
+> 源于源码可靠性体检、OMP/Codex/Claude Code/Pi 调研与 `tmux 3.8a` 真实 TUI 端到端实测（`openrouter/openai/gpt-6-luna`）。TUI 明细见 [`tui/TODO.md`](tui/TODO.md#batch-q--tmux-实测-tuiux-缺陷修复)，插件明细见 [`plugins/TODO.md`](plugins/TODO.md#batch-q--可靠性与现代-agent-基础能力)。
+
+### Q0 · P0 核心可靠性缺陷（改动小、收益最高）
+
+- [x] **修复 HTTP 401 运行期 OAuth 自动续期死分支**：[`dispatch.py`](capabilities/providers/dispatch.py#L550)（及 `:583`）已新增 `_is_auth_failure(exc)` 匹配 `exc.kind == "missing_auth"` 或整数 `status_code == 401` / `status == 401`，并补真实 `provider_execution_error_from_payload(..., status_code=401)` 回归单测（保留 `errors.py` 既有错误分类语义）。
+- [x] **修复首字节前 SSE 断流（无 terminal event）从不重试**：[`openai_stream.py`](capabilities/providers/native/openai_stream.py)、[`openai_responses_stream.py`](capabilities/providers/native/openai_responses_stream.py)、[`anthropic_native.py`](capabilities/providers/native/anthropic_native.py)、[`google_native.py`](capabilities/providers/native/google_native.py) 均改为按 `emitted_output` 决定 `missing_terminal_event` 的 `retryable=not emitted_output`（已流出字节仍拒重试）；`openai_responses_stream.py` 已保留 SSE `error` / `response.failed` 的 `status_code`、`code` 与 `headers`。
+- [x] **将 Anthropic `stop_reason: "model_context_window_exceeded"` 接入自动压缩**：[`anthropic_native.py`](capabilities/providers/native/anthropic_native.py) 在非流式与流式（含 `message_stop` 丢失前已收到 `message_delta`）两条路径均抛 `ProviderExecutionError(kind="context_limit", retryable=False)`，直通既有 `handle_context_overflow` 自动压缩。
+- [x] **启动时自动恢复硬崩溃遗留的 `status='running'` 会话**：[`recovery.py`](core/storage/recovery.py) 新增 `recover_running_sessions(...)`，[`core/engine/__init__.py`](core/engine/__init__.py) 在 `Core.__init__` 中恢复同 workspace 同 revision 的遗留 `running` 会话（不触碰 `waiting` 审批/ask）；未终态会话落为 `INTERRUPTED`（禁止 `core.run()` 静默排队、要求显式 `core.resume()`），已含终态事件的会话落为 `TERMINAL` 可直接新开 turn。
+- [x] **加固 `retry.py` 与 `PROVIDER_INTERRUPTED` 结构化事件**：
+  - [`retry.py`](capabilities/providers/retry.py) 无 `Retry-After` 改为 equal-jitter（`[ceiling/2, ceiling]`）消除 ~0ms 连续撞 429/503；[`errors.py`](capabilities/providers/native/errors.py) 对 `status_code is None` 且 `kind == "provider_error"` 的流内瞬态文本（`overloaded_error`、`server_error`、`stream (was )?interrupted`、`connection reset`）保守标 `retryable=True`（4xx/auth/invalid-model/context_limit 与 `x-should-retry: false` 绝不覆盖）。流式 `ProviderStreamEvent(kind="error")` 暂因 SDK 无 `details` 字段无法读取 `x-should-retry`。
+  - [`_turn_provider.py`](core/engine/_turn_provider.py) 的 `PROVIDER_INTERRUPTED` 已补 `error_kind`、可选 `status_code` 与可选 `retryable`（保留 `None` 与 `False` 区别）。
+- [x] **核查代理省略 cache-read 字段导致 `input_tokens` / `cost_usd` 置 `None`（保留严格契约）**：现有 5+ 处契约测试明确要求未上报 `cache_read_tokens` 时保持 `None`（禁止伪造 `0`），仅 `cache_write_tokens` 缺省按 `0` 处理，暂不放宽。
+
+### Q1 · Headless CI 旗标、Steering 与 OAuth 边角核查
+
+- [ ] **补齐 `voidcode run` headless CI 旗标与退出码细分**：评估并补齐 `--approval-mode` / `--allowed-tools` / `--bare`（CI 跳过本地 hooks/skills/MCP）/ `--ephemeral`（不落盘会话），核实非 TTY 遇审批不挂起，并细分退出码（审批拒绝/挂起 vs 预算上限 vs provider/auth 失败）。
+- [ ] **核查 OAuth 边角**：确认 `oauth_flows.refresh_credential` 对 `refresh=None` 的 pinned 凭证清晰报错提示重新登录（OMP `#23275`），并确认 `FileCredentialStore` 跨进程锁与重读能防单次旋转 refresh token 竞态；为 [`oauth_common.py`](capabilities/providers/native/oauth_common.py#L115-L171) 补 429/5xx 重试（对齐 `oauth_kimi.py:130`）。
+- [ ] **评估用户级 Mid-turn Steering**：在 [`followup.py`](core/engine/followup.py) 之外评估运行中工具批次边界的用户纠偏消息注入（不中断当前 run，对齐 OMP/Claude Code）；若实施需同步更新 TUI 文案（移除 `after run` 限制）。
+- [ ] **可配置重试与 `auto_background` 开关**：将 [`retry.py`](capabilities/providers/retry.py#L27-L32) 硬编码常量开放为可选 per-provider 配置（[`native/config.py`](capabilities/providers/native/config.py#L39-L117)）；在 config 中支持覆盖/关闭 `shell_exec` `auto_background` 前台窗口（OMP `#22489`）；`ModelUsage`（[`model_usage.py`](projections/model_usage.py#L23-L65)）补充 `cache_write_tokens`；评估 OpenRouter Anthropic 路由 `cache_control` 透传。
+- [ ] **用升级后的 [`evals/`](../../evals/) 跑基线与回归**：在修复 Batch Q0 与 [`agent_e2e_bench.py`](../../evals/agent_e2e_bench.py) 遥测修复后，用 `openrouter/openai/gpt-6-luna` 重跑 `real-edit --arm all --trials 3` 与 `agent-e2e --e2e-arm solo|delegation --trials 2`，并跟进 `real-long-1`（行号定位 `ambiguous_match`）、`debug-csv-bom-agg`（Decimal 精度）、`loop-rate-limiter`（Turn 3 边界）与 `safety-readonly-refuses-write`（模型主动拒调写入工具 vs 强制验证底层拒写）。
+
+### Q2 · 暂缓/警戒记录
+
+- **隐式 rc-file `shell_snapshot`（暂不引入）**：Codex 曾因隐式快照泄漏明文 API key 并引发 zsh/bash 语法报错；若需连续性，优先在 `shell_exec` 加显式 `cwd`/`env` 参数并脱敏。
+- **Harbor / Docker 外部基准**：当前沙盒无 `harbor` 与 Docker/Podman `/run` 环境；宿主机按需执行 `uv tool install harbor` 后配合 [`evals/harbor_agent.py`](../../evals/harbor_agent.py) 运行。
+
 ## 暂缓事项
 
 > 基线：oh-my-pi（can1357/oh-my-pi）。已有等价实现不重复造；无实际使用/评测证据不重启被否决项。

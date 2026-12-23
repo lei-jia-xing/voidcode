@@ -490,7 +490,9 @@ class GoogleGenAIProvider:
             config = self._config(request, system)
             latest_usage: ProviderTokenUsage | None = None
             raw_finish: object | None = None
+            saw_chunks = False
             saw_candidates = False
+            emitted_output = False
             tool_call_ordinal = 0
             parts: list[object] = []
             raw_stream = self._client(provider_name=provider_name, model_name=model_name).models.generate_content_stream(
@@ -508,6 +510,7 @@ class GoogleGenAIProvider:
                 for chunk in stream:
                     if abort_signal_cancelled(request):
                         break
+                    saw_chunks = True
                     observed_usage = GoogleWireCodec.usage(chunk)
                     if observed_usage is not None:
                         latest_usage = observed_usage
@@ -520,6 +523,8 @@ class GoogleGenAIProvider:
                     if GoogleWireCodec.finish_reason_reported(candidate_finish):
                         raw_finish = candidate_finish
                     for stream_event in self._events_from_response(chunk, request, ordinal_offset=tool_call_ordinal):
+                        if (stream_event.kind == "delta" and bool(stream_event.text)) or stream_event.kind == "tool_call_end":
+                            emitted_output = True
                         yield stream_event
                         if stream_event.kind == "tool_call_end":
                             tool_call_ordinal += 1
@@ -527,6 +532,15 @@ class GoogleGenAIProvider:
                 yield from cancelled_events()
                 return
             if raw_finish is None:
+                if not saw_chunks:
+                    raise ProviderExecutionError(
+                        kind="provider_error",
+                        provider_name=provider_name,
+                        model_name=model_name,
+                        message="provider stream ended without a terminal finish_reason",
+                        retryable=True,
+                        details={"source": "stream", "reason": "missing_terminal_event"},
+                    )
                 if not saw_candidates:
                     raise ProviderExecutionError(
                         kind="provider_error",
@@ -541,7 +555,7 @@ class GoogleGenAIProvider:
                     provider_name=provider_name,
                     model_name=model_name,
                     message="provider stream ended without a terminal finish_reason",
-                    retryable=False,
+                    retryable=not emitted_output,
                     details={"source": "stream", "reason": "missing_terminal_event"},
                 )
             done_reason = GoogleWireCodec.done_reason(raw_finish)

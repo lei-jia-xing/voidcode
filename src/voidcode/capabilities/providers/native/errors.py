@@ -135,6 +135,13 @@ _CACHE_CONTROL_REJECTION = re.compile(
 )
 _EMPTY_OUTPUT_PATTERN = re.compile(r"\bthought-only response without final output\b", re.IGNORECASE)
 _THINKING_LOOP_PATTERN = re.compile(r"\bthinking[-_ ]loop\b", re.IGNORECASE)
+_TRANSIENT_ERROR_CODES = frozenset({"overloaded_error", "server_error"})
+_TRANSIENT_ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\boverloaded_error\b", re.IGNORECASE),
+    re.compile(r"\bstream\s+(?:was\s+)?interrupted\b", re.IGNORECASE),
+    re.compile(r"\bconnection\s+reset\b", re.IGNORECASE),
+    re.compile(r"\bserver_error\b", re.IGNORECASE),
+)
 
 
 def _retryable_for_kind(kind: ProviderErrorKind) -> bool | None:
@@ -234,10 +241,28 @@ def _is_terminal_client_status(status_code: int | None) -> bool:
     return status_code is not None and 400 <= status_code < 500 and status_code not in {408, 429}
 
 
+def _extract_error_type(payload: dict[str, Any]) -> str | None:
+    error_obj = payload.get("error")
+    if isinstance(error_obj, dict):
+        nested_type = error_obj.get("type")
+        if isinstance(nested_type, str) and nested_type.strip():
+            return nested_type
+    return None
+
+
+def _is_transient_stream_error(*, code: str | None, error_type: str | None, message: str) -> bool:
+    if code is not None and code.strip().lower() in _TRANSIENT_ERROR_CODES:
+        return True
+    if error_type is not None and error_type.strip().lower() in _TRANSIENT_ERROR_CODES:
+        return True
+    return any(p.search(message) for p in _TRANSIENT_ERROR_PATTERNS)
+
+
 def parse_provider_error(payload: dict[str, Any], *, source: ProviderErrorSource = "api") -> ParsedProviderError:
     message = _extract_error_message(payload) or f"provider {source} error"
     status_code = _extract_status_code(payload)
     code = _extract_error_code(payload)
+    error_type = _extract_error_type(payload)
     kind = _classify_api_error_kind(status_code=status_code, code=code, message=message)
     retryable = _retryable_for_kind(kind)
     if payload.get("network_failure") is True:
@@ -249,6 +274,9 @@ def parse_provider_error(payload: dict[str, Any], *, source: ProviderErrorSource
         retryable = True
     elif _is_terminal_client_status(status_code):
         retryable = False
+    elif status_code is None and kind == "provider_error" and _is_transient_stream_error(code=code, error_type=error_type, message=message):
+        # In-band HTTP 200 SSE errors carry no HTTP status; retry only known transient tokens/phrases.
+        retryable = True
     should_retry_verdict = _extract_should_retry(payload)
     if should_retry_verdict is not None and kind not in {"cancelled", "payload_rejected"}:
         retryable = should_retry_verdict

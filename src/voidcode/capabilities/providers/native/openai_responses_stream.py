@@ -37,13 +37,13 @@ class _FunctionCall:
         return "".join(self.fragments)
 
 
-def _stream_error(message: str, *, provider_name: str, model_name: str, reason: str) -> ProviderExecutionError:
+def _stream_error(message: str, *, provider_name: str, model_name: str, reason: str, retryable: bool = False) -> ProviderExecutionError:
     return ProviderExecutionError(
         kind="provider_error",
         provider_name=provider_name,
         model_name=model_name,
         message=message,
-        retryable=False,
+        retryable=retryable,
         details={"source": "stream", "reason": reason},
     )
 
@@ -223,6 +223,7 @@ def _drive_responses_stream(
     calls: dict[int, _FunctionCall] = {}
     text_parts: list[str] = []
     reasoning_parts: list[str] = []
+    emitted_output = False
     terminal_result: ProviderTurnResult | None = None
 
     for raw_event in iter_stream_with_timeout(
@@ -242,7 +243,37 @@ def _drive_responses_stream(
             event = stream_chunk_payload(raw_event)
         event_type = event.get("type")
         if event_type == "error":
-            raise TransportError({"message": event.get("message", "provider stream failed"), "error": event})
+            nested_error = event.get("error")
+            nested_mapping = nested_error if isinstance(nested_error, Mapping) else None
+            direct_message = event.get("message")
+            nested_message = nested_mapping.get("message") if nested_mapping is not None else None
+            if isinstance(direct_message, str) and direct_message.strip():
+                message = direct_message
+            elif isinstance(nested_message, str) and nested_message.strip():
+                message = nested_message
+            else:
+                message = "provider stream failed"
+            error_payload: dict[str, object] = {"message": message, "error": nested_mapping if nested_mapping is not None else event}
+            raw_status = event.get("status_code")
+            if raw_status is None and nested_mapping is not None:
+                raw_status = nested_mapping.get("status_code")
+            if raw_status is None:
+                raw_status = event.get("status")
+            if raw_status is None and nested_mapping is not None:
+                raw_status = nested_mapping.get("status")
+            if type(raw_status) is int:
+                error_payload["status_code"] = raw_status
+            elif isinstance(raw_status, str) and raw_status.isdigit():
+                error_payload["status_code"] = int(raw_status)
+            raw_code = event.get("code")
+            if not (isinstance(raw_code, str) and raw_code.strip()) and nested_mapping is not None:
+                raw_code = nested_mapping.get("code")
+            if isinstance(raw_code, str) and raw_code.strip():
+                error_payload["code"] = raw_code
+            headers = event.get("headers")
+            if isinstance(headers, Mapping):
+                error_payload["headers"] = dict(headers)
+            raise TransportError(error_payload)
         if event_type == "response.failed":
             response = event.get("response")
             if not isinstance(response, Mapping):
@@ -252,7 +283,14 @@ def _drive_responses_stream(
                     model_name=model_name,
                     reason="malformed_response",
                 )
-            parse_responses_response(response, request, provider_name=provider_name, model_name=model_name)
+            failed_payload = dict(response)
+            if failed_payload.get("status_code") is None:
+                event_status = event.get("status_code")
+                if type(event_status) is int:
+                    failed_payload["status_code"] = event_status
+                elif isinstance(event_status, str) and event_status.isdigit():
+                    failed_payload["status_code"] = int(event_status)
+            parse_responses_response(failed_payload, request, provider_name=provider_name, model_name=model_name)
             raise _stream_error("provider response failed", provider_name=provider_name, model_name=model_name, reason="provider_error")
         if event_type == "response.reasoning_summary_text.delta":
             delta = event.get("delta")
@@ -264,6 +302,7 @@ def _drive_responses_stream(
                     reason="malformed_reasoning_summary",
                 )
             if delta:
+                emitted_output = True
                 reasoning_parts.append(delta)
                 yield ProviderStreamEvent(kind="delta", channel="reasoning", text=delta, metadata={"source": "response.reasoning_summary_text.delta"})
             continue
@@ -277,6 +316,7 @@ def _drive_responses_stream(
                     reason="malformed_text_delta",
                 )
             if delta:
+                emitted_output = True
                 text_parts.append(delta)
                 yield ProviderStreamEvent(kind="delta", channel="text", text=delta)
             continue
@@ -297,6 +337,7 @@ def _drive_responses_stream(
             yield _start_event(call, reverse)
             if call.fragments:
                 initial = call.fragments.pop()
+                emitted_output = True
                 yield _delta_event(call, initial)
             continue
         if event_type == "response.function_call_arguments.delta":
@@ -311,6 +352,7 @@ def _drive_responses_stream(
                     reason="malformed_tool_call_delta",
                 )
             if delta:
+                emitted_output = True
                 yield _delta_event(call, delta)
             continue
         if event_type == "response.function_call_arguments.done":
@@ -325,13 +367,19 @@ def _drive_responses_stream(
                     reason="malformed_tool_call_completion",
                 )
             complete_item = {"type": "function_call", "id": call.item_id, "call_id": call.call_id, "name": call.name, "arguments": arguments}
-            yield from _finish_call(complete_item, index, calls, reverse, provider_name=provider_name, model_name=model_name)
+            for call_event in _finish_call(complete_item, index, calls, reverse, provider_name=provider_name, model_name=model_name):
+                if (call_event.kind == "tool_call_delta" and bool(call_event.arguments_delta)) or call_event.kind == "tool_call_end":
+                    emitted_output = True
+                yield call_event
             continue
         if event_type == "response.output_item.done":
             item = event.get("item")
             if isinstance(item, Mapping) and item.get("type") == "function_call":
                 index = _output_index(event.get("output_index"), provider_name=provider_name, model_name=model_name)
-                yield from _finish_call(item, index, calls, reverse, provider_name=provider_name, model_name=model_name)
+                for call_event in _finish_call(item, index, calls, reverse, provider_name=provider_name, model_name=model_name):
+                    if (call_event.kind == "tool_call_delta" and bool(call_event.arguments_delta)) or call_event.kind == "tool_call_end":
+                        emitted_output = True
+                    yield call_event
             continue
         if event_type in {"response.completed", "response.incomplete"}:
             response = event.get("response")
@@ -353,7 +401,10 @@ def _drive_responses_stream(
                 )
             for index, item in enumerate(output_items):
                 if isinstance(item, Mapping) and item.get("type") == "function_call":
-                    yield from _finish_call(item, index, calls, reverse, provider_name=provider_name, model_name=model_name)
+                    for call_event in _finish_call(item, index, calls, reverse, provider_name=provider_name, model_name=model_name):
+                        if (call_event.kind == "tool_call_delta" and bool(call_event.arguments_delta)) or call_event.kind == "tool_call_end":
+                            emitted_output = True
+                        yield call_event
             if "".join(text_parts) != (result.output or ""):
                 raise _stream_error(
                     "provider stream text did not match its terminal response",
@@ -376,6 +427,7 @@ def _drive_responses_stream(
             provider_name=provider_name,
             model_name=model_name,
             reason="missing_terminal_event",
+            retryable=not emitted_output,
         )
     metadata = dict(terminal_result.metadata or {})
     metadata["finish_reason_reported"] = terminal_result.finish_reason_reported
