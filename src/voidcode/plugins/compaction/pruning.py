@@ -14,6 +14,7 @@ from voidcode.sdk.tools import (
     ToolCall,
     ToolFailure,
     ToolOutput,
+    ToolSuccess,
     composite_ordered_text,
 )
 from voidcode.sdk.transcript import ContextRecord, TranscriptTool
@@ -26,10 +27,24 @@ DEFAULT_SHAKE_MIN_SAVINGS = 400
 _PLACEHOLDER_TOKENS = 16
 
 SUPERSEDED_READ_NOTICE = "[Superseded by a newer read of this file]"
+ELIDED_EMPTY_SEARCH_NOTICE = "[No matches]"
+ELIDED_NOOP_WAIT_NOTICE = "[No-op wait]"
 
 _OPENING_XML = re.compile(r"^<([a-z_-]+)(?:\s+[^>]*)?>$")
 _CLOSING_XML = re.compile(r"^</([a-z_-]+)>$")
 _PROTECTED_ARTIFACT_TOOLS = frozenset({"read", "read_resource", "search_resource", "grep"})
+_PROTECTED_URI_SCHEMES = ("artifact://", "skill://", "local://")
+_EMPTY_GREP_RE = re.compile(r"^Found 0 match\(es\) for .+ in .+$")
+_EMPTY_AST_GREP_RE = re.compile(r"^(?:Found 0 AST match\(es\)|Previewed 0 AST replacement\(s\)) in .+$")
+_EMPTY_FIND_LITERAL_RE = re.compile(r"^find \[no_hit\]: 0 literal location\(s\) for .+\nmodel calls: 0 \(grep only\)$")
+_EMPTY_FIND_FALLBACK_RE = re.compile(r"^find: no match for .+ \(keyword prescreen and literal grep both empty\)$")
+_EMPTY_FIND_AUTO_TEXT = "find [no_hit]: 0 verified location(s)\nmodel calls: 1"
+_NOOP_WAIT_TEXTS = frozenset(
+    {
+        "Nothing to wait for.",
+        "Delivered 0 child result(s); 0 current child run(s) remain pending.",
+    }
+)
 
 
 @dataclass(slots=True)
@@ -59,8 +74,17 @@ class ShakeReport:
 
 
 @dataclass(frozen=True, slots=True)
+class ElisionReport:
+    """Result of deterministic zero-LLM elision of empty search and no-op wait outputs."""
+
+    replacements: dict[int, str] = field(default_factory=dict)
+    elided_results: int = 0
+    tokens_saved: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class PrePruneSummary:
-    """Combined zero-LLM pre-compaction pruning and shaking statistics."""
+    """Combined zero-LLM pre-compaction pruning, elision, and shaking statistics."""
 
     superseded_reads_pruned: int = 0
     cache_protected_skips: int = 0
@@ -69,6 +93,8 @@ class PrePruneSummary:
     estimated_tokens_saved: int = 0
     pruned_tokens_saved: int = 0
     shaken_tokens_saved: int = 0
+    elided_results: int = 0
+    elided_tokens_saved: int = 0
 
 
 def estimate_text_tokens(text: str) -> int:
@@ -409,32 +435,128 @@ def shake_records(
     )
 
 
+def _has_protected_uri_arg(call: ToolCall) -> bool:
+    for key in ("path", "uri"):
+        val = call.arguments.get(key)
+        if isinstance(val, str) and val.strip().startswith(_PROTECTED_URI_SCHEMES):
+            return True
+    return False
+
+
+def _useless_result_notice(record: ContextRecord) -> str | None:
+    """Return a short elision stub for clearly empty search or no-op wait successes."""
+    content = record.content
+    if not isinstance(content, TranscriptTool) or content.interrupted:
+        return None
+    result = content.result
+    if not isinstance(result, ToolSuccess):
+        return None
+    if is_protected_tool_record(record) or _has_protected_uri_arg(content.call):
+        return None
+    if result.coverage or result.changes or result.result_reference is not None:
+        return None
+    bounds = result.output.bounds
+    if bounds.truncated or bounds.partial or bounds.reference is not None:
+        return None
+    text = output_visible_text(result.output).strip()
+    if not text or any(scheme in text for scheme in _PROTECTED_URI_SCHEMES):
+        return None
+    tool_name = content.call.tool_name
+    if tool_name == "glob":
+        if text in ("No files found.", "No matching URIs on this page."):
+            return ELIDED_EMPTY_SEARCH_NOTICE
+    elif tool_name == "grep":
+        if "\n" not in text and _EMPTY_GREP_RE.fullmatch(text) is not None:
+            return ELIDED_EMPTY_SEARCH_NOTICE
+    elif tool_name == "ast_grep":
+        if "\n" not in text and _EMPTY_AST_GREP_RE.fullmatch(text) is not None:
+            return ELIDED_EMPTY_SEARCH_NOTICE
+    elif tool_name == "find":
+        if text == _EMPTY_FIND_AUTO_TEXT:
+            return ELIDED_EMPTY_SEARCH_NOTICE
+        if _EMPTY_FIND_LITERAL_RE.fullmatch(text) is not None:
+            return ELIDED_EMPTY_SEARCH_NOTICE
+        if "\n" not in text and _EMPTY_FIND_FALLBACK_RE.fullmatch(text) is not None:
+            return ELIDED_EMPTY_SEARCH_NOTICE
+    elif tool_name == "wait":
+        if text in _NOOP_WAIT_TEXTS:
+            return ELIDED_NOOP_WAIT_NOTICE
+    return None
+
+
+def elide_useless_tool_results(
+    records: Sequence[ContextRecord],
+    *,
+    all_records: Sequence[ContextRecord] | None = None,
+    skip_sequences: frozenset[int] = frozenset(),
+    protect_tokens: int = 0,
+) -> ElisionReport:
+    """Deterministically elide empty search and no-op wait ``ToolSuccess`` outputs outside the warm tail."""
+    target_records = tuple(records)
+    if not target_records:
+        return ElisionReport()
+    source = tuple(all_records) if all_records is not None else target_records
+    target_sequences = {record.sequence for record in target_records}
+
+    replacements: dict[int, str] = {}
+    elided_results = 0
+    tokens_saved = 0
+    suffix_tokens_after = 0
+
+    for record in reversed(source):
+        rec_tokens = estimate_record_tokens(record)
+        if record.sequence in target_sequences and record.sequence not in skip_sequences:
+            if protect_tokens <= 0 or suffix_tokens_after >= protect_tokens:
+                notice = _useless_result_notice(record)
+                if notice is not None:
+                    notice_tokens = estimate_text_tokens(notice)
+                    if rec_tokens > notice_tokens:
+                        replacements[record.sequence] = notice
+                        elided_results += 1
+                        tokens_saved += rec_tokens - notice_tokens
+        suffix_tokens_after += rec_tokens
+
+    return ElisionReport(
+        replacements=replacements,
+        elided_results=elided_results,
+        tokens_saved=tokens_saved,
+    )
+
+
 def prepare_summary_inputs(
     covered_records: Sequence[ContextRecord],
     *,
     all_records: Sequence[ContextRecord] | None = None,
     cache_warm_suffix_tokens: int | None = None,
 ) -> tuple[dict[int, str], PrePruneSummary]:
-    """Prune superseded reads and mechanically shake large blocks before ``model_query``."""
+    """Prune superseded reads, elide empty search/wait results, and shake large blocks before ``model_query``."""
     prune_report = prune_superseded_reads(
         covered_records,
         all_records=all_records,
         cache_warm_suffix_tokens=cache_warm_suffix_tokens,
     )
-    shake_report = shake_records(
+    elision_report = elide_useless_tool_results(
         covered_records,
+        all_records=all_records,
         skip_sequences=frozenset(prune_report.replacements),
         protect_tokens=0,
     )
-    merged = {**shake_report.replacements, **prune_report.replacements}
+    shake_report = shake_records(
+        covered_records,
+        skip_sequences=frozenset(prune_report.replacements) | frozenset(elision_report.replacements),
+        protect_tokens=0,
+    )
+    merged = {**shake_report.replacements, **elision_report.replacements, **prune_report.replacements}
     summary = PrePruneSummary(
         superseded_reads_pruned=prune_report.superseded_count,
         cache_protected_skips=prune_report.cache_protected_count,
         shaken_results=shake_report.shaken_results,
         shaken_blocks=shake_report.shaken_blocks,
-        estimated_tokens_saved=prune_report.tokens_saved + shake_report.tokens_saved,
+        estimated_tokens_saved=prune_report.tokens_saved + elision_report.tokens_saved + shake_report.tokens_saved,
         pruned_tokens_saved=prune_report.tokens_saved,
         shaken_tokens_saved=shake_report.tokens_saved,
+        elided_results=elision_report.elided_results,
+        elided_tokens_saved=elision_report.tokens_saved,
     )
     return merged, summary
 
@@ -445,10 +567,14 @@ __all__ = [
     "DEFAULT_SHAKE_MIN_SAVINGS",
     "DEFAULT_SHAKE_MIN_TOKENS",
     "DEFAULT_SHAKE_PROTECT_TOKENS",
+    "ELIDED_EMPTY_SEARCH_NOTICE",
+    "ELIDED_NOOP_WAIT_NOTICE",
     "SUPERSEDED_READ_NOTICE",
+    "ElisionReport",
     "PrePruneSummary",
     "PruneReport",
     "ShakeReport",
+    "elide_useless_tool_results",
     "estimate_record_tokens",
     "estimate_text_tokens",
     "is_artifact_recovery_read",

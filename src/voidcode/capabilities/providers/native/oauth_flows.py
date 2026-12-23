@@ -13,7 +13,7 @@ from collections.abc import Mapping
 
 from .credentials import Credential, CredentialStore, OAuthCredential
 from .oauth_anthropic import FLOW as _ANTHROPIC_FLOW
-from .oauth_common import OAuthFlowDef
+from .oauth_common import OAuthFlowDef, OAuthLoginError
 from .oauth_copilot import FLOW as _COPILOT_FLOW
 from .oauth_kimi import FLOW as _KIMI_FLOW
 from .oauth_openai_chatgpt import FLOW as _OPENAI_FLOW
@@ -66,6 +66,9 @@ def refresh_credential(
             return None
         if not force and not oauth_expired(current, now_ms=now_ms):
             return None
+        refresh_token = current.refresh
+        if not isinstance(refresh_token, str) or (not refresh_token.strip() and provider_id != _OPENROUTER_FLOW.provider_id):
+            raise OAuthLoginError(f"{provider_id} OAuth credential has no refresh token; run `voidcode auth login {provider_id}` to sign in again.")
         return flow.refresh(current)
 
     return store.modify(provider_id, _maybe_refresh)

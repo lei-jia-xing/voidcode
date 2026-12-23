@@ -23,7 +23,7 @@ from voidcode.sdk.provider import ProviderAbortSignal
 from ._elicitation import ElicitationBridge
 from ._prompts import prompt_result, validate_prompt_call
 from ._resources import resource_read_result
-from ._runtime import _CallAttempt, _ManagerState, _RunningMcpServer, _SurfaceChanged
+from ._runtime import _CallAttempt, _is_connection_dropped, _ManagerState, _RunningMcpServer, _SurfaceChanged
 from ._session import _validate_call_arguments_against_schema
 from ._validation import prompt_arguments, resource_uri
 from ._validation import prompt_name as validate_prompt_name
@@ -590,24 +590,35 @@ class _DispatchMixin(_ManagerState):
         process_services: ProcessServices | None,
         attempt: _CallAttempt,
     ) -> McpResourceReadResult:
-        running = await self._ensure_running_owned(
-            server_name=server_name,
-            workspace=workspace,
-            session_id=session_id,
-            process_services=process_services,
-        )
+        # Read-only resource reads reconnect once if the connection or stdio process drops.
+        retry = True
+        while True:
+            running = await self._ensure_running_owned(
+                server_name=server_name,
+                workspace=workspace,
+                session_id=session_id,
+                process_services=process_services,
+            )
 
-        def _read_remote(running=running):
-            return running.session.read_resource(uri)
+            def _read_remote(running=running):
+                return running.session.read_resource(uri)
 
-        result = await self._call_sdk_owned(
-            running,
-            stage=McpCallStage.RESOURCE,
-            method="resources/read",
-            operation=_read_remote,
-            attempt=attempt,
-            process_services=process_services,
-        )
+            try:
+                result = await self._call_sdk_owned(
+                    running,
+                    stage=McpCallStage.RESOURCE,
+                    method="resources/read",
+                    operation=_read_remote,
+                    attempt=attempt,
+                    process_services=process_services,
+                    suppress_failure_event_when=_is_connection_dropped if retry else None,
+                )
+                break
+            except McpCallError as exc:
+                if not retry or not _is_connection_dropped(exc.__cause__ or exc):
+                    raise
+                retry = False
+                await self._stop_running_server_owned(running.key, expected=running, process_services=process_services)
         try:
             return resource_read_result(result)
         except Exception as exc:
@@ -628,7 +639,9 @@ class _DispatchMixin(_ManagerState):
         process_services: ProcessServices | None,
         attempt: _CallAttempt,
     ) -> McpPromptResult:
-        for retry in range(2):
+        surface_retries = 0
+        reconnect_retry = True
+        while True:
             running = await self._ensure_running_owned(
                 server_name=server_name,
                 workspace=workspace,
@@ -644,6 +657,12 @@ class _DispatchMixin(_ManagerState):
                     session_id=session_id,
                     process_services=process_services,
                     attempt=_CallAttempt(),
+                )
+                running = await self._ensure_running_owned(
+                    server_name=server_name,
+                    workspace=workspace,
+                    session_id=session_id,
+                    process_services=process_services,
                 )
                 descriptor = self._prompt_descriptors_by_server.get(key, {}).get(prompt_name)
             if descriptor is None:
@@ -667,18 +686,24 @@ class _DispatchMixin(_ManagerState):
                     attempt=attempt,
                     process_services=process_services,
                     pre_send_guard=_guard_surface,
+                    suppress_failure_event_when=_is_connection_dropped if reconnect_retry else None,
                 )
             except _SurfaceChanged:
-                if retry == 0:
+                if surface_retries == 0:
+                    surface_retries += 1
                     continue
                 raise McpCallError(
                     f"MCP[{server_name}/{prompt_name}]: prompts changed repeatedly before dispatch; retry the operation",
                     boundary="pre_send",
                     request_may_have_started=False,
                 ) from None
+            except McpCallError as exc:
+                if not reconnect_retry or not _is_connection_dropped(exc.__cause__ or exc):
+                    raise
+                reconnect_retry = False
+                await self._stop_running_server_owned(running.key, expected=running, process_services=process_services)
+                continue
             break
-        else:
-            raise AssertionError("prompt dispatch retry loop must return or raise")
         if isinstance(result, InputRequiredResult):
             raise McpCallError(
                 f"MCP[{server_name}/{prompt_name}]: prompts/get requires unsupported client input",

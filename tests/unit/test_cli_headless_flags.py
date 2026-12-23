@@ -1,0 +1,289 @@
+"""Unit tests for headless ``voidcode run`` flags: ``--approval-mode``, ``--ephemeral``, ``--bare``, and parked waiting exits."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from typing import get_args
+
+import pytest
+
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server
+from tests.provider_loopback import openai_response
+from voidcode import cli
+from voidcode._cli_schema import CLI_SPEC
+from voidcode._paths import state_directory
+from voidcode.bootstrap import APPROVAL_MODES, BARE_DISABLED_PLUGIN_IDS, open_core
+from voidcode.config import CONFIG_FILE_NAME, PolicyConfig, dumps_toml
+from voidcode.core.engine import CoreResult
+from voidcode.core.storage.store import SessionStatus
+
+
+def _write_config(
+    workspace: Path,
+    port: int,
+    *,
+    approval_mode: str = "ask",
+    enable_customizations: bool = False,
+) -> str:
+    plugins = bundled_plugin_config()
+    plugins["providers"] = {"enabled": True}
+    plugins["files"] = {"enabled": True}
+    plugins["exec"] = {"enabled": True}
+    if enable_customizations:
+        for plugin_id in BARE_DISABLED_PLUGIN_IDS:
+            plugins[plugin_id] = {"enabled": True}
+    cfg = {
+        "schema_version": 1,
+        "model": {"model": "endpoint/test-model"},
+        "policy": {"approval_mode": approval_mode, "read_only": False},
+        "providers": {"endpoint": {"api_key": "k", "base_url": f"http://127.0.0.1:{port}/v1"}},
+        "plugins": plugins,
+    }
+    text = dumps_toml(cfg)
+    (workspace / CONFIG_FILE_NAME).write_text(text, encoding="utf-8")
+    return text
+
+
+def _run_main(*arguments: str) -> tuple[int, str, str]:
+    stdout = StringIO()
+    stderr = StringIO()
+    try:
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            code = cli.main(list(arguments))
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+def _tool_turn(call_id: str, name: str, arguments: dict[str, object]) -> dict[str, object]:
+    return openai_response(
+        message={
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(arguments)},
+                }
+            ],
+        },
+        finish="tool_calls",
+    )
+
+
+class _FailOnReadStdin:
+    """Non-TTY stdin guard that fails immediately if any code tries to read interactively."""
+
+    def isatty(self) -> bool:
+        return False
+
+    def read(self, _size: int = -1) -> str:
+        raise AssertionError("headless run must not read stdin when PROMPT is provided")
+
+    def readline(self, _size: int = -1) -> str:
+        raise AssertionError("headless run must not read stdin when PROMPT is provided")
+
+
+def test_approval_mode_choices_match_policy_config_and_reject_unknown() -> None:
+    expected = get_args(PolicyConfig.model_fields["approval_mode"].annotation)
+    assert APPROVAL_MODES == expected
+    run_spec = next(cmd for cmd in CLI_SPEC.subcommands if cmd.name == "run")
+    approval_opt = next(opt for opt in run_spec.options if "--approval-mode" in opt.flags)
+    assert approval_opt.choices == expected
+
+    code, _stdout, stderr = _run_main("run", "--approval-mode", "auto", "hi")
+    assert code == 2
+    assert "invalid choice" in stderr
+
+
+def test_ephemeral_rejects_conflicting_flags_and_workspace_tmpdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    state = tmp_path / "state"
+
+    for extra_args in (
+        ("--session", "s1"),
+        ("--continue",),
+        ("--state-dir", str(state)),
+    ):
+        code, _stdout, stderr = _run_main("-C", str(workspace), "run", "--ephemeral", *extra_args, "hi")
+        assert code == 2, (extra_args, stderr)
+        assert "--ephemeral cannot be used with" in stderr
+
+    inside_tmp = workspace / "tmp-inside"
+    inside_tmp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(inside_tmp))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    code, stdout, _stderr = _run_main("-C", str(workspace), "run", "--ephemeral", "hi")
+    assert code == 1
+    payload = json.loads(stdout)
+    assert "outside the workspace" in payload["error"]
+    assert list(inside_tmp.iterdir()) == []
+
+
+def test_ephemeral_runs_in_temp_state_dir_and_cleans_up_on_success_and_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    xdg_state = tmp_path / "xdg-state"
+    ephemeral_root = tmp_path / "ephemeral-root"
+    ephemeral_root.mkdir()
+    monkeypatch.setenv("XDG_STATE_HOME", str(xdg_state))
+    monkeypatch.setenv("TMPDIR", str(ephemeral_root))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+
+    with loopback_server([openai_response(message={"role": "assistant", "content": "ephemeral ok"}, finish="stop")]) as server:
+        _write_config(workspace, server.server_port, approval_mode="ask")
+        code, stdout, stderr = _run_main("-C", str(workspace), "run", "--ephemeral", "say hi")
+        assert code == 0, (stdout, stderr)
+        payload = json.loads(stdout)
+        assert payload["status"] == "completed"
+        assert payload["output"] == "ephemeral ok"
+
+    assert list(ephemeral_root.iterdir()) == []
+    assert not state_directory(workspace).exists()
+
+    # Error exit still cleans up the temporary directory.
+    (workspace / CONFIG_FILE_NAME).write_text("[broken", encoding="utf-8")
+    code_err, stdout_err, _stderr_err = _run_main("-C", str(workspace), "run", "--ephemeral", "say hi")
+    assert code_err == 1
+    assert json.loads(stdout_err)["status"] == "failed"
+    assert list(ephemeral_root.iterdir()) == []
+
+
+def test_approval_mode_overrides_config_without_mutating_toml_and_refuses_recorded_mismatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    state = tmp_path / "state"
+    ephemeral_root = tmp_path / "ephemeral-root"
+    ephemeral_root.mkdir()
+    monkeypatch.setenv("TMPDIR", str(ephemeral_root))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+
+    turn = 0
+
+    def handler(payload: dict[str, object], _idx: int) -> dict[str, object]:
+        nonlocal turn
+        turn += 1
+        if turn == 1:
+            return _tool_turn("w1", "write", {"path": "ci.txt", "content": "written\n"})
+        return openai_response(message={"role": "assistant", "content": "wrote ci.txt"}, finish="stop")
+
+    with loopback_server([]) as server:
+        server.before_reply = handler
+        original_toml = _write_config(workspace, server.server_port, approval_mode="ask")
+
+        code, stdout, stderr = _run_main("-C", str(workspace), "run", "--ephemeral", "--approval-mode", "yolo", "write ci.txt")
+        assert code == 0, (stdout, stderr)
+        payload = json.loads(stdout)
+        assert payload["status"] == "completed"
+        assert (workspace / "ci.txt").read_text(encoding="utf-8") == "written\n"
+        assert (workspace / CONFIG_FILE_NAME).read_text(encoding="utf-8") == original_toml
+
+        # Matching an existing recorded revision succeeds; contradicting it fails visibly.
+        with open_core(workspace, state_dir=state) as core:
+            assert core.config.policy.approval_mode == "ask"
+        with open_core(workspace, state_dir=state, approval_mode="ask") as core:
+            assert core.config.policy.approval_mode == "ask"
+        with pytest.raises(ValueError, match="differs from the recorded revision"):
+            open_core(workspace, state_dir=state, approval_mode="yolo")
+        assert (workspace / CONFIG_FILE_NAME).read_text(encoding="utf-8") == original_toml
+
+
+def test_bare_disables_customization_plugins_and_discovery_without_mutating_toml(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    bare_state = tmp_path / "bare-state"
+    full_state = tmp_path / "full-state"
+
+    local_plugin = workspace / ".voidcode" / "plugins" / "local_probe"
+    local_plugin.mkdir(parents=True)
+    (local_plugin / "__init__.py").write_text(
+        "from voidcode.sdk.plugin import Plugin\ndef create_plugin(_config=None):\n    return Plugin()\n",
+        encoding="utf-8",
+    )
+
+    with loopback_server([]) as server:
+        original_toml = _write_config(workspace, server.server_port, approval_mode="yolo", enable_customizations=True)
+
+        with open_core(workspace, state_dir=bare_state, bare=True) as core:
+            admitted = core.plugin_runtime.plugin_ids
+            for plugin_id in BARE_DISABLED_PLUGIN_IDS:
+                assert plugin_id not in admitted
+            assert "local_probe" not in admitted
+            assert "files" in admitted
+            assert "exec" in admitted
+            assert "providers" in admitted
+        assert (workspace / CONFIG_FILE_NAME).read_text(encoding="utf-8") == original_toml
+
+        # Reopening an existing state dir whose revision already admits customization plugins refuses visibly.
+        with open_core(workspace, state_dir=full_state) as core:
+            assert {"hooks", "skills", "mcp", "local_probe"} <= set(core.plugin_runtime.plugin_ids)
+        with pytest.raises(ValueError, match="--bare requires a fresh state directory"):
+            open_core(workspace, state_dir=full_state, bare=True)
+
+
+def test_nontty_run_parked_on_approval_or_ask_exits_nonzero_without_reading_stdin(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    state = tmp_path / "state"
+    ephemeral_root = tmp_path / "ephemeral-root"
+    ephemeral_root.mkdir()
+    monkeypatch.setattr(sys, "stdin", _FailOnReadStdin())
+    monkeypatch.setenv("TMPDIR", str(ephemeral_root))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+
+    with loopback_server([_tool_turn("w1", "write", {"path": "blocked.txt", "content": "no\n"})]) as server:
+        _write_config(workspace, server.server_port, approval_mode="ask")
+
+        # Default piped JSON mode exits 2 with valid JSON on stdout and resume command on stderr.
+        code_json, stdout_json, stderr_json = _run_main("-C", str(workspace), "--state-dir", str(state), "run", "write file")
+        assert code_json == 2, (stdout_json, stderr_json)
+        payload = json.loads(stdout_json)
+        assert payload["status"] == "waiting"
+        assert payload["pending_approval"] is not None
+        assert "voidcode resume" in stderr_json
+        assert "--approval-request-id" in stderr_json
+        assert not (workspace / "blocked.txt").exists()
+
+    # Ephemeral waiting run also exits 2, warns that temp state is deleted, and cleans up.
+    with loopback_server([_tool_turn("w2", "write", {"path": "blocked.txt", "content": "no\n"})]) as server:
+        _write_config(workspace, server.server_port, approval_mode="ask")
+        code_eph, stdout_eph, stderr_eph = _run_main("-C", str(workspace), "run", "--ephemeral", "write file")
+        assert code_eph == 2, (stdout_eph, stderr_eph)
+        assert json.loads(stdout_eph)["status"] == "waiting"
+        assert "--ephemeral" in stderr_eph
+        assert "--approval-mode" in stderr_eph
+    assert list(ephemeral_root.iterdir()) == []
+
+    # Nested pending_ask.request.request_id produces an actionable answer-ask hint in both JSON and text modes.
+    from voidcode._cli_commands import _emit_waiting_notice
+
+    parked_ask = CoreResult(
+        session_id="sess-ask",
+        run_id="run-ask",
+        revision_id="rev-ask",
+        status=SessionStatus.WAITING,
+        pending_ask={"request": {"request_id": "ask-123"}},
+    )
+    err_buf = StringIO()
+    with redirect_stderr(err_buf):
+        _emit_waiting_notice(parked_ask, mode="text", quiet=False, ephemeral=False)
+    assert "voidcode rpc answer-ask sess-ask ask-123" in err_buf.getvalue()
+    assert "--expected-revision rev-ask" in err_buf.getvalue()

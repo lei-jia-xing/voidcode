@@ -431,7 +431,7 @@ def test_busy_gate_matrix_over_real_cli(tmp_path: Path) -> None:
     }
     with _provider([_turn(call, output=None), _turn(output="resumed")]) as server:
         _configure(workspace, server, source, approval_mode="ask")
-        started = _cli(workspace, state, "run", "write a file", "--session", "busy-1")
+        started = _cli(workspace, state, "run", "write a file", "--session", "busy-1", code=2)
         assert started["status"] == "waiting", started
         # Non-gated command still executes and preserves the waiting checkpoint.
         ok = _cli(workspace, state, "rpc", "invoke", "busy-1", "hello_set", "--arguments", '{"greeting": "during-wait"}')

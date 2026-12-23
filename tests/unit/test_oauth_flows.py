@@ -15,7 +15,15 @@ from pathlib import Path
 import pytest
 
 from voidcode.auth_store import AuthStore
-from voidcode.capabilities.providers.native import oauth_anthropic, oauth_copilot, oauth_kimi, oauth_openai_chatgpt, oauth_openrouter, oauth_xai
+from voidcode.capabilities.providers.native import (
+    oauth_anthropic,
+    oauth_common,
+    oauth_copilot,
+    oauth_kimi,
+    oauth_openai_chatgpt,
+    oauth_openrouter,
+    oauth_xai,
+)
 from voidcode.capabilities.providers.native.credentials import OAuthCredential
 from voidcode.capabilities.providers.native.oauth_common import (
     LoginOptions,
@@ -27,7 +35,7 @@ from voidcode.capabilities.providers.native.oauth_common import (
     generate_pkce,
     poll_device_flow,
 )
-from voidcode.capabilities.providers.native.oauth_flows import refresh_stored_credentials
+from voidcode.capabilities.providers.native.oauth_flows import refresh_credential, refresh_stored_credentials
 
 
 class FakeInteraction:
@@ -359,3 +367,107 @@ def test_anthropic_config_carries_auth_header() -> None:
     assert configs is not None
     entry = configs.entry("kimi-code")
     assert entry is not None and entry.auth_header == "Authorization"
+
+
+@pytest.mark.parametrize("bad_refresh", [None, "", "   "])
+def test_refresh_credential_missing_refresh_token_fails_visibly(bad_refresh: object) -> None:
+    cred = OAuthCredential(access="acc-only", refresh="placeholder", expires=1)
+    object.__setattr__(cred, "refresh", bad_refresh)
+
+    class _PinnedStore:
+        def read(self, provider_id: str) -> OAuthCredential | None:
+            _ = provider_id
+            return cred
+
+        def modify(self, provider_id: str, fn: Callable[[object], object]) -> object:
+            _ = provider_id
+            result = fn(cred)
+            raise AssertionError(f"modify should not commit when refresh token is missing: {result!r}")
+
+    with pytest.raises(OAuthLoginError, match="voidcode auth login xai"):
+        refresh_credential(_PinnedStore(), "xai", now_ms=10_000)  # ty: ignore[invalid-argument-type]
+
+
+def test_oauth_common_retries_429_and_5xx_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    from email.message import Message
+
+    sleeps = _no_sleep(monkeypatch)
+
+    def _http_error(url: str, code: int, body: bytes, *, retry_after: str | None = None) -> urllib.error.HTTPError:
+        headers = Message()
+        if retry_after is not None:
+            headers["Retry-After"] = retry_after
+        return urllib.error.HTTPError(url, code, f"HTTP {code}", headers, io.BytesIO(body))
+
+    class _OkResponse:
+        status = 200
+        headers: dict[str, str] = {}
+
+        def __enter__(self) -> _OkResponse:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b'{"access_token":"ok"}'
+
+    # 429 (with Retry-After) -> 503 (exponential fallback 1.0s) -> 200 succeeds.
+    outcomes: list[object] = [
+        _http_error("https://oauth.test/token", 429, b'{"error":"rate_limited"}', retry_after="2"),
+        _http_error("https://oauth.test/token", 503, b'{"error":"unavailable"}'),
+        _OkResponse(),
+    ]
+    calls = 0
+
+    def fake_urlopen(request: urllib.request.Request, timeout: float = 30.0) -> object:
+        nonlocal calls
+        _ = request, timeout
+        item = outcomes[calls]
+        calls += 1
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    status, body = oauth_common.http_form("https://oauth.test/token", {"grant_type": "refresh_token"})
+    assert status == 200
+    assert body == {"access_token": "ok"}
+    assert calls == 3
+    assert sleeps == [2.0, 1.0]
+
+    # 401/400/403 never retry and never sleep.
+    for non_retryable in (400, 401, 403):
+        sleeps.clear()
+        calls = 0
+        outcomes = [_http_error("https://oauth.test/token", non_retryable, b'{"error":"invalid_grant"}')]
+        status, body = oauth_common.http_form("https://oauth.test/token", {"grant_type": "refresh_token"})
+        assert status == non_retryable
+        assert body == {"error": "invalid_grant"}
+        assert calls == 1
+        assert sleeps == []
+
+    # Retry-After > cap stops immediately without sleeping.
+    sleeps.clear()
+    calls = 0
+    outcomes = [_http_error("https://oauth.test/token", 429, b'{"error":"slow_down"}', retry_after="60")]
+    status, body = oauth_common.http_form("https://oauth.test/token", {"grant_type": "refresh_token"})
+    assert status == 429
+    assert body == {"error": "slow_down"}
+    assert calls == 1
+    assert sleeps == []
+
+    # Sustained 500 exhausts after 3 attempts with exponential backoff [0.5, 1.0].
+    sleeps.clear()
+    calls = 0
+    outcomes = [
+        _http_error("https://oauth.test/token", 500, b'{"error":"boom"}'),
+        _http_error("https://oauth.test/token", 500, b'{"error":"boom"}'),
+        _http_error("https://oauth.test/token", 500, b'{"error":"boom"}'),
+    ]
+    status, body = oauth_common.http_get_json("https://oauth.test/userinfo")
+    assert status == 500
+    assert body == {"error": "boom"}
+    assert calls == 3
+    assert sleeps == [0.5, 1.0]

@@ -12,7 +12,9 @@ from __future__ import annotations
 import json
 import signal
 import sys
+import tempfile
 from collections.abc import Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
@@ -55,15 +57,24 @@ from ._paths import state_directory
 from .log_config import configure_logging, reset_logging
 
 if TYPE_CHECKING:
+    from .bootstrap import ApprovalMode
     from .config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName
     from .core.engine import Core
 
 
-def open_core(workspace: Path, *, state_dir: Path | None = None) -> Core:
+def open_core(
+    workspace: Path,
+    *,
+    state_dir: Path | None = None,
+    approval_mode: ApprovalMode | None = None,
+    bare: bool = False,
+) -> Core:
     """Keep core startup behind the CLI dispatch boundary."""
     from .bootstrap import open_core as bootstrap_core
 
-    return bootstrap_core(workspace, state_dir=state_dir)
+    if approval_mode is None and not bare:
+        return bootstrap_core(workspace, state_dir=state_dir)
+    return bootstrap_core(workspace, state_dir=state_dir, approval_mode=approval_mode, bare=bare)
 
 
 _ORIGINAL_OPEN_CORE = open_core
@@ -158,8 +169,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--server/--token/--session/--new-session are bare-client options, not subcommand flags")
     if args.command is None and args.tui_session_id is not None and tui_new_session:
         parser.error("--session and --new-session cannot be used together")
+    is_ephemeral = args.command == "run" and bool(getattr(args, "ephemeral", False))
+    run_approval_mode: ApprovalMode | None = getattr(args, "approval_mode", None) if args.command == "run" else None
+    run_bare = args.command == "run" and bool(getattr(args, "bare", False))
     if args.command == "run" and getattr(args, "continue_latest", False) and args.session_id is not None:
         parser.error("--session and --continue cannot be used together")
+    if is_ephemeral and args.session_id is not None:
+        parser.error("--ephemeral cannot be used with --session")
+    if is_ephemeral and getattr(args, "continue_latest", False):
+        parser.error("--ephemeral cannot be used with --continue")
+    if is_ephemeral and (root_args.state_dir is not None or getattr(args, "state_dir", None) is not None):
+        parser.error("--ephemeral cannot be used with --state-dir")
 
     if args.command == "completions":
         from ._cli_completions import render_completions
@@ -210,7 +230,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.command == "session" and args.session_command in ("show", "list", "search", "export", "archive", "unarchive", "prune-plan", "prune")
         )
         configure_logging(
-            state_dir=None if is_offline else bare_directory,
+            state_dir=None if (is_offline or is_ephemeral) else bare_directory,
             workspace=workspace,
             console_stderr=args.command is not None,
         )
@@ -349,7 +369,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                 json_output=(preference == "json"),
             )
             return 0
-        with open_core(workspace, state_dir=bare_directory) as core:
+        with ExitStack() as stack:
+            effective_state_dir = bare_directory
+            if is_ephemeral:
+                ephemeral_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="voidcode-ephemeral-"))).resolve()
+                if ephemeral_dir.is_relative_to(workspace):
+                    raise ValueError("ephemeral state directory (TMPDIR) must be outside the workspace writable by file tools")
+                effective_state_dir = ephemeral_dir
+            core = stack.enter_context(
+                open_core(workspace, state_dir=effective_state_dir, approval_mode=run_approval_mode, bare=run_bare)
+                if (run_approval_mode is not None or run_bare)
+                else open_core(workspace, state_dir=effective_state_dir)
+            )
             signals = tuple(sig for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)) if sig is not None)
             previous = {number: signal.signal(number, lambda *_: core.cancel("user signal")) for number in signals}
             try:

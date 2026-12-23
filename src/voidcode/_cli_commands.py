@@ -852,7 +852,52 @@ def _run_exit_code(result: CoreResult) -> int:
         return 1
     if result.status == "interrupted":
         return 1 if result.stop_cause == "limit_reached" else 130
+    if result.status == "waiting":
+        return 2
     return 0
+
+
+def _emit_waiting_notice(
+    result: CoreResult,
+    *,
+    mode: CliOutputMode,
+    quiet: bool,
+    ephemeral: bool,
+) -> None:
+    """Emit an actionable stderr notice when a run parks on approval or ask."""
+    if result.status != "waiting" or quiet:
+        return
+    if ephemeral:
+        print(
+            "Session ran with --ephemeral; its temporary state will be deleted on exit, so this parked request "
+            "cannot be resumed (pass --approval-mode write or --approval-mode yolo to avoid pausing).",
+            file=sys.stderr,
+        )
+        return
+    if mode == "json" and result.pending_approval is not None:
+        raw_req = result.pending_approval.get("request_id", result.pending_approval.get("approval_request_id"))
+        req_id = raw_req if isinstance(raw_req, str) else ""
+        call = result.pending_approval.get("call")
+        raw_tool = call.get("tool_name") if isinstance(call, Mapping) else result.pending_approval.get("tool_name")
+        tool_name = raw_tool if isinstance(raw_tool, str) else ""
+        if req_id:
+            print(
+                f"Approval needed{f' for {tool_name}' if tool_name else ''}: "
+                f"voidcode resume {result.session_id} --approval-request-id {req_id} --decision allow",
+                file=sys.stderr,
+            )
+    if result.pending_ask is not None:
+        raw_top = result.pending_ask.get("request_id")
+        nested = result.pending_ask.get("request")
+        nested_id = nested.get("request_id") if isinstance(nested, Mapping) else None
+        req_id = raw_top if isinstance(raw_top, str) and raw_top else (nested_id if isinstance(nested_id, str) else "")
+        # In text mode, render_run_result_human already prints top-level request_id,
+        # so emit here only for JSON mode or when request_id is nested under "request".
+        if req_id and (mode == "json" or not (isinstance(raw_top, str) and raw_top)):
+            print(
+                f"Ask parked: voidcode rpc answer-ask {result.session_id} {req_id} --values '{{...}}' --expected-revision {result.revision_id}",
+                file=sys.stderr,
+            )
 
 
 def _latest_session_from_core(core: Core) -> str:
@@ -877,6 +922,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
         if getattr(args, "continue_latest", False):
             target_session_id = getattr(args, "resolved_continue_session_id", None) or _latest_session_from_core(core)
 
+        is_ephemeral = bool(getattr(args, "ephemeral", False))
         t0 = time.perf_counter()
         if getattr(args, "stream_jsonl", False):
             result = _run_stream_jsonl(
@@ -888,6 +934,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 interaction=None,
                 images=images,
             )
+            _emit_waiting_notice(result, mode="json", quiet=quiet, ephemeral=is_ephemeral)
             return _run_exit_code(result)
 
         if mode == "text" and not quiet and hasattr(core, "events_after") and hasattr(core, "commit_generation"):
@@ -942,6 +989,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 print(stdout_text)
             if footer_text:
                 print(footer_text, file=sys.stderr)
+        _emit_waiting_notice(result, mode=mode, quiet=quiet, ephemeral=is_ephemeral)
         return _run_exit_code(result)
 
     if args.command == "resume":
@@ -957,6 +1005,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 print(stdout_text)
             if footer_text:
                 print(footer_text, file=sys.stderr)
+        _emit_waiting_notice(result, mode=mode, quiet=quiet, ephemeral=False)
         return _run_exit_code(result)
 
     if args.command == "session":

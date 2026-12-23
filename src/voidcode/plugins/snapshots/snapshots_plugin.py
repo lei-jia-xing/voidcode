@@ -369,7 +369,7 @@ class _SnapshotsOverviewCommand(PydanticCommand[NoArguments]):
     args_model = NoArguments
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="snapshots",
-        description="Inspect tracked workspace file snapshots and external command boundaries.",
+        description="Inspect tracked workspace file snapshots, external command boundaries, and restore files without rewinding conversation.",
         effects=frozenset({ToolEffect.READ}),
         entry=SlashEntry(path=("snapshots",)),
         busy_gate=False,
@@ -483,7 +483,7 @@ class _SnapshotsRestoreCommand(PydanticCommand[SnapshotRestoreArgs]):
     args_model = SnapshotRestoreArgs
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="snapshots.restore",
-        description="Restore tracked workspace files back to their pre-change snapshots.",
+        description="Restore tracked workspace files back to their pre-change snapshots without rewinding conversation history.",
         effects=frozenset({ToolEffect.WRITE}),
         entry=None,
         busy_gate=True,

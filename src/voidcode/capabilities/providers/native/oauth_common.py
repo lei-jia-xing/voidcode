@@ -15,6 +15,7 @@ import base64
 import hashlib
 import html
 import json
+import math
 import secrets
 import threading
 import time
@@ -105,6 +106,37 @@ def callback_host(options: LoginOptions) -> str:
 # ---------------------------------------------------------------------------
 
 
+_HTTP_MAX_ATTEMPTS = 3
+_HTTP_BASE_BACKOFF_SECONDS = 0.5
+_HTTP_MAX_RETRY_AFTER_SECONDS = 30.0
+
+
+def _parse_retry_after_seconds(raw: str | None) -> float | None:
+    """Parse numeric delta-seconds Retry-After headers; ignore missing or non-numeric values."""
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned:
+        return None
+    try:
+        seconds = float(cleaned)
+    except ValueError:
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return seconds
+
+
+def _decode_json_object(text: str) -> dict[str, object]:
+    if not text:
+        return {}
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
 def _request(
     method: str,
     url: str,
@@ -123,23 +155,32 @@ def _request(
         data = json.dumps(json_body).encode("utf-8")
         request_headers.setdefault("Content-Type", "application/json")
     request_headers.setdefault("Accept", "application/json")
-    request = urllib.request.Request(url, data=data, headers=request_headers, method=method)
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status = response.status
-            text = response.read().decode("utf-8-sig", errors="replace")
-    except urllib.error.HTTPError as exc:
-        status = exc.code
-        text = exc.read().decode("utf-8-sig", errors="replace")
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise OAuthLoginError(f"{method} {url} failed: {exc}") from exc
-    if not text:
-        return status, {}
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        return status, {}
-    return status, parsed if isinstance(parsed, dict) else {}
+    for attempt in range(1, _HTTP_MAX_ATTEMPTS + 1):
+        request = urllib.request.Request(url, data=data, headers=request_headers, method=method)
+        raw_retry_after: str | None = None
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                status = response.status
+                raw_retry_after = response.headers.get("Retry-After") if response.headers is not None else None
+                text = response.read().decode("utf-8-sig", errors="replace")
+        except urllib.error.HTTPError as exc:
+            with exc:
+                status = exc.code
+                raw_retry_after = exc.headers.get("Retry-After") if exc.headers is not None else None
+                text = exc.read().decode("utf-8-sig", errors="replace")
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise OAuthLoginError(f"{method} {url} failed: {exc}") from exc
+        parsed = _decode_json_object(text)
+        retryable = status == 429 or 500 <= status <= 599
+        if not retryable or attempt >= _HTTP_MAX_ATTEMPTS:
+            return status, parsed
+        retry_after = _parse_retry_after_seconds(raw_retry_after)
+        if retry_after is not None and retry_after > _HTTP_MAX_RETRY_AFTER_SECONDS:
+            return status, parsed
+        delay = retry_after if retry_after is not None else _HTTP_BASE_BACKOFF_SECONDS * (2 ** (attempt - 1))
+        if delay > 0:
+            time.sleep(delay)
+    raise AssertionError("unreachable")
 
 
 def http_form(

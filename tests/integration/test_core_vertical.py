@@ -95,7 +95,7 @@ def test_native_batch_prefix_survives_approval_restart(tmp_path: Path, decision:
     ]
     with _server(replies) as server:
         config = _configure(workspace, server, approval_mode="ask")
-        first = _cli(workspace, state, "run", "read and write", "--session", "approval-session")
+        first = _cli(workspace, state, "run", "read and write", "--session", "approval-session", code=2)
         assert first["status"] == "waiting"
         assert not (workspace / "derived.txt").exists()
         pending = first["pending_approval"]

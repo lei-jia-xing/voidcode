@@ -234,7 +234,7 @@ def test_renderers_timestamps_rewind_approval_trace_doctor_and_rpc() -> None:
     assert err_lim is not None and "--max-steps <N>" in err_lim
     assert _run_exit_code(CoreResult("s", "r", "rev", SessionStatus.INTERRUPTED, stop_cause="limit_reached")) == 1
     assert _run_exit_code(CoreResult("s", "r", "rev", SessionStatus.INTERRUPTED, stop_cause="user_stop")) == 130
-    assert _run_exit_code(CoreResult("s", "r", "rev", SessionStatus.WAITING)) == 0
+    assert _run_exit_code(CoreResult("s", "r", "rev", SessionStatus.WAITING)) == 2
 
     # P3: trace avoids duplicate run:run:
     trace_text = render_session_trace_human(

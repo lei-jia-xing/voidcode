@@ -84,15 +84,24 @@ def _is_connection_error(exc: BaseException) -> bool:
     return False
 
 
-def _is_discovery_connection_closed(exc: BaseException) -> bool:
-    """True when a discovery call failed because the connection was dropped.
+def _is_connection_dropped(exc: BaseException) -> bool:
+    """True when an operation failed because the transport or stdio process dropped."""
+    if isinstance(exc, BaseExceptionGroup):
+        exc = _flatten_exception_group(exc)
+    if _is_connection_error(exc):
+        return True
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, EOFError)):
+        return True
+    if isinstance(exc, ValueError):
+        message = str(exc)
+        if "service process" in message and "has exited" in message:
+            return True
+    return False
 
-    The streamable-http transport resolves an in-flight request with the SDK's
-    CONNECTION_CLOSED error (-32000) when the underlying connection dies (e.g.
-    a Cloudflare-flapped remote-http endpoint). That is transient, so the
-    runtime retries ``tools/list`` once with a fresh connection before failing.
-    """
-    return isinstance(exc, MCPError) and _is_connection_error(exc)
+
+def _is_discovery_connection_closed(exc: BaseException) -> bool:
+    """True when a read-only call failed because the connection was dropped."""
+    return _is_connection_dropped(exc)
 
 
 class _OwnedAsyncContext:
@@ -110,6 +119,7 @@ class _OwnedAsyncContext:
         self._exit_requested = asyncio.Event()
         self._exited_event = asyncio.Event()
         self._entered_ok = False
+        self._task: asyncio.Task[None] | None = None
         self._value: Any = None
         self._enter_error: BaseException | None = None
         self._exit_error: BaseException | None = None
@@ -120,9 +130,12 @@ class _OwnedAsyncContext:
         return self._entered_ok
 
     async def enter(self) -> Any:
-        asyncio.ensure_future(self._run())
+        self._task = asyncio.create_task(self._run())
         await self._entered_event.wait()
         if self._enter_error is not None:
+            with suppress(BaseException):
+                await self._task
+            self._task = None
             raise self._enter_error
         return self._value
 
@@ -153,9 +166,18 @@ class _OwnedAsyncContext:
             return None
         self._exit_requested.set()
         await self._exited_event.wait()
-        if self._exit_error is not None:
-            raise self._exit_error
-        return self._exit_result
+        task = self._task
+        self._task = None
+        if task is not None:
+            with suppress(BaseException):
+                await task
+        exit_result = self._exit_result
+        exit_error = self._exit_error
+        self._value = None
+        self._exit_result = None
+        if exit_error is not None:
+            raise exit_error
+        return exit_result
 
 
 class _RunningMcpServer:
@@ -477,6 +499,7 @@ class _ServerRuntimeMixin(_ManagerState):
         self._invalidated_tool_surfaces.add(key)
         self._invalidated_prompt_surfaces.add(key)
         self._running_servers.pop(key)
+        running.active_elicitation_bridge = None
         try:
             if timeout is None:
                 errors = await self._terminate_running_server_owned(running)
@@ -484,13 +507,20 @@ class _ServerRuntimeMixin(_ManagerState):
                 errors = await asyncio.wait_for(self._terminate_running_server_owned(running), timeout)
         except TimeoutError:
             errors = (f"teardown timed out after {timeout or 0.0:.1f}s",)
+            if running.transport is not None:
+                with suppress(BaseException):
+                    running.transport.close()
         except Exception as exc:
             errors = (f"teardown failed: {type(exc).__name__}: {exc}",)
+            if running.transport is not None:
+                with suppress(BaseException):
+                    running.transport.close()
         if running.process_id is not None and process_services is not None:
             try:
                 process_services.cancel_process(running.process_id)
             except Exception as exc:
                 errors = (*errors, f"process stop failed: {type(exc).__name__}: {exc}")
+        running.transport = None
         if errors:
             message = f"MCP[{key[1]}]: {'; '.join(errors)}"
             logger.warning("%s", message)

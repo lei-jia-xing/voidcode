@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from jsonschema import Draft202012Validator, SchemaError, ValidationError
 from mcp import ClientSession
-from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+from mcp.client.streamable_http import streamable_http_client
 from mcp.types import INVALID_PARAMS, ElicitRequestParams, ElicitResult, ErrorData, Implementation, PaginatedRequestParams, PaginatedResult, Tool
 from referencing.exceptions import Unresolvable
 
@@ -25,13 +25,14 @@ from voidcode.sdk.result_schema import schema_validator
 
 from ._auth import resolve_remote_http_headers
 from ._elicitation import PendingElicitation, elicit_params_to_ask
+from ._http import _Initial429RetryClient
 from ._prompts import prompt_descriptor
 from ._resources import resource_descriptor, resource_template_descriptor
 from ._runtime import (
     _CallAttempt,
     _flatten_exception_group,
+    _is_connection_dropped,
     _is_connection_error,
-    _is_discovery_connection_closed,
     _ManagerState,
     _OwnedAsyncContext,
     _RunningMcpServer,
@@ -107,9 +108,7 @@ async def _remote_http_transport(server_name: str, server_config: McpServerConfi
         headers=server_config.headers,
     )
     async with AsyncExitStack() as stack:
-        http_client = None
-        if headers is not None:
-            http_client = await stack.enter_async_context(create_mcp_http_client(headers=headers))
+        http_client = await stack.enter_async_context(_Initial429RetryClient(server_name=server_name, headers=headers))
         streams = await stack.enter_async_context(streamable_http_client(server_config.url, http_client=http_client))
         yield streams
 
@@ -469,6 +468,50 @@ class _SessionMixin(_ManagerState):
                 request_may_have_started=True,
             )
 
+    async def _list_with_reconnect_owned[Page: PaginatedResult, Item, Descriptor: _Descriptor](
+        self,
+        *,
+        server_name: str,
+        workspace: Path,
+        session_id: str,
+        process_services: ProcessServices | None,
+        attempt: _CallAttempt,
+        stage: McpCallStage,
+        method: Literal["tools/list", "resources/list", "resources/templates/list", "prompts/list"],
+        fetch_for: Callable[[_RunningMcpServer], _ListPage[Page]],
+        items: Callable[[Page], Sequence[Item]],
+        convert: Callable[[Item], Descriptor],
+        surface: _SurfaceKind | None = None,
+    ) -> tuple[_RunningMcpServer, dict[str, Descriptor], int]:
+        """Run paginated read-only discovery, reconnecting once if the connection drops."""
+        retry = True
+        while True:
+            running = await self._ensure_running_owned(
+                server_name=server_name,
+                workspace=workspace,
+                session_id=session_id,
+                process_services=process_services,
+            )
+            starting_epoch = 0 if surface is None else running.surface_epochs[surface]
+            try:
+                descriptors = await self._list_pages_owned(
+                    running,
+                    stage=stage,
+                    method=method,
+                    fetch=fetch_for(running),
+                    items=items,
+                    convert=convert,
+                    attempt=attempt,
+                    process_services=process_services,
+                    suppress_failure_event_when=_is_connection_dropped if retry else None,
+                )
+                return running, descriptors, starting_epoch
+            except ValueError as exc:
+                if not retry or not _is_connection_dropped(exc.__cause__ or exc):
+                    raise
+                retry = False
+                await self._stop_running_server_owned(running.key, expected=running, process_services=process_services)
+
     async def _list_tools_for_server_owned(
         self,
         *,
@@ -478,35 +521,19 @@ class _SessionMixin(_ManagerState):
         process_services: ProcessServices | None,
         attempt: _CallAttempt,
     ) -> tuple[McpToolDescriptor, ...]:
-        # Retry a dropped discovery connection once, starting again at the first page.
-        retry = True
-        while True:
-            running = await self._ensure_running_owned(
-                server_name=server_name,
-                workspace=workspace,
-                session_id=session_id,
-                process_services=process_services,
-            )
-            starting_epoch = running.surface_epochs["tools"]
-            try:
-                descriptors = await self._list_pages_owned(
-                    running,
-                    stage=McpCallStage.DISCOVERY,
-                    method="tools/list",
-                    fetch=running.session.list_tools,
-                    items=lambda page: page.tools,
-                    convert=lambda tool: self._descriptor_from_sdk_tool(server_name=server_name, tool=tool),
-                    attempt=attempt,
-                    process_services=process_services,
-                    suppress_failure_event_when=_is_discovery_connection_closed if retry else None,
-                )
-                break
-            except ValueError as exc:
-                if not retry or not _is_discovery_connection_closed(exc.__cause__ or exc):
-                    raise
-                retry = False
-                await self._stop_running_server_owned(running.key, expected=running, process_services=process_services)
-
+        running, descriptors, starting_epoch = await self._list_with_reconnect_owned(
+            server_name=server_name,
+            workspace=workspace,
+            session_id=session_id,
+            process_services=process_services,
+            attempt=attempt,
+            stage=McpCallStage.DISCOVERY,
+            method="tools/list",
+            fetch_for=lambda active: active.session.list_tools,
+            items=lambda page: page.tools,
+            convert=lambda tool: self._descriptor_from_sdk_tool(server_name=server_name, tool=tool),
+            surface="tools",
+        )
         self._check_discovery_epoch(running, "tools", starting_epoch)
         self._tool_descriptors_by_server[running.key] = descriptors
         self._invalidated_tool_surfaces.discard(running.key)
@@ -521,21 +548,17 @@ class _SessionMixin(_ManagerState):
         process_services: ProcessServices | None,
         attempt: _CallAttempt,
     ) -> tuple[McpResourceDescriptor, ...]:
-        running = await self._ensure_running_owned(
+        _running, descriptors, _starting_epoch = await self._list_with_reconnect_owned(
             server_name=server_name,
             workspace=workspace,
             session_id=session_id,
             process_services=process_services,
-        )
-        descriptors = await self._list_pages_owned(
-            running,
+            attempt=attempt,
             stage=McpCallStage.RESOURCE,
             method="resources/list",
-            fetch=running.session.list_resources,
+            fetch_for=lambda active: active.session.list_resources,
             items=lambda page: page.resources,
             convert=lambda item: resource_descriptor(server_name=server_name, resource=item),
-            attempt=attempt,
-            process_services=process_services,
         )
         return tuple(descriptors.values())
 
@@ -548,21 +571,17 @@ class _SessionMixin(_ManagerState):
         process_services: ProcessServices | None,
         attempt: _CallAttempt,
     ) -> tuple[McpResourceTemplateDescriptor, ...]:
-        running = await self._ensure_running_owned(
+        _running, descriptors, _starting_epoch = await self._list_with_reconnect_owned(
             server_name=server_name,
             workspace=workspace,
             session_id=session_id,
             process_services=process_services,
-        )
-        descriptors = await self._list_pages_owned(
-            running,
+            attempt=attempt,
             stage=McpCallStage.RESOURCE,
             method="resources/templates/list",
-            fetch=running.session.list_resource_templates,
+            fetch_for=lambda active: active.session.list_resource_templates,
             items=lambda page: page.resource_templates,
             convert=lambda item: resource_template_descriptor(server_name=server_name, template=item),
-            attempt=attempt,
-            process_services=process_services,
         )
         return tuple(descriptors.values())
 
@@ -575,22 +594,18 @@ class _SessionMixin(_ManagerState):
         process_services: ProcessServices | None,
         attempt: _CallAttempt,
     ) -> tuple[McpPromptDescriptor, ...]:
-        running = await self._ensure_running_owned(
+        running, descriptors, starting_epoch = await self._list_with_reconnect_owned(
             server_name=server_name,
             workspace=workspace,
             session_id=session_id,
             process_services=process_services,
-        )
-        starting_epoch = running.surface_epochs["prompts"]
-        descriptors = await self._list_pages_owned(
-            running,
+            attempt=attempt,
             stage=McpCallStage.PROMPT,
             method="prompts/list",
-            fetch=running.session.list_prompts,
+            fetch_for=lambda active: active.session.list_prompts,
             items=lambda page: page.prompts,
             convert=lambda item: prompt_descriptor(server_name=server_name, raw=item.model_dump(mode="json", by_alias=True, exclude_none=True)),
-            attempt=attempt,
-            process_services=process_services,
+            surface="prompts",
         )
         self._check_discovery_epoch(running, "prompts", starting_epoch)
         self._prompt_descriptors_by_server[running.key] = descriptors

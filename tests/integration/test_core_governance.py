@@ -2706,7 +2706,15 @@ def test_internal_session_effects_need_no_read_only_waiver_or_approval(tmp_path:
         assert goal_run["pending_approval"] is None, goal_run
         assert goal_run["output"] == "goal completed", goal_run
 
-        write_run = _cli(workspace, state, "run", "write a file", "--session", "session-effects-write")
+        write_run = _cli(
+            workspace,
+            state,
+            "run",
+            "write a file",
+            "--session",
+            "session-effects-write",
+            code=0 if policy == "read-only" else 2,
+        )
 
     with SqliteStore(state / "voidcode.db") as store:
         goal_state, _ = store.plugin_state("goal", "session", "session-effects-goal")

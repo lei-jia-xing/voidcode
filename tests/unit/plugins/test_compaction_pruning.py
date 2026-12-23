@@ -18,7 +18,10 @@ from voidcode.plugins.compaction.projection import (
     summary_prompt,
 )
 from voidcode.plugins.compaction.pruning import (
+    ELIDED_EMPTY_SEARCH_NOTICE,
+    ELIDED_NOOP_WAIT_NOTICE,
     SUPERSEDED_READ_NOTICE,
+    elide_useless_tool_results,
     is_artifact_recovery_read,
     prune_superseded_reads,
     shake_records,
@@ -28,8 +31,8 @@ from voidcode.sdk.codec import encode_provider_result, encode_tool_call, encode_
 from voidcode.sdk.hooks import UsageFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.provider import ProviderTokenUsage, ProviderTurnResult
-from voidcode.sdk.services import EventView
-from voidcode.sdk.tools import OutputBounds, TextOutput, ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.services import ArtifactReference, EventView
+from voidcode.sdk.tools import OutputBounds, ReadObservation, TextOutput, ToolCall, ToolFailure, ToolSuccess
 
 SESSION_ID = "sess-prune"
 RUN_ID = "run-1"
@@ -335,3 +338,136 @@ def test_max_wire_and_stored_estimate_prevents_adaptive_shrink_delay() -> None:
     compaction_observer(fact, _ctx(), services, config=CompactionConfig(keep_recent_tokens=0))
     assert len(services.projections) == 1
     assert estimate_stored_context_tokens(recs) >= 1
+
+
+def test_elide_useless_tool_results_handles_real_empty_outputs_and_preserves_protected_records() -> None:
+    def _tool_full(
+        sequence: int,
+        *,
+        batch_sequence: int,
+        call: ToolCall,
+        text: str,
+        error: str | None = None,
+        truncated: bool = False,
+        partial: bool = False,
+        coverage: tuple[ReadObservation, ...] = (),
+        reference: ArtifactReference | None = None,
+    ) -> EventView:
+        out = TextOutput(text, bounds=OutputBounds(truncated=truncated, partial=partial, reference=reference))
+        res = ToolSuccess(call.tool_name, out, coverage=coverage) if error is None else ToolFailure(call.tool_name, error, out)
+        return _event(
+            sequence,
+            "core.tool_completed",
+            {"batch_sequence": batch_sequence, "call": encode_tool_call(call), "result": encode_tool_result(res)},
+        )
+
+    glob_empty = ToolCall("glob", {"pattern": "*.rs"}, "g1")
+    grep_empty = ToolCall("grep", {"pattern": "needle"}, "g2")
+    find_empty = ToolCall("find", {"query": "missing helper"}, "f1")
+    find_auto_empty = ToolCall("find", {"query": "missing concept"}, "f2")
+    ast_empty = ToolCall("ast_grep", {"pattern": "foo()", "path": "src"}, "a1")
+    ast_preview_empty = ToolCall("ast_grep", {"pattern": "foo()", "rewrite": "bar()", "mode": "preview", "path": "src"}, "a2")
+    wait_nothing = ToolCall("wait", {}, "w1")
+    wait_zero = ToolCall("wait", {}, "w2")
+
+    grep_hit = ToolCall("grep", {"pattern": "hit"}, "k1")
+    grep_fail = ToolCall("grep", {"pattern": "bad"}, "k2")
+    grep_art_arg = ToolCall("grep", {"pattern": "needle", "path": "artifact://abc"}, "k3")
+    grep_skill_text = ToolCall("grep", {"pattern": "skill://guide", "path": "."}, "k4")
+    grep_local_text = ToolCall("grep", {"pattern": "local://plan.md", "path": "."}, "k5")
+    grep_cov = ToolCall("grep", {"pattern": "needle"}, "k6")
+    find_failed_prescreen = ToolCall("find", {"query": "x"}, "k7")
+    ast_warn = ToolCall("ast_grep", {"pattern": "foo(", "path": "src"}, "k8")
+    wait_pending = ToolCall("wait", {}, "k9")
+    grep_warm_tail = ToolCall("grep", {"pattern": "tail"}, "k10")
+
+    all_calls = (
+        glob_empty,
+        grep_empty,
+        find_empty,
+        find_auto_empty,
+        ast_empty,
+        ast_preview_empty,
+        wait_nothing,
+        wait_zero,
+        grep_hit,
+        grep_fail,
+        grep_art_arg,
+        grep_skill_text,
+        grep_local_text,
+        grep_cov,
+        find_failed_prescreen,
+        ast_warn,
+        wait_pending,
+        grep_warm_tail,
+    )
+    events = (
+        _event(1, "core.user_message", {"content": "search around"}),
+        _event(
+            2,
+            "core.provider_intent",
+            {"provider": "p", "model": "m", "request_window": {"message_characters": 10, "tool_schema_characters": 0, "tool_count": len(all_calls)}},
+        ),
+        _turn(3, calls=all_calls, input_tokens=9_000),
+        _tool_full(4, batch_sequence=3, call=glob_empty, text="No files found."),
+        _tool_full(5, batch_sequence=3, call=grep_empty, text="Found 0 match(es) for 'needle' in src/app"),
+        _tool_full(6, batch_sequence=3, call=find_empty, text="find: no match for 'missing helper' (keyword prescreen and literal grep both empty)"),
+        _tool_full(7, batch_sequence=3, call=find_auto_empty, text="find [no_hit]: 0 verified location(s)\nmodel calls: 1"),
+        _tool_full(8, batch_sequence=3, call=ast_empty, text="Found 0 AST match(es) in src/app"),
+        _tool_full(9, batch_sequence=3, call=ast_preview_empty, text="Previewed 0 AST replacement(s) in src/app"),
+        _tool_full(10, batch_sequence=3, call=wait_nothing, text="Nothing to wait for."),
+        _tool_full(11, batch_sequence=3, call=wait_zero, text="Delivered 0 child result(s); 0 current child run(s) remain pending."),
+        _tool_full(12, batch_sequence=3, call=grep_hit, text="Found 1 match(es) for 'hit' in src/app.py\nsrc/app.py:1:1: hit"),
+        _tool_full(13, batch_sequence=3, call=grep_fail, text="Found 0 match(es) for 'bad' in src", error="search failed"),
+        _tool_full(14, batch_sequence=3, call=grep_art_arg, text="Found 0 match(es) for 'needle' in artifact://abc"),
+        _tool_full(15, batch_sequence=3, call=grep_skill_text, text="Found 0 match(es) for 'skill://guide' in ."),
+        _tool_full(16, batch_sequence=3, call=grep_local_text, text="Found 0 match(es) for 'local://plan.md' in ."),
+        _tool_full(
+            17,
+            batch_sequence=3,
+            call=grep_cov,
+            text="Found 0 match(es) for 'needle' in src",
+            coverage=(ReadObservation("src/a.py", "a" * 64, (1, 1), 1, True, False),),
+        ),
+        _tool_full(
+            18,
+            batch_sequence=3,
+            call=find_failed_prescreen,
+            text="find: no match for 'x' (keyword prescreen failed for x and literal grep was empty)",
+        ),
+        _tool_full(
+            19,
+            batch_sequence=3,
+            call=ast_warn,
+            text=(
+                "Found 0 AST match(es) in src\nWarnings:\n- parse error\nNote: Parse errors occurred with 0 matches; this is not evidence of absence."
+            ),
+        ),
+        _tool_full(20, batch_sequence=3, call=wait_pending, text="Delivered 0 child result(s); 1 current child run(s) remain pending."),
+        _event(21, "core.user_message", {"content": "keep warm"}),
+        _tool_full(22, batch_sequence=3, call=grep_warm_tail, text="Found 0 match(es) for 'tail' in src/app"),
+    )
+    recs = _records(events)
+
+    report = elide_useless_tool_results(recs, protect_tokens=20)
+    assert set(report.replacements) == {4, 5, 6, 7, 8, 9, 10, 11}
+    for seq in (4, 5, 6, 7, 8, 9):
+        assert report.replacements[seq] == ELIDED_EMPTY_SEARCH_NOTICE
+    for seq in (10, 11):
+        assert report.replacements[seq] == ELIDED_NOOP_WAIT_NOTICE
+    assert report.elided_results == 8
+    assert report.tokens_saved > 0
+    assert 22 not in report.replacements  # warm tail protected
+
+    # plan_projection runs elision before model_query and reports it cleanly.
+    plan = plan_projection(recs, previous_covered_to_sequence=None, keep_recent_tokens=0, reached_end=True)
+    assert plan is not None
+    assert plan.pre_prune.elided_results >= 8
+    assert plan.pre_prune.elided_tokens_saved > 0
+    prompt = summary_prompt(plan)
+    assert ELIDED_EMPTY_SEARCH_NOTICE in prompt
+    assert ELIDED_NOOP_WAIT_NOTICE in prompt
+    assert "src/app.py:1:1: hit" in prompt
+    assert "search failed" in prompt
+    assert "parse error" in prompt
+    assert "1 current child run(s) remain pending." in prompt

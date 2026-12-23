@@ -11,6 +11,7 @@ from rich.color import ColorSystem
 
 from voidcode.sdk._client_common import (
     SessionRow,
+    SessionSearchHit,
     StreamEvent,
 )
 from voidcode.sdk._client_frames import SessionFrame
@@ -265,6 +266,10 @@ class StubClient:
         _ = (limit, include_archived)
         return []
 
+    def search_sessions(self, query: str, *, limit: int = 20, include_archived: bool = False) -> list[SessionSearchHit]:
+        _ = (query, limit, include_archived)
+        raise NotImplementedError("StubClient.search_sessions is not driven by this test")
+
     def run(self, session_id: str, spec: RunSpec) -> RunResult:
         raise NotImplementedError("StubClient.run is not driven by this test")
 
@@ -337,6 +342,8 @@ class StubClient:
         before_sequence: int | None = None,
         through_sequence: int | None = None,
         new_session_id: str | None = None,
+        carry_summary: bool = False,
+        branch_summary: str | None = None,
     ) -> RewindReceipt:
         raise NotImplementedError("StubClient.rewind is not driven by this test")
 

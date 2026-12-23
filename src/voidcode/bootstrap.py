@@ -10,7 +10,7 @@ from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 from uuid import uuid4
 
 from ._paths import state_directory as state_directory
@@ -81,6 +81,13 @@ OPTIONAL_BUNDLED_PLUGIN_IDS = (
     "sqlite",
     "ssh",
 )
+
+#: Valid policy approval modes (matches ``config.PolicyConfig.approval_mode``).
+type ApprovalMode = Literal["ask", "write", "yolo"]
+APPROVAL_MODES: Final[tuple[ApprovalMode, ...]] = ("ask", "write", "yolo")
+
+#: Bundled workspace customization plugins disabled under ``--bare``.
+BARE_DISABLED_PLUGIN_IDS: Final[tuple[str, ...]] = ("hooks", "skills", "mcp")
 
 #: One ``Requires-Dist`` entry's distribution name (specifier/extras/marker stripped).
 _REQUIREMENT_NAME = re.compile(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -359,9 +366,16 @@ def admit_live(
     revision_id: str | None = None,
     use_environment: bool = True,
     implicit_default_config: bool = False,
+    discover_plugins: bool = True,
 ) -> Admission:
     """Resolve every enabled configured plugin to a runtime input and build Admission."""
-    inputs = _plugin_inputs(config, workspace=workspace, bundled_sources=bundled_sources, use_environment=use_environment)
+    inputs = _plugin_inputs(
+        config,
+        workspace=workspace,
+        bundled_sources=bundled_sources,
+        use_environment=use_environment,
+        discover_plugins=discover_plugins,
+    )
     # The model/policy sections are built once and shared: the private snapshot owns the
     # credential-bearing record, the public payload carries the same values credential-free,
     # and Admission deep-copies each side into its own read-only snapshot.
@@ -531,12 +545,30 @@ def _sandbox_for(config: Config, workspace: Path, state_dir: Path, admission: Ad
     return NativeSandbox.configure(config.sandbox, protected)
 
 
+def _apply_run_overrides(config: Config, *, approval_mode: ApprovalMode | None, bare: bool) -> Config:
+    """Apply invocation-scoped policy/plugin overrides without modifying ``voidcode.toml``."""
+    updated = config
+    if approval_mode is not None:
+        if approval_mode not in APPROVAL_MODES:
+            raise ValueError(f"unsupported approval_mode: {approval_mode!r} (expected one of {', '.join(APPROVAL_MODES)})")
+        updated = updated.model_copy(update={"policy": updated.policy.model_copy(update={"approval_mode": approval_mode})})
+    if bare:
+        plugins = dict(updated.plugins)
+        for plugin_id in BARE_DISABLED_PLUGIN_IDS:
+            existing = plugins.get(plugin_id)
+            plugins[plugin_id] = existing.model_copy(update={"enabled": False}) if existing is not None else PluginEntry(enabled=False)
+        updated = updated.model_copy(update={"plugins": plugins})
+    return updated
+
+
 def open_core(
     workspace: Path,
     *,
     state_dir: Path | None = None,
     clock: Clock | None = None,
     auto_drain: bool = True,
+    approval_mode: ApprovalMode | None = None,
+    bare: bool = False,
 ) -> Core:
     workspace = workspace.resolve(strict=True)
     if not workspace.is_dir():
@@ -545,10 +577,18 @@ def open_core(
     if state_dir.is_relative_to(workspace):
         raise ValueError("state directory must be outside the workspace writable by file tools")
     with state_directory_lease(state_dir):
-        return _open_core(workspace, state_dir, clock=clock, auto_drain=auto_drain)
+        return _open_core(workspace, state_dir, clock=clock, auto_drain=auto_drain, approval_mode=approval_mode, bare=bare)
 
 
-def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, auto_drain: bool = True) -> Core:
+def _open_core(
+    workspace: Path,
+    state_dir: Path,
+    *,
+    clock: Clock | None = None,
+    auto_drain: bool = True,
+    approval_mode: ApprovalMode | None = None,
+    bare: bool = False,
+) -> Core:
     database = state_dir / DATABASE_FILENAME
 
     current_revision, current_payload, recorded_schema = inspect_existing_workspace(database, str(workspace))
@@ -559,17 +599,37 @@ def _open_core(workspace: Path, state_dir: Path, *, clock: Clock | None = None, 
     if current_revision is None:
         implicit_default = fresh_first_adoption and not config_file.exists()
         config = load_config(workspace, allow_missing=fresh_first_adoption)
+        config = _apply_run_overrides(config, approval_mode=approval_mode, bare=bare)
         admission = admit_live(
             config,
             workspace=workspace,
             bundled_sources=bundled_sources(),
             implicit_default_config=implicit_default,
+            discover_plugins=not bare,
         )
     else:
         if current_payload is None or recorded_schema is None:
             raise ValueError(f"workspace revision {current_revision} disappeared from the database")
         snapshot = snapshots.load(current_revision)
         config = config_from_snapshot(snapshot)
+        if approval_mode is not None:
+            if approval_mode not in APPROVAL_MODES:
+                raise ValueError(f"unsupported approval_mode: {approval_mode!r} (expected one of {', '.join(APPROVAL_MODES)})")
+            if config.policy.approval_mode != approval_mode:
+                raise ValueError(
+                    f"--approval-mode {approval_mode!r} differs from the recorded revision's "
+                    f"approval_mode ({config.policy.approval_mode!r}); use --ephemeral or a fresh --state-dir, "
+                    "or update voidcode.toml and run reload"
+                )
+        if bare:
+            recorded = _recorded_plugins(current_payload, snapshot)
+            discovered = discover_plugin_entries(workspace)
+            conflicts = sorted((recorded & frozenset(BARE_DISABLED_PLUGIN_IDS)) | (recorded & frozenset(discovered)))
+            if conflicts:
+                raise ValueError(
+                    f"--bare requires a fresh state directory (use --ephemeral or a clean --state-dir); "
+                    f"existing revision already admits: {', '.join(conflicts)}"
+                )
         admission = restore_admission(
             current_payload,
             snapshot,
