@@ -7,15 +7,19 @@ import json
 import random
 import tempfile
 import time
-from collections.abc import Iterator, Sequence
+from collections import Counter
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from voidcode.sdk.trace import TraceSpan
 
 from ._edit_arms import write_eval_arm_plugin
 from .ledger import EvalLedger, EvalRunRecord, ExperimentSummary
+
+if TYPE_CHECKING:
+    from voidcode.core.storage.event_stream import StoredEvent
 
 EditArm = Literal["edit", "range_edit", "range_edit_numbered", "snapshot_tag", "apply_patch"]
 
@@ -61,7 +65,7 @@ class EditCase:
     """One deterministic seeded edit fixture with verifiable expected target text."""
 
     case_id: str
-    category: EditCategory
+    category: str
     language: Literal["python", "typescript"]
     rel_path: str
     initial_content: str
@@ -229,10 +233,44 @@ def verify_edit_case(workspace: Path, case: EditCase) -> tuple[bool, str | None]
     target = workspace / case.rel_path
     if not target.is_file():
         return False, "target_missing"
-    actual = target.read_text(encoding="utf-8")
-    if actual == case.expected_content:
+    if target.read_bytes() == case.expected_content.encode("utf-8"):
         return True, None
     return False, "content_mismatch"
+
+
+def _hunk_lines(text: str) -> list[str]:
+    """Split hunk text into lines independent of LF/CRLF/CR terminators."""
+    return text.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n").split("\n")
+
+
+def _extract_error_kinds(
+    events: Sequence[StoredEvent],
+    *,
+    run_status: str,
+    passed: bool,
+) -> dict[str, int]:
+    """Count structured tool failure reasons from committed `core.tool_completed` events."""
+    counts: Counter[str] = Counter()
+    for event in events:
+        result = event.payload.get("result")
+        if not isinstance(result, Mapping) or result.get("status") != "error":
+            continue
+        label: str | None = None
+        diagnostics = result.get("diagnostics")
+        if isinstance(diagnostics, Mapping):
+            details = diagnostics.get("details")
+            if isinstance(details, Mapping):
+                reason = details.get("reason")
+                if isinstance(reason, str) and reason.strip():
+                    label = reason.strip()
+            if label is None:
+                kind = diagnostics.get("kind")
+                if isinstance(kind, str) and kind.strip():
+                    label = kind.strip()
+        counts[label or "tool_error"] += 1
+    if not passed and run_status != "completed":
+        counts[f"run_{run_status}"] += 1
+    return dict(counts.most_common())
 
 
 def _iter_spans(spans: Sequence[TraceSpan]) -> Iterator[TraceSpan]:
@@ -277,7 +315,7 @@ def _oracle_steps(case: EditCase, arm: EditArm) -> list[dict[str, object]]:
         lines = [f"[{case.rel_path}#{tag}]"]
         for hunk in case.oracle_hunks:
             lines.append(f"PUT {hunk.start_line}.={hunk.end_line}:")
-            for new_line in hunk.new_string.removesuffix("\n").split("\n"):
+            for new_line in _hunk_lines(hunk.new_string):
                 lines.append(f"+{new_line}")
         return [
             {"tool": "tagged_read", "arguments": {"path": case.rel_path}},
@@ -288,9 +326,9 @@ def _oracle_steps(case: EditCase, arm: EditArm) -> list[dict[str, object]]:
         patch_lines = ["*** Begin Patch", f"*** Update File: {case.rel_path}"]
         for hunk in case.oracle_hunks:
             patch_lines.append("@@")
-            for old_line in hunk.old_string.removesuffix("\n").split("\n"):
+            for old_line in _hunk_lines(hunk.old_string):
                 patch_lines.append(f"-{old_line}")
-            for new_line in hunk.new_string.removesuffix("\n").split("\n"):
+            for new_line in _hunk_lines(hunk.new_string):
                 patch_lines.append(f"+{new_line}")
         patch_lines.append("*** End Patch")
         return [
@@ -319,7 +357,7 @@ def _oracle_steps(case: EditCase, arm: EditArm) -> list[dict[str, object]]:
                 "path": case.rel_path,
                 "startLine": hunk.start_line,
                 "endLine": hunk.end_line,
-                "newText": hunk.new_string.rstrip("\n"),
+                "newText": hunk.new_string.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n"),
             }
             for hunk in case.oracle_hunks
         ]
@@ -386,6 +424,7 @@ def _record_core_trial(
     ws: Path,
     case: EditCase,
     session_id: str,
+    trial_index: int,
     run_status: str,
     run_error: str | None,
     usage_turn_count: int,
@@ -397,10 +436,12 @@ def _record_core_trial(
     spans: Sequence[TraceSpan],
     span_count: int,
     truncated_results: int,
+    tool_events: Sequence[StoredEvent],
     elapsed_ms: int,
 ) -> None:
     passed, verify_err = verify_edit_case(ws, case)
     failed_tools = sum(1 for span in _iter_spans(spans) if span.kind == "tool" and span.status == "failed")
+    error_kinds = _extract_error_kinds(tool_events, run_status=run_status, passed=passed)
     if passed:
         failure_reason = None
     elif run_error:
@@ -422,6 +463,10 @@ def _record_core_trial(
             cost_usd=usage_total_cost_usd or 0.0,
             elapsed_ms=elapsed_ms,
             failure_reason=failure_reason,
+            trial_index=trial_index,
+            first_pass_ok=passed and failed_tools == 0,
+            has_unknown_usage=usage_has_unknown,
+            error_kinds=error_kinds,
             metrics={
                 "hunks": len(case.oracle_hunks),
                 "language": case.language,
@@ -442,18 +487,28 @@ def run_edit_oracle_bench(
     seed: int = 42,
     count_per_category: int = 1,
     categories: Sequence[EditCategory] = ALL_EDIT_CATEGORIES,
+    trials: int = 1,
+    cases: Sequence[EditCase] | None = None,
+    suite: str = "edit",
+    arm_label: str | None = None,
 ) -> ExperimentSummary:
     """Offline deterministic verification of edit arms through real ``open_core``."""
     from voidcode.bootstrap import open_core
     from voidcode.config import dumps_toml
 
-    cases = generate_edit_cases(seed=seed, count_per_category=count_per_category, categories=categories)
+    if trials < 1:
+        raise ValueError("trials must be >= 1")
+    selected_cases = (
+        tuple(cases) if cases is not None else generate_edit_cases(seed=seed, count_per_category=count_per_category, categories=categories)
+    )
+    categories_meta = list(dict.fromkeys(case.category for case in selected_cases)) if cases is not None else list(categories)
     exp_id = ledger.create_experiment(
-        suite="edit",
-        arm=f"oracle-{arm}",
+        suite=suite,
+        arm=arm_label or f"oracle-{arm}",
         model="offline/oracle",
         seed=seed,
-        metadata={"count_per_category": count_per_category, "categories": list(categories)},
+        trials=trials,
+        metadata={"count_per_category": count_per_category, "categories": categories_meta},
     )
 
     with tempfile.TemporaryDirectory(prefix="voidcode-edit-eval-") as tmp:
@@ -482,37 +537,43 @@ def run_edit_oracle_bench(
         )
 
         with open_core(ws, state_dir=state) as core:
-            for case in cases:
-                t0 = time.perf_counter()
-                target = ws / case.rel_path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(case.initial_content, encoding="utf-8")
-                plan_path.write_text(json.dumps({"case_id": case.case_id, "steps": _oracle_steps(case, arm)}), encoding="utf-8")
+            for case in selected_cases:
+                oracle_steps = _oracle_steps(case, arm)
+                for trial_index in range(trials):
+                    t0 = time.perf_counter()
+                    target = ws / case.rel_path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(case.initial_content.encode("utf-8"))
+                    plan_key = f"{case.case_id}-t{trial_index}"
+                    plan_path.write_text(json.dumps({"case_id": plan_key, "steps": oracle_steps}), encoding="utf-8")
 
-                sess = core.create_session(f"eval-{case.case_id}")
-                run_res = core.run(case.instruction, session_id=sess.session_id, max_steps=max(8, len(case.oracle_hunks) + 4))
-                usage = core.reports.usage(sess.session_id)
-                trace = core.reports.trace(sess.session_id)
-                elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
-                _record_core_trial(
-                    ledger,
-                    exp_id=exp_id,
-                    ws=ws,
-                    case=case,
-                    session_id=sess.session_id,
-                    run_status=str(run_res.status),
-                    run_error=run_res.error,
-                    usage_turn_count=usage.turn_count,
-                    usage_input_tokens=usage.input_tokens,
-                    usage_output_tokens=usage.output_tokens,
-                    usage_cache_read_tokens=usage.cache_read_tokens,
-                    usage_total_cost_usd=usage.total_cost_usd,
-                    usage_has_unknown=usage.has_unknown_usage,
-                    spans=trace.spans,
-                    span_count=trace.span_count,
-                    truncated_results=trace.truncation.truncated_results,
-                    elapsed_ms=elapsed_ms,
-                )
+                    sess = core.create_session(f"eval-{plan_key}")
+                    run_res = core.run(case.instruction, session_id=sess.session_id, max_steps=max(8, len(case.oracle_hunks) + 4))
+                    usage = core.reports.usage(sess.session_id)
+                    trace = core.reports.trace(sess.session_id)
+                    tool_events = core.store.events_by_types(sess.session_id, ("core.tool_completed",))
+                    elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
+                    _record_core_trial(
+                        ledger,
+                        exp_id=exp_id,
+                        ws=ws,
+                        case=case,
+                        session_id=sess.session_id,
+                        trial_index=trial_index,
+                        run_status=str(run_res.status),
+                        run_error=run_res.error,
+                        usage_turn_count=usage.turn_count,
+                        usage_input_tokens=usage.input_tokens,
+                        usage_output_tokens=usage.output_tokens,
+                        usage_cache_read_tokens=usage.cache_read_tokens,
+                        usage_total_cost_usd=usage.total_cost_usd,
+                        usage_has_unknown=usage.has_unknown_usage,
+                        spans=trace.spans,
+                        span_count=trace.span_count,
+                        truncated_results=trace.truncation.truncated_results,
+                        tool_events=tool_events,
+                        elapsed_ms=elapsed_ms,
+                    )
 
     return ledger.summarize(exp_id)
 
@@ -526,62 +587,105 @@ def run_edit_live_bench(
     count_per_category: int = 1,
     categories: Sequence[EditCategory] = ALL_EDIT_CATEGORIES,
     max_steps: int = 12,
+    trials: int = 1,
+    cases: Sequence[EditCase] | None = None,
+    suite: str = "edit",
+    arm_label: str | None = None,
 ) -> ExperimentSummary:
     """Run live model trials through real ``open_core`` and record normalized traces/costs."""
     from voidcode.bootstrap import open_core
     from voidcode.config import dumps_toml
 
-    cases = generate_edit_cases(seed=seed, count_per_category=count_per_category, categories=categories)
+    if trials < 1:
+        raise ValueError("trials must be >= 1")
+    selected_cases = (
+        tuple(cases) if cases is not None else generate_edit_cases(seed=seed, count_per_category=count_per_category, categories=categories)
+    )
+    categories_meta = list(dict.fromkeys(case.category for case in selected_cases)) if cases is not None else list(categories)
     exp_id = ledger.create_experiment(
-        suite="edit",
-        arm=f"live-{arm}",
+        suite=suite,
+        arm=arm_label or f"live-{arm}",
         model=model,
         seed=seed,
-        metadata={"count_per_category": count_per_category, "categories": list(categories), "max_steps": max_steps},
+        trials=trials,
+        metadata={"count_per_category": count_per_category, "categories": categories_meta, "max_steps": max_steps},
     )
 
-    for case in cases:
-        t0 = time.perf_counter()
-        with tempfile.TemporaryDirectory(prefix="voidcode-edit-live-") as tmp:
-            base = Path(tmp)
-            ws = base / "ws"
-            ws.mkdir()
-            state = base / "state"
-            target = ws / case.rel_path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(case.initial_content, encoding="utf-8")
-            config_data: dict[str, object] = {"schema_version": 1, "model": {"model": model}, "policy": {"approval_mode": "yolo"}}
-            extra_plugins = _arm_plugins(base / "plugins", arm)
-            if extra_plugins:
-                config_data["plugins"] = extra_plugins
-            (ws / "voidcode.toml").write_text(dumps_toml(config_data), encoding="utf-8")
-            tool_hint = _arm_tool_hint(arm)
-            prompt = f"{case.instruction}\n{tool_hint}. Do not modify any other files."
-            with open_core(ws, state_dir=state) as core:
-                sess = core.create_session(f"eval-{case.case_id}")
-                run_res = core.run(prompt, session_id=sess.session_id, max_steps=max_steps)
-                usage = core.reports.usage(sess.session_id)
-                trace = core.reports.trace(sess.session_id)
+    tool_hint = _arm_tool_hint(arm)
+    for case in selected_cases:
+        prompt = f"{case.instruction}\n{tool_hint}. Do not modify any other files."
+        for trial_index in range(trials):
+            session_id = f"eval-{case.case_id}-t{trial_index}"
+            t0 = time.perf_counter()
+            try:
+                with tempfile.TemporaryDirectory(prefix="voidcode-edit-live-") as tmp:
+                    base = Path(tmp)
+                    ws = base / "ws"
+                    ws.mkdir()
+                    state = base / "state"
+                    target = ws / case.rel_path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(case.initial_content.encode("utf-8"))
+                    config_data: dict[str, object] = {"schema_version": 1, "model": {"model": model}, "policy": {"approval_mode": "yolo"}}
+                    extra_plugins = _arm_plugins(base / "plugins", arm)
+                    if extra_plugins:
+                        config_data["plugins"] = extra_plugins
+                    (ws / "voidcode.toml").write_text(dumps_toml(config_data), encoding="utf-8")
+                    with open_core(ws, state_dir=state) as core:
+                        sess = core.create_session(session_id)
+                        run_res = core.run(prompt, session_id=sess.session_id, max_steps=max_steps)
+                        usage = core.reports.usage(sess.session_id)
+                        trace = core.reports.trace(sess.session_id)
+                        tool_events = core.store.events_by_types(sess.session_id, ("core.tool_completed",))
 
-            elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
-            _record_core_trial(
-                ledger,
-                exp_id=exp_id,
-                ws=ws,
-                case=case,
-                session_id=sess.session_id,
-                run_status=str(run_res.status),
-                run_error=run_res.error,
-                usage_turn_count=usage.turn_count,
-                usage_input_tokens=usage.input_tokens,
-                usage_output_tokens=usage.output_tokens,
-                usage_cache_read_tokens=usage.cache_read_tokens,
-                usage_total_cost_usd=usage.total_cost_usd,
-                usage_has_unknown=usage.has_unknown_usage,
-                spans=trace.spans,
-                span_count=trace.span_count,
-                truncated_results=trace.truncation.truncated_results,
-                elapsed_ms=elapsed_ms,
-            )
+                    elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
+                    _record_core_trial(
+                        ledger,
+                        exp_id=exp_id,
+                        ws=ws,
+                        case=case,
+                        session_id=sess.session_id,
+                        trial_index=trial_index,
+                        run_status=str(run_res.status),
+                        run_error=run_res.error,
+                        usage_turn_count=usage.turn_count,
+                        usage_input_tokens=usage.input_tokens,
+                        usage_output_tokens=usage.output_tokens,
+                        usage_cache_read_tokens=usage.cache_read_tokens,
+                        usage_total_cost_usd=usage.total_cost_usd,
+                        usage_has_unknown=usage.has_unknown_usage,
+                        spans=trace.spans,
+                        span_count=trace.span_count,
+                        truncated_results=trace.truncation.truncated_results,
+                        tool_events=tool_events,
+                        elapsed_ms=elapsed_ms,
+                    )
+            except Exception as exc:
+                elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
+                exc_name = type(exc).__name__
+                ledger.record_run(
+                    exp_id,
+                    EvalRunRecord(
+                        case_id=case.case_id,
+                        category=case.category,
+                        passed=False,
+                        score=0.0,
+                        elapsed_ms=elapsed_ms,
+                        failure_reason=f"exception:{exc_name}:{exc}",
+                        trial_index=trial_index,
+                        first_pass_ok=False,
+                        has_unknown_usage=True,
+                        error_kinds={exc_name: 1},
+                        metrics={
+                            "hunks": len(case.oracle_hunks),
+                            "language": case.language,
+                            "expected_sha256": hashlib.sha256(case.expected_content.encode("utf-8")).hexdigest()[:16],
+                            "run_status": "exception",
+                            "truncation_events": 0,
+                            "has_unknown_usage": True,
+                        },
+                        trace={"session_id": session_id, "span_count": 0, "run_status": "exception"},
+                    ),
+                )
 
     return ledger.summarize(exp_id)
