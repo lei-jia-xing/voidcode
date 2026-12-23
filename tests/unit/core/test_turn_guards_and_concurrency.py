@@ -178,6 +178,7 @@ class _TurnHost:
         self.steering_seen: list[list[str]] | None = None
         self.delegation = MagicMock(spec_set=DelegationManager)
         self.delegation.remind_parent.return_value = False
+        self.merge_user_followups = lambda execution: 0
         self.reports = MagicMock(spec_set=SessionReports)
         self.reports.budget_block.return_value = None
         self.governance = MagicMock(spec_set=ToolGovernance)

@@ -90,6 +90,9 @@ class FollowupHost(Protocol):
     def store(self) -> SqliteStore: ...
 
     @property
+    def auto_drain(self) -> bool: ...
+
+    @property
     def revision_id(self) -> str: ...
 
     @property
@@ -343,6 +346,54 @@ class FollowupManager:
             root_id=root_id,
             root_action_budget=root_budget,
         )
+
+    def merge_user_followups(self, execution: _Execution, *, limit: int = 8) -> int:
+        """Inject eligible queued user follow-ups into the current run at a safe tool-batch boundary.
+
+        Follow-ups without an explicit ``max_steps`` cap join the active run right before
+        the next provider dispatch so the model sees them without discarding the run or
+        interrupting an in-flight tool batch, approval checkpoint, or token stream.
+        """
+        if not self._host.auto_drain:
+            return 0
+        if execution.cursor.batch_sequence is not None or execution.cursor.deferred_sequence is not None:
+            return 0
+        root_id = execution.cursor.root_id
+        if not root_id:
+            return 0
+        session_id = execution.session.session_id
+        merged = 0
+        for _ in range(max(1, limit)):
+            claimed = self._host.store.claim_steerable_followup(
+                session_id,
+                execution.run_id,
+                revision_id=self._host.revision_id,
+                expected_root_id=root_id,
+                expected_root_budget=execution.cursor.initial_root_budget,
+            )
+            if claimed is None:
+                break
+            cid, prompt, raw_images = claimed
+            try:
+                images = self.rehydrate_followup_images(raw_images, cid)
+                user_payload: dict[str, object] = {"content": prompt, "continuation_id": cid, "trigger": "followup"}
+                if images:
+                    user_payload["images"] = [img.as_payload() for img in images]
+                self._host.commit_pipeline.commit(
+                    execution,
+                    SessionStatus.RUNNING,
+                    CheckpointKind.READY,
+                    EventDraft(EventType.USER_MESSAGE, "client", "user", user_payload),
+                    completed_continuation_id=cid,
+                    completed_continuation_status=ContinuationStatus.COMPLETED,
+                    start_turn=False,
+                )
+                self._host.store.set_continuation_run_id(cid, execution.run_id)
+            except BaseException:
+                self._mark_claimed_failed_best_effort(cid)
+                raise
+            merged += 1
+        return merged
 
     def execute_claimed_followup(self, session_id: str, claim: ClaimedFollowup) -> CoreResult:
         """Execute one claimed follow-up, ensuring failure status is recorded on error."""

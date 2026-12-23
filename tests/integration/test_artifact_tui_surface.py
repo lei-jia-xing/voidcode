@@ -25,6 +25,7 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.fixtures.artifact_scene import prepare as prepare_artifact_scene
 from tests.fixtures.png import decode_rgb_png
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -35,17 +36,20 @@ _PROTOCOL = re.compile(rb"\x1b\[\?(\d+)\$p|\x1b_G(.*?)\x1b\\", re.DOTALL)
 @pytest.fixture(scope="module")
 def artifact_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, dict[str, Any]]]:
     directory = tmp_path_factory.mktemp("artifact-pty-scene")
-    workspace, state = directory / "workspace", directory / "state"
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join((str(_ROOT), str(_ROOT / "src")))}
-    prepared = subprocess.run(
-        [sys.executable, str(_ROOT / "tests/fixtures/artifact_scene.py"), str(workspace), str(state)],
-        cwd=_ROOT,
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    scene = json.loads(prepared.stdout.strip().splitlines()[-1])
+    workspace, state, home = directory / "workspace", directory / "state", directory / "home"
+    home.mkdir()
+    env = {
+        **os.environ,
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / "config"),
+        "XDG_CACHE_HOME": str(home / "cache"),
+        "XDG_STATE_HOME": str(home / "state"),
+        "PYTHONPATH": os.pathsep.join((str(_ROOT), str(_ROOT / "src"))),
+    }
+    with pytest.MonkeyPatch.context() as mp:
+        for key in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
+            mp.setenv(key, env[key])
+        scene = prepare_artifact_scene(workspace, state)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]

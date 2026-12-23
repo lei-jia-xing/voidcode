@@ -619,6 +619,7 @@ class TurnDriver:
                 # before the next provider dispatch. Never across an in-flight tool call, an
                 # approval checkpoint, or a token stream.
                 self._host.delegation.merge_child_messages(execution)
+                self._host.merge_user_followups(execution)
 
                 with self._host.dispatch("provider") as dispatch_snapshot:
                     setup = self._dispatch_setup(execution, dispatch_snapshot, session_abort=session_abort, default_abort=default_abort)

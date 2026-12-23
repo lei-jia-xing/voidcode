@@ -17,6 +17,7 @@ from ._values import (
     EventDraft,
     PendingFollowupRecord,
     SessionArchived,
+    SessionStatus,
     StaleRevision,
     StoreConflict,
     UnknownContinuation,
@@ -208,6 +209,61 @@ class _FollowupsMixin(_ConnectionStore):
             if claimed.rowcount == 0:
                 raise StoreConflict(f"queued follow-up {cid!r} was claimed concurrently")
             return cid, prompt, steps, images, root_id, root_budget
+
+    def claim_steerable_followup(
+        self,
+        session_id: str,
+        run_id: str,
+        *,
+        revision_id: str,
+        expected_root_id: str,
+        expected_root_budget: int | None,
+    ) -> tuple[str, str, list[dict[str, object]]] | None:
+        """Atomically claim one pending user follow-up eligible for mid-turn steering.
+
+        Only follow-ups without an explicit ``max_steps`` cap and matching the active
+        run's ``run_id``, ``revision_id``, ``root_id``, and ``root_action_budget`` are
+        eligible. Explicit step-capped follow-ups stay queued for post-run execution.
+        """
+        with self._lock:
+            self._check_open()
+            with self._atomic():
+                session_row = read_session(self._connection, session_id)
+                if (
+                    session_row.archived_at is not None
+                    or session_row.status is not SessionStatus.RUNNING
+                    or session_row.run_id != run_id
+                    or session_row.active_revision_id != revision_id
+                ):
+                    return None
+                row = self._connection.execute(
+                    """
+                    SELECT continuation_id, payload_json
+                    FROM continuations
+                    WHERE session_id = ? AND status = 'pending' AND owner = 'core' AND source = 'user_message'
+                      AND root_id = ? AND json_extract(payload_json, '$.max_steps') IS NULL
+                    ORDER BY created_at ASC, insertion_order ASC
+                    LIMIT 1
+                    """,
+                    (session_id, expected_root_id),
+                ).fetchone()
+                if row is None:
+                    return None
+                cid, payload_json = str(row[0]), str(row[1])
+                prompt, steps, images, payload = _decode_followup_payload(cid, payload_json)
+                if steps is not None or "root_action_budget" not in payload or payload["root_action_budget"] != expected_root_budget:
+                    return None
+                now = self._clock.now_ms()
+                claimed = self._connection.execute(
+                    """
+                    UPDATE continuations SET status = 'claimed', updated_at = ?
+                    WHERE continuation_id = ? AND status = 'pending'
+                    """,
+                    (now, cid),
+                )
+                if claimed.rowcount == 0:
+                    return None
+                return cid, prompt, images
 
     def set_continuation_run_id(self, continuation_id: str, run_id: str) -> None:
         """Record the active run_id for a claimed continuation."""

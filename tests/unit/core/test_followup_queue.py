@@ -48,8 +48,7 @@ def _setup_core(tmp_path: Path, server: OpenAILoopbackServer) -> tuple[Core, Pat
 def test_submitting_prompt_while_run_active_queues_without_altering_context(tmp_path: Path) -> None:
     replies = [
         _turn(_call("block-1", BLOCK_TOOL)),
-        _turn(output="turn 1 done"),
-        _turn(output="turn 2 done"),
+        _turn(output="steered reply"),
     ]
     with loopback_server(replies) as server:
         core, workspace = _setup_core(tmp_path, server)
@@ -91,29 +90,72 @@ def test_submitting_prompt_while_run_active_queues_without_altering_context(tmp_
         assert core_pending[0].payload == {"prompt": "Turn 2 follow-up prompt", "root_action_budget": 3}
         assert core_pending[0].root_id == root_id
 
-        # Verify Turn 1 context does NOT contain Turn 2 prompt
+        # Verify in-flight tool batch does NOT contain Turn 2 prompt yet
         events = core.store.events(session_id)
         user_events = [e for e in events if e.event_type == "core.user_message"]
         assert len(user_events) == 1
         assert user_events[0].payload["content"] == "Turn 1 prompt"
 
-        # Unblock Turn 1 so it finishes and delivers Turn 2
+        # Unblock Turn 1: Turn 2 steers right at the post-batch safe boundary inside the same run
         (workspace / "block.release").touch()
         t1.join(timeout=10)
         assert not t1.is_alive()
 
-        # Verify Turn 2 was delivered as next turn sequentially
         events_after = core.store.events(session_id)
         user_events_after = [e for e in events_after if e.event_type == "core.user_message"]
         assert len(user_events_after) == 2
         assert user_events_after[0].payload["content"] == "Turn 1 prompt"
         assert user_events_after[1].payload["content"] == "Turn 2 follow-up prompt"
+        assert user_events_after[1].run_id == user_events_after[0].run_id
+        assert user_events_after[1].payload["continuation_id"] == core_pending[0].continuation_id
 
-        # Continuation is completed
+        # Continuation is completed and the next provider request saw the steered message
+        # without spending a separate post-run turn.
         assert core.store.continuation_status(core_pending[0].continuation_id) == "completed"
-        assert core.store.root_budget_state(root_id) == (3, 3)
-        assert len(server.requests) == 3
+        assert core.store.root_budget_state(root_id) == (3, 2)
+        assert len(server.requests) == 2
+        second_messages = server.requests[1]["messages"]
+        assert isinstance(second_messages, list)
+        assert second_messages[-1] == {"role": "user", "content": "Turn 2 follow-up prompt"}
         core.close()
+
+
+def test_followup_with_explicit_max_steps_waits_for_post_run(tmp_path: Path) -> None:
+    replies = [
+        _turn(_call("block-1", BLOCK_TOOL)),
+        _turn(output="turn 1 done"),
+        _turn(output="turn 2 done"),
+    ]
+    with loopback_server(replies) as server:
+        core, workspace = _setup_core(tmp_path, server)
+        try:
+            session = core.create_session("sess-capped")
+            session_id = session.session_id
+            t1 = threading.Thread(target=lambda: core.run("Turn 1 prompt", session_id=session_id), daemon=True)
+            t1.start()
+
+            marker = workspace / "block.started"
+            deadline = time.monotonic() + 10
+            while not marker.is_file() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert marker.is_file()
+
+            queued_res = core.run("Capped follow-up", session_id=session_id, max_steps=2)
+            assert queued_res.status == "queued"
+
+            (workspace / "block.release").touch()
+            t1.join(timeout=10)
+            assert not t1.is_alive()
+
+            assert len(server.requests) == 3
+            second_messages = server.requests[1]["messages"]
+            assert isinstance(second_messages, list)
+            assert all(m.get("content") != "Capped follow-up" for m in second_messages if isinstance(m, dict))
+            user_events = [e for e in core.store.events(session_id) if e.event_type == "core.user_message"]
+            assert [e.payload["content"] for e in user_events] == ["Turn 1 prompt", "Capped follow-up"]
+            assert user_events[1].run_id != user_events[0].run_id
+        finally:
+            core.close()
 
 
 def test_interrupting_active_run_cancels_queued_followup(tmp_path: Path) -> None:

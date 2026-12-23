@@ -40,7 +40,7 @@
   - [x] 状态栏默认常驻 `ctx%` 与可选 `cache%`（[`model_usage.py`](../projections/model_usage.py) → [`HeadHydration`](../sdk/_client_frames.py) → [`statusline.py`](statusline.py)）；标签由 `thm:`/`ui:` 改为 `theme:`/`style:`；`classic+native+transparent` 复用同一 `_format_context_text`（保留无底色视觉约定）。
   - [x] 修复 [`InteractiveApproval`](view_overlays.py#L572-L583) diff 预览不再隐藏非 diff 参数（仅省略被预览覆盖的 `path`/`oldString`/`newString`/`edits` 与等同于 `preview.after` 的 `content`）。
   - [x] [`_diff_render.py`](_diff_render.py) 已支持单文件与多文件 `files[]` diff card（接通 `range_edit` 与多文件 `ast_grep_replace`）。
-  - [x] 澄清队列提示文案为 `"· after run · Alt+Up edit"`（Core 仅在当前 run 结束后执行 follow-up，无批间 steer）。
+  - [x] 队列提示文案为 `"· next turn · Alt+Up edit"`（Core 已支持在工具批次安全边界 mid-turn steer；无后续工具批次或带显式 `max_steps` 时仍在当前 run 结束后执行）。
   - [x] **一键 `/diff` 视图**：通过插件命令 [`snapshots.diff`](../plugins/snapshots/snapshots_plugin.py)（`SlashEntry(("diff",))`）提供，无客户端命令表耦合（`alt+d` 保留给 composer `delete-word-forward`）。
   - [x] **支持 reasoning 展开切换与历史浏览**（[`tui_state.py`](tui_state.py#L217)、[`rendering.py`](rendering.py#L309)、[`session_actions.py`](session_actions.py#L260)）：`Ctrl+T`（`thinking.toggle`）与 `/thinking on|off|toggle` 切换未来回合内联展开，`/thinking` 打开可滚动浮层浏览当前会话全部历史思考块（不破坏 inline append-only scrollback）。
 

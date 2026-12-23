@@ -275,6 +275,9 @@ class Core(
     def claim_pending_followup(self, session_id: str) -> ClaimedFollowup | None:
         return self._followup.claim_pending_followup(session_id)
 
+    def merge_user_followups(self, execution: _Execution) -> int:
+        return self._followup.merge_user_followups(execution)
+
     def ask_binding(self, execution: _Execution, cursor: _Cursor) -> AskBinding:
         return self._interactive_ask.resolve_ask_binding(execution, cursor)
 

@@ -403,7 +403,7 @@ def queued_followup_rows(followups: tuple[QueuedFollowup, ...], *, width: int, s
         if index == len(visible) - 1:
             extra = len(followups) - len(visible)
             more = f" (+{extra} more)" if extra > 0 else ""
-            hint = f"{more} · after run · Alt+Up edit"
+            hint = f"{more} · next turn · Alt+Up edit"
         prefix_text = "↳ Queued: " if len(followups) == 1 else f"↳ Queued #{index + 1}: "
         available = max(1, width - visible_width(prefix_text) - visible_width(suffix) - visible_width(hint))
         shown_preview = preview if visible_width(preview) <= available else clamp_row(preview, max(1, available - 1)) + "…"
