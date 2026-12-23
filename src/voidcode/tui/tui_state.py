@@ -218,6 +218,8 @@ class TuiState:
     latest_tool_artifacts: tuple[str, tuple[ArtifactSource, ...]] | None = None
     tool_artifact_history: list[tuple[str, tuple[ArtifactSource, ...]]] = field(default_factory=list)
     quit_armed_at: float = float("-inf")
+    model_switch_in_flight: bool = False
+    suppressed_reload_revision: str | None = None
     session_cursors: dict[str, int] = field(default_factory=dict)
     session_histories: dict[str, tuple[str, ...]] = field(default_factory=dict)
     welcomed_sessions: set[str] = field(default_factory=set)

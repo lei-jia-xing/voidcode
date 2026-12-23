@@ -509,6 +509,9 @@ class ModelSwitchDoneEvent(TuiEvent):
     revision: str = ""
     stage: str = ""
     error: str = ""
+    field: Literal["", "model", "reasoning_effort"] = ""
+    value: str = ""
+    not_in_catalog: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

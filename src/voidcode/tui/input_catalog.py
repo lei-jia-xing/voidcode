@@ -37,6 +37,7 @@ _TUI_CONTROLS = (
     TuiControl("edit", "edit [path]", "Edit composer draft or file in $VISUAL/$EDITOR."),
     TuiControl("views", "views [owner.name]", "Inspect all admitted plugin views for this session."),
     TuiControl("trace", "trace", "Inspect span timing, TTFT, token speed, cost, and truncation metrics."),
+    TuiControl("usage", "usage", "Show session token usage, cache rate, cost, and speed (see /trace for spans)."),
     TuiControl("thinking", "thinking [on|off|toggle]", "Browse committed reasoning blocks or toggle inline expansion."),
     TuiControl("copy", "copy", "Browse and copy code blocks, diffs, or replies to clipboard."),
     TuiControl("export", "export [md|markdown|jsonl] [path]", "Export session transcript to Markdown or JSONL."),

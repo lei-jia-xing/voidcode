@@ -141,6 +141,7 @@ class RuntimeDriver:
             app.state.live_views,
             app.state.status_line,
             app.state.status_line_kind,
+            app.state.upgrade,
             app.state.quit_armed_at,
             app.state.session_id,
             app.composer.value,
@@ -303,7 +304,10 @@ class RuntimeDriver:
     def _fire_due_timers(self) -> bool:
         """Run due timer actions; returns True when visible state may have changed."""
         now = time.monotonic()
-        fired = self._app.terminal.resize_pending()
+        resized = self._app.terminal.resize_pending()
+        if resized:
+            self._app.state.quit_armed_at = float("-inf")
+        fired = resized
         for deadline in self._scheduled_deadlines(include_stale=True):
             if now >= deadline.at and deadline.fire():
                 fired = True

@@ -56,22 +56,22 @@
 
 ### P1 · 明显误导或破坏日常交互的问题
 
-- [ ] **消除启动首帧 `no model` 闪现**：头信息 hydrate 完成前状态栏上方短暂刷出 `no model`（下一行已显示 `openrouter/openai/gpt-6-luna`）；未 hydrate 前应保持占位/等待态或直接读取已激活配置模型。
-- [ ] **修复 `/model` 加载态自相矛盾**：打开瞬间同时显示 `Loading model catalog…` 和 `Choose an option (0/0): No options.`；加载中只展示加载态，完成后再切换列表或空态提示。
-- [ ] **收敛 `/model <id>` 切换确认并提示未知模型**：当前单次切换同时打印 `[Model switched: revision <32位UUID> admitted]` 和 `[Reloaded: revision <8位> admitted]` 两条重复通知；合并为一条简洁提示（去掉长 UUID），且当目标不在本地 catalog 中时附带轻提示（仍允许自定义模型名）。
-- [ ] **修正草稿非空时 `Ctrl+C` 语义与退出提示滞留**：一次 `Ctrl+C` 清空两行草稿的同时立刻挂出 `Press Ctrl+C again to exit`，且跨两次 resize 持续滞留；改为首次 `Ctrl+C` 仅清草稿（空草稿再按才提示退出），并在输入/失焦/resize/超时后清除提示。
-- [ ] **修复 `52×20` 中等窄屏状态栏左侧裁切**：`52×20` 下显示成 `tui-probe-2zxmmyq_/ws · openrouter/openai/gpt-6-luna`（丢了左侧 `/tmp/vc-`），而 `44×18` 能正确舍弃 workspace 只留模型名；统一为优先截断/省略 workspace 前缀或改用 basename/尾段，不从左侧硬切。
-- [ ] **`!command` shell 转义保留命令回显**：`!echo hello-from-shell` 执行后输出区仅留 `hello-from-shell`，回看丢失原始命令；在输出上方补一行简洁回显（如 `! echo hello-from-shell`）。
-- [ ] **`/context` 首轮派发前补齐本地 catalog 窗口大小**：当前首轮前显示 `Window / Limit unknown` 与 `[Auto unsized]`（尽管 `openrouter/openai/gpt-6-luna` 已知 `1,050,000` 上下文）；无 dispatch 事件时回退读取当前模型 catalog 元数据展示窗口上限与触发阈值。
+- [x] **消除启动首帧 `no model` 闪现**：`statusline.py` 在 `snap.upgrade is None` 时暂隐 `model` 段并保留单行高度（已 hydrate 且确无模型时仍显示 `no model`），`runtime.py` 将 `app.state.upgrade` 纳入 `_immediate_render_key()`。
+- [x] **修复 `/model` 加载态自相矛盾**：`InteractiveModelPicker` 新增 `is_loading`（`populate()` 清零），加载期仅渲染 `Loading model catalog…` 与 `Esc cancel`（且屏蔽无效过滤键入）。
+- [x] **收敛 `/model <id>` 切换确认并提示未知模型**：`ModelSwitchDoneEvent` 与 `suppressed_reload_revision` 去重为单一短 rev 提示（`[Model switched: <model> (rev <8位>)]` / `[Effort set: ...]`)；本地 catalog 可用且不含目标模型时追加 `(not in local catalog)`（不阻断自定义模型）。
+- [x] **修正草稿非空时 `Ctrl+C` 语义与退出提示滞留**：非空草稿首次 `Ctrl+C` 仅清草稿、不置 `quit_armed_at`；空草稿再按才提示退出，且在 `resize_pending()`、非 `ctrl+c` 按键及超时后自动清除，并去除与活跃取消提示的重复底行。
+- [x] **修复 `52×20` 中等窄屏状态栏左侧裁切**：`shorten_workspace_tail` 优先保留完整 `…/<tail>` 或 `basename`（空间不足直接舍弃 workspace 保住模型名），实测 `52×20` 显示 `…/ws · openrouter/openai/gpt-6-luna`。
+- [x] **`!command` shell 转义保留命令回显**：`dispatch_prefix_command()` 在调用前输出 dimmed 回显行（如 `! echo hello-from-shell`）。
+- [x] **`/context` 首轮派发前补齐本地 catalog 窗口大小**：`context_stats.py` 无 dispatch 记录时读取 `services.config_summary().model` + `catalog_model_limits`（未知模型仍诚实保持 `unknown` / `Auto unsized`）；实测 `openrouter/openai/gpt-6-luna` 显示 `1,050,000 window · 922,000 effective input limit` 与 `[Auto gate 892.5k]`。
 
 ### P2 · 降噪、排版与常用习惯
 
-- [ ] **收紧 `Artifacts: Ctrl+O` 与 `read` 摘要展示**：1 行 `glob` 输出（`1 match(es)`）也显示 `Artifacts: Ctrl+O`；改为仅存在实际 artifact/截断/可展开详情时提示。`read path=...` 下方纯空行补充简洁行数摘要（如 `2 lines`）。
-- [ ] **消除 `edit` 卡片头部与 diff 的双重重复**：标题行当前打印转义后的 `newString="..." oldString="..."`，紧接着下面又渲染完整 diff；存在 diff card 时头部仅保留 `path`（及行号/增删统计）。
-- [ ] **清理审批界面 UUID 噪声与重复提示**：`request: <32位UUID>` 对人无意义（降噪/折叠或截短）；底部状态栏不再重复渲染 `Tool approval required: edit`；按键栏评估兼容习惯键 `y`/`n`（或维持 `[a]/[p]/[s]/[d]/[r]` 并保持清晰高亮）。
-- [ ] **修复 `/palette` 硬截断与晦涩徽章**：`Usage: /session ...|unarchive [id]|pr` 在词中硬截断且无 `…`；补省略号截断，并将 `[con]` / `[com]` 改为更直观的标签（如 `[ui]` / `[cmd]` 或 `[ctrl]` / `[cmd]`）。
-- [ ] **改善 `/help` 折行排版与常用命令入口**：
-  - 多行描述补悬挂缩进（当前 `[id]] —`、`expansion.` 顶到 col 0）。
-  - `/subagents monitor` 隐藏 7 个内部分页参数名，`/context …`、`/snapshots …` 展开或简要列出子命令。
-  - 补充 `/usage`（或 `/cost`）别名/引导，避免用户输入 `/usage` 直接报 Unknown（当前成本与用量分散在状态栏、`/context` 与 `/trace`）。
+- [x] **收紧 `Artifacts: Ctrl+O` 与 `read` 摘要展示**：`_tool_render.py` 仅在截断/部分/显式 artifact ref 或 `ref.bytes > TOOL_OUTPUT_BYTES` 时提示 `Artifacts: Ctrl+O`（1 行 `glob` 不再误提示）；`read` 静默回执按 `coverage`/`body` 渲染 `2 lines` 等行数摘要。
+- [x] **消除 `edit` 卡片头部与 diff 的双重重复**：`_tool_render.py` 省略成对 `oldString`/`newString` 与 diff 型 `edits` 列表（实测 `✎ edit  path=app.py`；保留非 diff 参数；`write` 的 `content` 因 `rendering.py` 未传 `has_diff` 暂保持兼容现有单测）。
+- [x] **清理审批界面 UUID 噪声与重复提示**：`InteractiveApproval` 移除 `request: <32位UUID>` 行；`overlay_actions.py` 不再重复写 `Tool approval required: <tool>` 到状态栏；常规模式新增 `y`（allow once）/ `n`（deny）别名（不影响 `reason_mode` 与整会话二次确认）。
+- [x] **修复 `/palette` 硬截断与晦涩徽章**：`picker.py` 改用 `[ui]` / `[cmd]` / `[view]` 徽章；预览行改为按显示宽度与词边界截断并补 `…`（实测 `|unarchive [id]…`）。
+- [x] **改善 `/help` 折行排版与常用命令入口**：
+  - `format_help_rows(text, width)` 为 `help` 输出与 `TUI Controls:` 补充悬挂缩进。
+  - `/subagents monitor` 精简为简洁描述与空 `hint`（保留全部 8 个 schema 字段）；`/context …`、`/snapshots …` 因 catalog 仅含 `has_input=True` 暂保留。
+  - 新增 TUI 控制命令 `/usage`，复用已 hydrate 指标展示模型、token、ctx%、cache%、cost 与 speed（指向 `/trace`）。
 - [ ] **补 `tmux` TUI 回归脚本**：将两轮实测探针（启动、`/model`、`/palette`、`/help`、`/context`、`!shell`、多行 `Ctrl+J`、草稿 `Ctrl+C`、`52×20`/`44×18` resize 与 CJK 折行、审批门、流中 `Esc` 中断）沉淀到测试套件或 `scripts/` 便于后续一键复验。

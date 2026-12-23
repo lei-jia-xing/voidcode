@@ -202,7 +202,15 @@ def test_read_tool_has_zero_tui_result_rows_on_success_and_visible_errors(tmp_pa
     read_res = tools["read"].invoke(ToolCall(tool_name="read", arguments={"path": "sample.py"}), context=_ctx(tmp_path), services=services)
     assert isinstance(read_res, ToolSuccess)
     assert "alpha = 1" in read_res.output.text
-    assert render_tool_result(read_res, 80, Styles(None)) == []
+    assert render_tool_result(read_res, 80, Styles(None)) == ["2 lines"]
+
+    partial_res = tools["read"].invoke(
+        ToolCall(tool_name="read", arguments={"path": "sample.py", "offset": 2, "limit": 1}),
+        context=_ctx(tmp_path),
+        services=services,
+    )
+    assert isinstance(partial_res, ToolSuccess)
+    assert render_tool_result(partial_res, 80, Styles(None)) == ["line 2 of 2"]
 
     blob = tmp_path / "data.bin"
     blob.write_bytes(b"\x00\x01\x02\x03")
@@ -265,6 +273,55 @@ def test_minimalist_tool_call_and_search_edit_presentations(tmp_path: Path) -> N
     assert "--- a.py" not in edit_tui and "+++ a.py" not in edit_tui
     assert "SHA-256" not in edit_tui
     assert "Edit applied successfully" not in edit_tui
+
+    edit_header = _plain(
+        render_tool_call(
+            "edit",
+            {"path": "a.py", "oldString": "hello = 1", "newString": "hello = 9", "replaceAll": True},
+            90,
+            Styles(ColorSystem.STANDARD),
+        )
+    )
+    assert "path=a.py" in edit_header
+    assert "replaceAll=true" in edit_header
+    assert "oldString" not in edit_header and "newString" not in edit_header
+
+    range_header = _plain(
+        render_tool_call(
+            "range_edit",
+            {"path": "a.py", "expectedHash": content_hash, "edits": [{"startLine": 1, "endLine": 1, "newText": "x"}]},
+            90,
+            Styles(ColorSystem.STANDARD),
+        )
+    )
+    assert "path=a.py" in range_header and content_hash[:8] + "…" in range_header
+    assert "edits=" not in range_header
+
+    from voidcode.sdk.tools import TOOL_OUTPUT_BYTES, OutputBounds, TextOutput
+
+    small_envelope = ArtifactReference("e" * 64, 240, "application/vnd.voidcode.tool-result+json")
+    assert render_tool_result(
+        ToolSuccess("glob", TextOutput("app.py", presentation="1 match(es)"), result_reference=small_envelope),
+        80,
+        Styles(None),
+    ) == ["1 match(es)"]
+    truncated_rows = render_tool_result(
+        ToolSuccess(
+            "glob",
+            TextOutput("app.py", presentation="1 match(es) (truncated)", bounds=OutputBounds(truncated=True)),
+            result_reference=small_envelope,
+        ),
+        80,
+        Styles(None),
+    )
+    assert "Artifacts: Ctrl+O" in truncated_rows
+    spilled_envelope = ArtifactReference("f" * 64, TOOL_OUTPUT_BYTES + 1, "application/vnd.voidcode.tool-result+json")
+    spilled_rows = render_tool_result(
+        ToolSuccess("glob", TextOutput("app.py", presentation="1 match(es)"), result_reference=spilled_envelope),
+        80,
+        Styles(None),
+    )
+    assert "Artifacts: Ctrl+O" in spilled_rows
 
 
 def test_execution_cards_and_consecutive_read_grouping_rhythm() -> None:

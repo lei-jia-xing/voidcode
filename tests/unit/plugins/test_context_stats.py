@@ -260,6 +260,49 @@ def test_collect_context_stats_empty_session_is_honest() -> None:
     assert "Compaction & Pre-Pruning" in rendered
 
 
+def test_collect_context_stats_uses_catalog_window_before_first_dispatch() -> None:
+    from voidcode.sdk.services import ConfigSummary
+
+    class _ConfiguredServices(FakeServices):
+        def __init__(self, model: str | None) -> None:
+            super().__init__((), owner="compaction", session_id=SESSION_ID)
+            self._model = model
+
+        def config_summary(self) -> ConfigSummary:
+            return ConfigSummary(
+                model=self._model,
+                reasoning_effort=None,
+                approval_mode="ask",
+                read_only=False,
+                max_root_children=0,
+                plugins=(),
+            )
+
+    known_report = collect_context_stats(_ConfiguredServices("openrouter/openai/gpt-6-luna"), CompactionConfig())
+    assert known_report.telemetry.dispatch_sequence is None
+    assert known_report.telemetry.provider_name == "openrouter"
+    assert known_report.telemetry.model_name == "openai/gpt-6-luna"
+    assert known_report.telemetry.context_window == 1_050_000
+    assert known_report.telemetry.input_limit_tokens == 922_000
+    assert known_report.gate.trigger_tokens == 892_500
+    assert known_report.gate.reserve_tokens == 157_500
+    known_rendered = _plain(render_ui_view(render_context_ui(known_report), 92))
+    assert "openrouter/openai/gpt-6-luna" in known_rendered
+    assert "1,050,000 window" in known_rendered
+    assert "922,000 effective input limit" in known_rendered
+    assert "none yet" in known_rendered
+    assert "Auto unsized" not in known_rendered
+
+    unknown_report = collect_context_stats(_ConfiguredServices("custom/unknown-model"), CompactionConfig())
+    assert unknown_report.telemetry.context_window is None
+    assert unknown_report.telemetry.input_limit_tokens is None
+    assert unknown_report.gate.trigger_tokens == 0
+    unknown_rendered = _plain(render_ui_view(render_context_ui(unknown_report), 92))
+    assert "custom/unknown-model" in unknown_rendered
+    assert "unknown" in unknown_rendered
+    assert "Auto unsized" in unknown_rendered
+
+
 def test_collect_context_stats_full_breakdown_tools_rollup_trailing_and_live_reclaimable() -> None:
     tool_stats = tuple(WindowToolStats(tool_name=f"tool_{i}", calls=1, characters=(9 - i) * 500, image_count=0, image_bytes=0) for i in range(9))
 

@@ -92,17 +92,25 @@ class InputRouter:
                     app.state.attachment_path = None
                     app.status_line = "Image attach cancelled"
                     continue
+                if app.state.working.run_active:
+                    now = time.monotonic()
+                    if now - app.state.quit_armed_at < QUIT_ARM_SECONDS:
+                        app.running = False
+                        return True
+                    app.state.quit_armed_at = now
+                    if not app.state.working.cancel_pending:
+                        app._cancel_active_run()
+                    app.status_line = "Cancelling run… · press Ctrl+C again to exit"
+                    continue
+                if app.composer.value and app.state.overlays.approval is None and app.state.overlays.active is None:
+                    app.composer.clear()
+                    app.state.quit_armed_at = float("-inf")
+                    continue
                 now = time.monotonic()
                 if now - app.state.quit_armed_at < QUIT_ARM_SECONDS:
                     app.running = False
                     return True
                 app.state.quit_armed_at = now
-                if app.state.working.run_active:
-                    if not app.state.working.cancel_pending:
-                        app._cancel_active_run()
-                    app.status_line = "Cancelling run… · press Ctrl+C again to exit"
-                    continue
-                app.composer.clear()
                 continue
             app.state.quit_armed_at = float("-inf")
             if (

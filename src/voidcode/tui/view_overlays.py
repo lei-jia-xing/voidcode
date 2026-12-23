@@ -423,14 +423,44 @@ class InteractiveModelPicker(InteractiveChoices):
     """Local model selection, not a plugin command action."""
 
     def __init__(self, *, revision_id: str) -> None:
-        super().__init__(ChoicesViewData(options=(), action="tui.select_model"), revision_id=revision_id, title="Loading model catalog…")
+        self.is_loading = True
+        super().__init__(ChoicesViewData(options=(), action="tui.select_model"), revision_id=revision_id, title="Choose a model")
 
     def populate(self, models: tuple[str, ...], *, current: str) -> None:
+        self.is_loading = False
         self.title = "Choose a model"
         options = tuple(ChoiceOption(id=model, label=f"{model} [current]" if model == current else model) for model in models)
         self.update_view(replace(self.view, options=options))
         if not self.filter and current in models:
             self.selected_index = models.index(current)
+
+    def handle_key(self, key: Key) -> OverlayCancelled | OverlayActionSelected | None:
+        if self.is_loading:
+            return OverlayCancelled() if key.name == "esc" else None
+        return super().handle_key(key)
+
+    def render_rows(
+        self,
+        width: int,
+        styles: Styles | None = None,
+        *,
+        max_rows: int | None = None,
+        panel_box: rich_box.Box | None = None,
+    ) -> list[str]:
+        if not self.is_loading:
+            return super().render_rows(width, styles, max_rows=max_rows, panel_box=panel_box)
+        resolved = _styles_arg(styles)
+        text = Text("Loading model catalog…\n", style=resolved.style("accent", bold=True))
+        text.append("Esc cancel", style=resolved.style("dim"))
+        return frame_overlay_panel(
+            text,
+            title=self.title,
+            width=width,
+            styles=resolved,
+            panel_box=panel_box,
+            border_slot="warning",
+            max_rows=max_rows,
+        )
 
 
 class InteractiveConfirmation:
@@ -577,9 +607,9 @@ class InteractiveApproval:
             self.reason_mode = True
             self.reason_input = ""
             return None
-        if key.name in ("a", "enter"):
+        if key.name in ("a", "y", "enter"):
             return ApprovalDecided(request_id=self.request_id, decision="allow")
-        if key.name in ("d", "esc"):
+        if key.name in ("d", "n", "esc"):
             return ApprovalDecided(request_id=self.request_id, decision="deny")
         return None
 
@@ -600,7 +630,6 @@ class InteractiveApproval:
         )
         header_rows = render_lines(header, width, theme=resolved.rich_theme(), color_system=resolved.color_system)
         header_rows.append(resolved.fg("text", f"  tool: {escape_terminal_controls(self.tool_name)}"))
-        header_rows.append(resolved.fg("dim", f"  request: {escape_terminal_controls(self.request_id)}"))
 
         body_rows: list[str] = []
         preview = self._structured_preview()
@@ -664,7 +693,7 @@ class InteractiveApproval:
             )
         else:
             prefix_hint = f" · [p] allow {escape_terminal_controls(self.scoped_pattern)}" if self.scoped_pattern else ""
-            hint_text = f"  [a] allow once{prefix_hint} · [s] session · [d] deny · [r] reason · [↑/↓ PgUp/PgDn] scroll"
+            hint_text = f"  [a/y] allow once{prefix_hint} · [s] session · [d/n] deny · [r] reason · [↑/↓ PgUp/PgDn] scroll"
             action_rows = render_lines(
                 Text(hint_text, style=resolved.style("text")),
                 width,

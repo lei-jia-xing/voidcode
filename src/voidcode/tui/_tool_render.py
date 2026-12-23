@@ -11,6 +11,7 @@ from voidcode.sdk._tool_outputs import content_part_text
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.json_values import json_wire_value
 from voidcode.sdk.tools import (
+    TOOL_OUTPUT_BYTES,
     AttachmentOutput,
     CompositeOutput,
     ContentPart,
@@ -20,8 +21,10 @@ from voidcode.sdk.tools import (
     TablePart,
     TextOutput,
     TextPart,
+    ToolBody,
     ToolFailure,
     ToolResult,
+    ToolSuccess,
 )
 from voidcode.sdk.views import TableViewData
 
@@ -29,6 +32,83 @@ from ._diff_render import _render_diff_body, _styles_arg
 from .formatting import NoticeTone, tone_slot
 from .styles import Styles, render_icon
 from .term import clamp_row, escape_terminal_controls, render_lines
+
+_TOOL_RESULT_JSON_MEDIA_TYPE = "application/vnd.voidcode.tool-result+json"
+_EDIT_ENTRY_KEYS: frozenset[str] = frozenset({"range", "newText", "oldString", "newString"})
+
+
+def _is_diff_edit_list(value: object) -> bool:
+    return (
+        isinstance(value, (list, tuple))
+        and bool(value)
+        and all(isinstance(item, Mapping) and any(key in item for key in _EDIT_ENTRY_KEYS) for item in value)
+    )
+
+
+def _omit_redundant_diff_args(wire: Mapping[str, object]) -> Mapping[str, object]:
+    omit: set[str] = set()
+    if "oldString" in wire and "newString" in wire:
+        omit.add("oldString")
+        omit.add("newString")
+    if "edits" in wire and _is_diff_edit_list(wire["edits"]):
+        omit.add("edits")
+    if not omit:
+        return wire
+    return {key: value for key, value in wire.items() if key not in omit}
+
+
+def _has_expandable_result_reference(result: ToolResult) -> bool:
+    ref = result.result_reference
+    if ref is None:
+        return False
+    bounds = result.output.bounds
+    if bounds.truncated or bounds.partial or bounds.reference is not None:
+        return True
+    if ref.media_type != _TOOL_RESULT_JSON_MEDIA_TYPE:
+        return True
+    return ref.bytes > TOOL_OUTPUT_BYTES
+
+
+def _format_line_range(first: int, last: int, total: int | None, *, truncated: bool = False) -> str:
+    range_text = f"line {first}" if first == last else f"lines {first}–{last}"
+    summary = f"{range_text} of {total}" if total is not None else range_text
+    return f"{summary} (truncated)" if truncated else summary
+
+
+def _quiet_read_summary(result: ToolSuccess[ToolBody]) -> str | None:
+    if len(result.coverage) == 1:
+        obs = result.coverage[0]
+        if obs.whole_file:
+            return "1 line" if obs.line_count == 1 else f"{obs.line_count} lines"
+        if obs.lines:
+            total = obs.line_count if obs.line_count > 0 else None
+            return _format_line_range(obs.lines[0], obs.lines[-1], total, truncated=obs.clipped)
+    if result.body is None:
+        return None
+    payload = result.body.as_payload()
+    if payload.get("type") != "file":
+        return None
+    raw_lines = payload.get("lines")
+    line_count = payload.get("line_count")
+    total = line_count if type(line_count) is int and line_count >= 0 else None
+    truncated = payload.get("truncated") is True
+    partial = payload.get("partial") is True
+    if not isinstance(raw_lines, (list, tuple)):
+        return None
+    line_numbers: list[int] = []
+    for entry in raw_lines:
+        if not isinstance(entry, Mapping):
+            return None
+        line_no = entry.get("line")
+        if type(line_no) is not int or line_no < 1:
+            return None
+        line_numbers.append(line_no)
+    if not line_numbers:
+        return "0 lines" if total == 0 else None
+    first, last = line_numbers[0], line_numbers[-1]
+    if not truncated and not partial and first == 1 and total is not None and len(line_numbers) == total:
+        return "1 line" if total == 1 else f"{total} lines"
+    return _format_line_range(first, last, total, truncated=truncated)
 
 
 def _format_scalar_arg(value: object) -> tuple[str, bool]:
@@ -58,11 +138,12 @@ def _format_compact_args(arguments: object) -> tuple[str, bool]:
     """Minimalist key=value formatting for arbitrary tool arguments (zero tool-name guessing)."""
     wire = json_wire_value(arguments)
     if isinstance(wire, Mapping):
-        if not wire:
+        filtered = _omit_redundant_diff_args(wire)
+        if not filtered:
             return "", False
         tokens: list[str] = []
         shortened = False
-        for key, value in wire.items():
+        for key, value in filtered.items():
             clean_key = escape_terminal_controls(str(key))
             rendered_val, was_clipped = _format_scalar_arg(value)
             shortened = shortened or was_clipped
@@ -248,11 +329,17 @@ def render_tool_result(
     failed = interrupted or isinstance(result, ToolFailure)
     rows: list[str] = []
     output = result.output
-    artifact_available = result.result_reference is not None
+    artifact_available = _has_expandable_result_reference(result)
     quiet_success = not failed and not isinstance(output, CompositeOutput) and output.presentation == "" and result.display is None
     if quiet_success:
         diff_rows = _render_diff_body(result.body, width, resolved)
-        return diff_rows or []
+        if diff_rows:
+            return diff_rows
+        if isinstance(result, ToolSuccess):
+            read_summary = _quiet_read_summary(result)
+            if read_summary is not None:
+                return [resolved.fg("dim", read_summary)]
+        return []
 
     bounds = output.bounds
     flags = [name for name, value in (("truncated", bounds.truncated), ("partial", bounds.partial)) if value]

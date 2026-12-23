@@ -15,8 +15,9 @@ from voidcode.capabilities.context_queries import (
     PrePruneStats,
     ToolContextSlice,
 )
+from voidcode.capabilities.providers.native.model_catalog import catalog_model_limits
 from voidcode.sdk.hooks import RequestWindow, UsageFact
-from voidcode.sdk.provider import ProviderMessage, ProviderTurnResult
+from voidcode.sdk.provider import ModelContextLimits, ProviderMessage, ProviderTurnResult
 from voidcode.sdk.services import HistoryServices, PluginServices
 from voidcode.sdk.transcript import ContextRecord, TranscriptDispatch, TranscriptInterrupted, TranscriptTool
 
@@ -82,6 +83,32 @@ def _nonneg_int_or_none(row: Mapping[str, object] | None, key: str) -> int | Non
         return None
     val = row.get(key)
     return val if type(val) is int and val >= 0 else None
+
+
+def _effective_input_limit(limits: ModelContextLimits) -> int | None:
+    if type(limits.max_input_tokens) is int and limits.max_input_tokens > 0:
+        return limits.max_input_tokens
+    if (
+        type(limits.context_window) is int
+        and limits.context_window > 0
+        and type(limits.max_output_tokens) is int
+        and limits.max_output_tokens > 0
+        and limits.context_window - limits.max_output_tokens >= 1
+    ):
+        return limits.context_window - limits.max_output_tokens
+    return None
+
+
+def _configured_model_target(services: PluginServices) -> tuple[str, str] | None:
+    configured = services.config_summary().model
+    if not isinstance(configured, str) or "/" not in configured:
+        return None
+    raw_provider, _, raw_model = configured.partition("/")
+    provider = raw_provider.strip()
+    model = raw_model.strip()
+    if not provider or not model:
+        return None
+    return provider, model
 
 
 def _share_percent(part: int, total: int) -> float | None:
@@ -279,6 +306,14 @@ def collect_context_stats(services: PluginServices, config: CompactionConfig) ->
             rate=tokens_per_character,
             unknown_images=unknown_image_inventory,
         )
+    else:
+        target = _configured_model_target(services)
+        if target is not None:
+            provider_name, model_name = target
+            limits = catalog_model_limits(provider_name, model_name)
+            if limits is not None:
+                context_window = limits.context_window
+                input_limit_tokens = _effective_input_limit(limits)
 
     history_stored = estimate_stored_context_tokens(events, previous_covered_to_sequence=active_to)
     stored_estimate_tokens = history_stored if fact_stored_estimate is None else max(fact_stored_estimate, history_stored)

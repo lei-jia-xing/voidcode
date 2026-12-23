@@ -585,6 +585,26 @@ def load_model_choices(workspace: Path, *, picker: InteractiveModelPicker, sessi
     return ModelChoicesLoadedEvent(picker=picker, models=models, session_id=session_id, generation=generation)
 
 
+def _is_model_outside_local_catalog(workspace: Path, model_id: str) -> bool:
+    """True only when a local static or cached live catalog exists for the provider and omits ``model_id``."""
+    if "/" not in model_id:
+        return False
+    provider, rest = model_id.split("/", 1)
+    norm_provider = provider.strip().lower()
+    norm_model = rest.strip().lower()
+    if not norm_provider or not norm_model:
+        return False
+    static_ids = static_catalog_model_ids(norm_provider)
+    if static_ids:
+        return norm_model not in static_ids
+    workspace_key = str(workspace.resolve())
+    with _LIVE_MODEL_CACHE_LOCK:
+        for (ws_key, cached_provider, _digest), (_ts, listed) in _LIVE_MODEL_CACHE.items():
+            if ws_key == workspace_key and cached_provider.strip().lower() == norm_provider and listed:
+                return norm_model not in {item.strip().lower() for item in listed}
+    return False
+
+
 def _rollback_model_config(config_path: Path, previous_bytes: bytes | None, written_bytes: bytes | None) -> str | None:
     """Restore ``voidcode.toml`` after a rejected ``reload``, without clobbering concurrent writes."""
     if written_bytes is None:
@@ -630,7 +650,17 @@ def switch_model(
     if result.status == "ok":
         data = result.data if isinstance(result.data, Mapping) else {}
         to_revision = str(data.get("to_revision_id", "")) or revision
-        return ModelSwitchDoneEvent(ok=True, revision=to_revision, session_id=session_id, generation=generation)
+        value_text = str(value)
+        not_in_catalog = field == "model" and _is_model_outside_local_catalog(workspace, value_text)
+        return ModelSwitchDoneEvent(
+            ok=True,
+            revision=to_revision,
+            field=field,
+            value=value_text,
+            not_in_catalog=not_in_catalog,
+            session_id=session_id,
+            generation=generation,
+        )
     rollback_note = _rollback_model_config(config_path, previous_bytes, written_bytes) or ""
     return ModelSwitchDoneEvent(
         ok=False,

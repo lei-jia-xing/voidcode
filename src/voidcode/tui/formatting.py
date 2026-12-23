@@ -19,7 +19,7 @@ from voidcode.sdk.services import NoticeLevel
 from voidcode.sdk.views import PluginViewDescriptor
 
 from .styles import Styles
-from .term import clamp_row, crop_row_right, escape_terminal_controls, visible_width
+from .term import clamp_row, escape_terminal_controls, visible_width, wrap_plain
 
 type NoticeTone = NoticeLevel
 
@@ -341,6 +341,58 @@ def format_tokens_per_second(tps: float, *, compact: bool = False) -> str:
     return f"{tps:.0f} tok/s" if tps >= 100.0 else f"{tps:.1f} tok/s"
 
 
+def format_help_rows(text: str, width: int) -> list[str]:
+    """Wrap plain help lines with hanging indents while respecting display width."""
+    clean = escape_terminal_controls(text, preserve_newlines=True, preserve_tabs=True)
+    lines = clean.split("\n")
+    if width <= 0:
+        return lines
+    out: list[str] = []
+    for line in lines:
+        stripped = line.lstrip(" ")
+        leading = len(line) - len(stripped)
+        if not stripped or leading == 0 or visible_width(line) <= width:
+            out.append(line)
+            continue
+        first_indent = " " * leading
+        cont_indent = " " * min(leading + 2, max(leading, width // 4))
+        first_chunks = wrap_plain(stripped, max(1, width - len(first_indent)))
+        out.append(first_indent + first_chunks[0])
+        if len(first_chunks) > 1:
+            rest = " ".join(first_chunks[1:])
+            for part in wrap_plain(rest, max(1, width - len(cont_indent))):
+                out.append(cont_indent + part)
+    return out
+
+
+def shorten_workspace_tail(workspace: str, room: int) -> str | None:
+    """Shorten ``workspace`` along path boundaries as ``…/tail`` or ``basename``; ``None`` drops it."""
+    if not workspace or room <= 0:
+        return None
+    if visible_width(workspace) <= room:
+        return workspace
+    trimmed = workspace.rstrip("/\\")
+    if not trimmed:
+        return None
+    if "/" in trimmed:
+        sep_ch = "/"
+    elif "\\" in trimmed:
+        sep_ch = "\\"
+    else:
+        return None
+    parts = [part for part in trimmed.split(sep_ch) if part]
+    if not parts:
+        return None
+    for tail_count in range(len(parts) - 1, 0, -1):
+        candidate = f"…{sep_ch}{sep_ch.join(parts[-tail_count:])}"
+        if visible_width(candidate) <= room:
+            return candidate
+    basename = parts[-1]
+    if visible_width(basename) <= room:
+        return basename
+    return None
+
+
 def footer_row(
     workspace: str,
     model: str,
@@ -352,7 +404,7 @@ def footer_row(
     width: int,
     compact: bool,
 ) -> str:
-    """Drop usage, crop workspace, drop session, crop/drop workspace, then context."""
+    """Drop usage, shorten workspace, drop session, shorten/drop workspace, then context."""
     sep = " · "
     if compact:
         return clamp_row(sep.join([s for s in (model, effort) if s]), width)
@@ -370,13 +422,15 @@ def footer_row(
         if visible_width(text) <= width:
             return text
 
-    # 3. Crop the workspace while retaining the optional session and model context.
+    # 3. Shorten the workspace on path boundaries while retaining session and model context.
     if workspace:
         rest = sep.join(s for s in (session, model, effort, context) if s)
         rest_w = visible_width(sep + rest) if rest else 0
         room = max(0, width - rest_w)
-        if room >= 8 and visible_width(workspace) > room:
-            return crop_row_right(workspace, room) + (sep + rest if rest else "")
+        if visible_width(workspace) > room:
+            short = shorten_workspace_tail(workspace, room)
+            if short is not None:
+                return short + (sep + rest if rest else "")
 
     # 4. Drop the session before sacrificing workspace or model context.
     if session:
@@ -388,8 +442,10 @@ def footer_row(
             rest = sep.join(s for s in (model, effort, context) if s)
             rest_w = visible_width(sep + rest) if rest else 0
             room = max(0, width - rest_w)
-            if room >= 8 and visible_width(workspace) > room:
-                return crop_row_right(workspace, room) + (sep + rest if rest else "")
+            if visible_width(workspace) > room:
+                short = shorten_workspace_tail(workspace, room)
+                if short is not None:
+                    return short + (sep + rest if rest else "")
 
     # 5. Drop workspace, then context; the model is the final clamped fallback.
     tail_with_ctx = [s for s in (model, effort, context) if s]

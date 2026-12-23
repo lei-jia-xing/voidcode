@@ -22,6 +22,12 @@ from .formatting import (
     effort_segment as _effort_segment,
 )
 from .formatting import (
+    format_cost_usd as _format_cost_usd,
+)
+from .formatting import (
+    format_tokens_per_second as _format_tokens_per_second,
+)
+from .formatting import (
     levels_text as _levels_text,
 )
 from .formatting import (
@@ -207,6 +213,8 @@ class CommandCoordinator:
             sessions.show_views(arg_str.strip())
         elif name == "trace":
             sessions.show_trace()
+        elif name == "usage":
+            self._show_usage_summary()
         elif name == "thinking":
             sessions.handle_thinking_command(arg_str.strip())
         elif name == "copy":
@@ -215,6 +223,41 @@ class CommandCoordinator:
             sessions.export_transcript(arg_str)
         elif name == "quit":
             app.running = False
+
+    def _show_usage_summary(self) -> None:
+        """Commit a compact session token, context, cost, and speed readout from hydrated state."""
+        app = self._app
+        model = app.state.upgrade.model if app.state.upgrade is not None else None
+        rows = [app.styles.render("accent", "=== Session Usage ===")]
+        if app.state.upgrade is not None:
+            rows.append(f"  model: {_safe(_model_segment(model))}")
+        in_tok = app.state.cumulative_input_tokens
+        out_tok = app.state.cumulative_output_tokens
+        if in_tok > 0 or out_tok > 0:
+            rows.append(f"  tokens: in {in_tok:,} · out {out_tok:,} · total {in_tok + out_tok:,}")
+        else:
+            rows.append("  tokens: none recorded yet")
+        if app.state.latest_input_tokens is not None:
+            used = app.state.latest_input_tokens
+            window = model.context_window if model is not None else None
+            if window is not None and window > 0:
+                ctx_text = f"{used:,}/{window:,} ({round(used * 100 / window)}%)"
+            else:
+                ctx_text = f"{used:,} tokens"
+            if app.state.latest_cache_read_tokens is not None and used > 0:
+                cache_pct = round(min(app.state.latest_cache_read_tokens, used) * 100 / used)
+                ctx_text = f"{ctx_text} · {cache_pct}% cache"
+            rows.append(f"  context: {ctx_text}")
+        if app.state.cumulative_cost_usd is not None:
+            rows.append(f"  cost: {_format_cost_usd(app.state.cumulative_cost_usd, approx=app.state.has_unknown_cost)}")
+        elif app.state.has_unknown_cost:
+            rows.append("  cost: unknown")
+        if app.state.latest_output_tps is not None:
+            speed = _format_tokens_per_second(app.state.latest_output_tps)
+            if speed:
+                rows.append(f"  speed: {speed}")
+        rows.append(app.styles.fg("dim", "  Use /trace for per-turn spans and latency breakdown."))
+        app.terminal.commit_rows(rows)
 
     def local_argument_choices(self) -> dict[str, tuple[tuple[str, str], ...]]:
         """Build local argument completion options only when typing a local command's argument."""
@@ -463,8 +506,8 @@ class CommandCoordinator:
         client = app.client
         label = "effort" if field == "reasoning_effort" else field
         app.status_line = f"Switching {label}..."
-
-        app._work.submit(
+        app.state.model_switch_in_flight = True
+        submitted = app._work.submit(
             "ModelSwitch",
             lambda: app.event_queue.put(
                 operations.switch_model(
@@ -478,6 +521,8 @@ class CommandCoordinator:
                 )
             ),
         )
+        if submitted is None:
+            app.state.model_switch_in_flight = False
 
     def dispatch_shortcut(self, descriptor: CommandDescriptor) -> None:
         """Run one cached catalog chord without touching the composer draft."""
@@ -604,6 +649,9 @@ class CommandCoordinator:
             return
         effects = frozenset(descriptor.effects)
         surface_result = descriptor.owner == "core" and effects <= {ToolEffect.READ}
+        command_text = match.arguments.strip()
+        if command_text:
+            app.terminal.commit_rows([app.styles.fg("dim", _safe(f"{entry.prefix} {command_text}"))])
         app.status_line = f"Dispatching {entry.label}..."
         app._invoke_async(
             descriptor.name,

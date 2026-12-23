@@ -671,8 +671,16 @@ def _activation_committed(app: CoreTuiApp, committed: _ActivationCommittedPayloa
         catalog.load(app, rows=rows)
     app._streams.refresh_health_async()
     app._present_queued_confirmation()
-    short_rev = to_revision_id[:8] if len(to_revision_id) > 8 else to_revision_id
-    rows.append(app.styles.fg("success", f"[Reloaded: revision {safe(short_rev)} admitted]"))
+    suppress_notice = False
+    if app.state.model_switch_in_flight:
+        app.state.suppressed_reload_revision = to_revision_id
+        suppress_notice = True
+    elif app.state.suppressed_reload_revision == to_revision_id:
+        app.state.suppressed_reload_revision = None
+        suppress_notice = True
+    if not suppress_notice:
+        short_rev = to_revision_id[:8] if len(to_revision_id) > 8 else to_revision_id
+        rows.append(app.styles.fg("success", f"[Reloaded: revision {safe(short_rev)} admitted]"))
     if dropped:
         rows.append(app.styles.fg("warning", "Warning: pending action discarded after configuration changed"))
 

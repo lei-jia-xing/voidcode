@@ -172,7 +172,7 @@ def test_local_bare_effort_opens_picker_when_levels_declared(tmp_path: Path) -> 
     app._handle_overlay_key(Key("down"))
     app._handle_overlay_key(Key("enter"))
     _settle(app)
-    assert "Model switched: revision rev-2 admitted" in _plain(terminal.committed)
+    assert "[Effort set: high (rev rev-2)]" in _plain(terminal.committed)
 
 
 @pytest.mark.parametrize(
@@ -233,7 +233,7 @@ def test_declared_effort_capability_switches_and_reloads(tmp_path: Path) -> None
     payload = tomllib.loads((tmp_path / "voidcode.toml").read_text(encoding="utf-8"))
     assert payload["model"]["reasoning_effort"] == "high"
     assert client.invoked == [("s1", "reload", "rev-1")]
-    assert "Model switched: revision rev-2 admitted" in _plain(terminal.committed)
+    assert "[Effort set: high (rev rev-2)]" in _plain(terminal.committed)
 
 
 def test_tui_client_dispatch_has_no_transport_identity_checks() -> None:

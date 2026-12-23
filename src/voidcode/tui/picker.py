@@ -26,6 +26,26 @@ __all__ = [
 
 _WORD_SEPARATORS = frozenset(" _-./:")
 _PAGE_STEP = 6
+_CATEGORY_BADGES: dict[Literal["control", "command", "view"], str] = {
+    "control": "[ui]",
+    "command": "[cmd]",
+    "view": "[view]",
+}
+
+
+def _truncate_with_ellipsis(line: str, limit: int) -> str:
+    """Truncate ``line`` to ``limit`` cells with trailing ``…``, preferring separator breaks."""
+    if limit <= 0:
+        return ""
+    if visible_width(line) <= limit:
+        return line
+    if limit == 1:
+        return "…"
+    clipped = clamp_row(line, limit - 1)
+    cut = max(clipped.rfind(" "), clipped.rfind("|"))
+    if cut > len(clipped) // 2:
+        clipped = clipped[:cut]
+    return clipped.rstrip() + "…"
 
 
 def _score_field(needle: str, haystack: str) -> int | None:
@@ -206,7 +226,7 @@ class InteractivePalette:
         preview_lines: list[str] = []
         if selected is not None and selected.preview and max_rows >= 12:
             raw_preview = escape_terminal_controls(selected.preview, preserve_newlines=True).splitlines()
-            preview_lines = [clamp_row(line, max(4, inner - 2)) for line in raw_preview[:4]]
+            preview_lines = [_truncate_with_ellipsis(line, max(4, inner - 2)) for line in raw_preview[:4]]
 
         preview_budget = (len(preview_lines) + 1) if preview_lines else 0
         # Reserve borders (2) + filter bar (1) + footer hint (1) + optional preview
@@ -231,7 +251,7 @@ class InteractivePalette:
             entry = filtered[idx]
             is_sel = idx == self.selected_index
             gutter = f" {cursor_glyph} " if is_sel else "   "
-            badge = f"[{entry.category[:3]}] "
+            badge = f"{_CATEGORY_BADGES[entry.category]} "
             chord_text = f"  {entry.shortcut}" if entry.shortcut else ""
             label_clean = escape_terminal_controls(entry.label)
             detail_clean = f"  {escape_terminal_controls(entry.detail)}" if entry.detail else ""

@@ -39,7 +39,7 @@ from .events import (
     StreamEventEvent,
     StreamHeadEvent,
 )
-from .formatting import command_result_rows, notice_row, prefixed_rows, safe
+from .formatting import command_result_rows, format_help_rows, notice_row, prefixed_rows, safe
 from .gates import ApprovalRequested, ConfirmationGate, ConfirmationRequested, GateDecided
 from .input_catalog import _TUI_CONTROLS
 from .stream_handlers import handle_stream_event
@@ -175,12 +175,15 @@ def _handle_command_done(app: CoreTuiApp, frame: CommandDoneEvent, rows: list[st
     if frame.status in ("ok", "error") and not fenced and not gate_open:
         app.status_line = ""
     if frame.result is not None:
-        rows.extend(command_result_rows(frame.name, frame.result, app.styles, app.terminal.content_width))
-        if frame.name == "help" and frame.result.status == "ok" and isinstance(frame.result.data, Mapping) and "commands" in frame.result.data:
-            rows.append("")
-            rows.append("TUI Controls:")
-            for control in _TUI_CONTROLS:
-                rows.append(f"  /{control.usage} — {control.summary}")
+        rendered_rows = command_result_rows(frame.name, frame.result, app.styles, app.terminal.content_width)
+        if frame.name == "help" and frame.result.status == "ok" and frame.result.presentation is None:
+            rendered_rows = format_help_rows("\n".join(rendered_rows), app.terminal.content_width)
+            if isinstance(frame.result.data, Mapping) and "commands" in frame.result.data:
+                controls = ["", "TUI Controls:"]
+                for control in _TUI_CONTROLS:
+                    controls.append(f"  /{control.usage} — {control.summary}")
+                rendered_rows.extend(format_help_rows("\n".join(controls), app.terminal.content_width))
+        rows.extend(rendered_rows)
     if frame.status == "ok":
         app._refresh_live_views()
 

@@ -206,7 +206,8 @@ def test_model_switch_rewrites_and_reloads_off_the_ui_thread(tmp_path: Path) -> 
     _settle(app)
     assert client.calls == [("s1", "reload", "rev-1")]
     assert (tmp_path / "voidcode.toml").exists()
-    assert "Model switched: revision rev-2 admitted" in _plain(terminal.committed)
+    assert "[Model switched: openai/gpt-5.2 (rev rev-2)]" in _plain(terminal.committed)
+    assert "Reloaded:" not in _plain(terminal.committed)
 
 
 def test_model_switch_rolls_back_config_and_clears_status_on_reload_failure(tmp_path: Path) -> None:

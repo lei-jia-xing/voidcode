@@ -63,4 +63,4 @@
 - [ ] **`mcp`：运行时重连与首连 HTTP 429 退避**：[`_session.py`](mcp/_session.py) 当前仅在 `tools/list` 断连重试一次，未覆盖 `resources/list`、`resources/read` 与崩溃 stdio 服务重拉起，且远端 HTTP `429` 无 `Retry-After` 退避（OMP `#19240`）。`tools/call` 保持 `replay_policy="never"` 不盲重放；重连时显式释放旧监听/工具引用防泄漏（OMP `#11784`）。
 - [ ] **`lsp`：评估单 owner 线程队头阻塞与重启清旧诊断**：确认单个卡死语言服务器阻塞跨服务器/跨会话请求的边界（[`plugins/lsp/README.md`](lsp/README.md)），并确认进程重启时清空 `diagnostics_ledger.py` 陈旧条目。
 - [ ] **`snapshots` / `/rewind`：评估独立“仅恢复代码保留对话”模式**：对齐 Claude Code `/rewind` 选项，允许恢复工作区文件而保留失败排查对话上下文。
-- [ ] **`subagents`：精简 `/subagents monitor` 帮助行参数噪音**：将 7 个内部分页参数隐藏或收拢为简洁 usage（与 [`tui/TODO.md`](../tui/TODO.md) `/help` 改进协同）。
+- [x] **`subagents`：精简 `/subagents monitor` 帮助行参数噪音**：[`monitor.py`](subagents/monitor.py) 已改用简洁描述与空 `hint`，`/help` 输出 `/subagents monitor — Inspect running subagents and their recent activity.`（全部 8 个 schema 字段保持不变）。

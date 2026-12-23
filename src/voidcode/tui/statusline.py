@@ -28,9 +28,10 @@ from .formatting import (
     model_segment,
     safe,
     short_workspace,
+    shorten_workspace_tail,
 )
 from .styles import Styles, resolve_component
-from .term import clamp_row, crop_row_right, visible_width
+from .term import clamp_row, visible_width
 from .ui_layout import render_ui_view
 
 __all__ = ["StatuslineSnapshot", "render_statusline_row"]
@@ -171,6 +172,8 @@ def _render_segment(
             return _status_span(styles, "statusline_muted", snap.session_id[:8]), 40
         return None
     if name == "model":
+        if snap.upgrade is None:
+            return None
         return _status_span(styles, "statusline", model_segment(model)), 0
     if name == "effort":
         effort = effort_segment(model)
@@ -219,8 +222,9 @@ def _shrink_elastic_segment(
 ) -> str | None:
     """Try elastically compacting a segment before dropping it on narrow terminals."""
     model = snap.upgrade.model if snap.upgrade is not None else None
-    if name == "workspace" and workspace_full and room >= 8 and visible_width(rendered) > room:
-        return _status_span(styles, "statusline_muted", crop_row_right(workspace_full, room))
+    if name == "workspace" and workspace_full and visible_width(rendered) > room:
+        short = shorten_workspace_tail(workspace_full, room)
+        return _status_span(styles, "statusline_muted", short) if short is not None else None
     if name == "model" and model is not None:
         full_text = model_segment(model)
         if "/" in full_text:
@@ -348,9 +352,10 @@ def render_statusline_row(snap: StatuslineSnapshot, *, width: int, styles: Style
             else:
                 context_segment = context_text
         usage_segment = _usage_text(snap, include_cost=True)
+        model_text = "" if snap.upgrade is None else model_segment(model)
         raw = footer_row(
             workspace,
-            model_segment(model),
+            model_text,
             effort_segment(model),
             context_segment,
             usage_segment,
@@ -358,7 +363,9 @@ def render_statusline_row(snap: StatuslineSnapshot, *, width: int, styles: Style
             width=width,
             compact=snap.chrome.footer == "compact",
         )
-        return styles.fg("text", raw) if raw else ""
+        if not raw:
+            return " " if snap.upgrade is None else ""
+        return styles.fg("text", raw)
 
     segment_names = list(snap.chrome.statusline_segments)
     if snap.chrome.footer == "compact" and not snap.custom_configured:
@@ -373,7 +380,7 @@ def render_statusline_row(snap: StatuslineSnapshot, *, width: int, styles: Style
         if item is not None:
             rendered_items.append((seg_name, item[0], item[1]))
     if not rendered_items:
-        return ""
+        return " " if snap.upgrade is None else ""
     return _fit_segments(
         rendered_items,
         separator=snap.chrome.statusline_separator,

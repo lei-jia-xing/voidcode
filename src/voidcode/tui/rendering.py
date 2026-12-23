@@ -584,7 +584,8 @@ def render_frame(app: CoreTuiApp) -> None:
     context_row = (context,) if context else ()
     notice = app.styles.fg("dim", app.status_line) if app.status_line else ""
     notice_rows = tuple(wrap_row(notice, width, color_system=app.terminal.color_system)) if notice else ()
-    quit_hint = app.styles.fg("dim", "Press Ctrl+C again to exit") if snap.quit_hint_active else ""
+    show_quit_hint = snap.quit_hint_active and "ctrl+c again to exit" not in app.status_line.lower()
+    quit_hint = app.styles.fg("dim", "Press Ctrl+C again to exit") if show_quit_hint else ""
     footer_rows = tuple(row for row in (*context_row, *notice_rows, quit_hint) if row)
     panel_box = app.chrome.rich_box
     if app.pending_approval is not None:

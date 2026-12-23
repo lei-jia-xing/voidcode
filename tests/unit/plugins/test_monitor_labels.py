@@ -272,3 +272,38 @@ def test_subagent_status_view_projects_live_state_and_elapsed_time() -> None:
         "failed",
     ):
         assert token in rendered_text
+
+
+def test_monitor_command_help_hides_pagination_cursors_while_preserving_schema() -> None:
+    from collections.abc import Mapping
+
+    from voidcode.sdk.command_help import command_usage
+    from voidcode.sdk.commands import CommandDescriptor
+
+    command = MonitorCommand()
+    defn = command.definition
+    descriptor = CommandDescriptor(
+        name=defn.name,
+        owner="subagents",
+        description=defn.description,
+        argument_schema=command.argument_schema(),
+        effects=tuple(defn.effects),
+        busy_gate=defn.busy_gate,
+        has_input=True,
+        entry=defn.entry,
+        default_shortcut=defn.default_shortcut,
+    )
+    assert command_usage(descriptor) == "/subagents monitor"
+    assert defn.description == "Inspect running subagents and their recent activity."
+    properties = descriptor.argument_schema.get("properties")
+    assert isinstance(properties, Mapping)
+    assert set(properties) == {
+        "target_session_id",
+        "after_sequence",
+        "history_offset",
+        "limit",
+        "roster_offset",
+        "detail_offset",
+        "detail_version",
+        "selection",
+    }

@@ -129,7 +129,7 @@ class OverlayCoordinator:
                 current = app.state.overlays.approval
                 if current is None or current.request_id != change.gate.request_id:
                     app.state.overlays.show_approval(InteractiveApproval(change.gate))
-                app.status_line = f"Tool approval required: {change.gate.tool_name}"
+                app.status_line = ""
             return
         if isinstance(change, ConfirmationRequested):
             gate = change.gate

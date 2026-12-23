@@ -437,10 +437,10 @@ class MonitorCommand(PydanticCommand[_MonitorArgs]):
 
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name=MONITOR_COMMAND,
-        description="Subagents",
+        description="Inspect running subagents and their recent activity.",
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
-        entry=SlashEntry(path=("subagents", "monitor")),
+        entry=SlashEntry(path=("subagents", "monitor"), hint=""),
         default_shortcut="alt+a",
     )
 

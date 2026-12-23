@@ -308,11 +308,25 @@ def _handle_model_choices_loaded(app: CoreTuiApp, frame: ModelChoicesLoadedEvent
 
 
 def _handle_model_switch_done(app: CoreTuiApp, frame: ModelSwitchDoneEvent, rows: list[str]) -> None:
+    app.state.model_switch_in_flight = False
     if frame.ok:
+        if app.state.suppressed_reload_revision == frame.revision:
+            app.state.suppressed_reload_revision = None
+        else:
+            app.state.suppressed_reload_revision = frame.revision
         catalog.invalidate(app, frame.revision)
-        rows.append(app.styles.fg("success", f"[Model switched: revision {safe(frame.revision)} admitted]"))
+        short_rev = frame.revision[:8] if len(frame.revision) > 8 else frame.revision
+        if frame.field == "model" and frame.value:
+            note = " (not in local catalog)" if frame.not_in_catalog else ""
+            message = f"[Model switched: {safe(frame.value)} (rev {safe(short_rev)}){note}]"
+        elif frame.field == "reasoning_effort" and frame.value:
+            message = f"[Effort set: {safe(frame.value)} (rev {safe(short_rev)})]"
+        else:
+            message = f"[Model switched: revision {safe(short_rev)} admitted]"
+        rows.append(app.styles.fg("success", message))
         app._streams.refresh_health_async()
         return
+    app.state.suppressed_reload_revision = None
     if app.state.upgrade is None or not app.state.upgrade.fenced:
         app.status_line = ""
     label = "Config rewrite refused" if frame.stage == "config" else "Model switch failed"
