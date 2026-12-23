@@ -192,7 +192,8 @@ def test_command_persists_supervisor_changes_even_after_throw(core: Core, monkey
     def observed_run(self, *args, **kwargs):
         result = original(self, *args, **kwargs)
         # Exercise the supervisor-report boundary without requiring a native sandbox.
-        change = Change(str(core.workspace / "changed.txt"), "create", content_hash="observed-hash")
+        observed_digest = "a" * 64
+        change = Change(str(core.workspace / "changed.txt"), "create", content_hash=observed_digest)
         return replace(result, effects=ObservedEffects(changes=(change, change, Change("/tmp/scratch", scratch=True))))
 
     monkeypatch.setattr(ProcessRegistry, "run", observed_run)
@@ -210,5 +211,5 @@ def test_command_persists_supervisor_changes_even_after_throw(core: Core, monkey
     completed = [e for e in core.events_after("s") if e.event_type == "core.command_completed"]
     assert len(completed) == 1
     payload = json_wire_object(completed[0].payload)
-    assert payload["observed_changes"] == [{"path": str(core.workspace / "changed.txt"), "operation": "create", "content_hash": "observed-hash"}]
+    assert payload["observed_changes"] == [{"path": str(core.workspace / "changed.txt"), "operation": "create", "content_hash": "a" * 64}]
     assert payload["cancelled"] is False

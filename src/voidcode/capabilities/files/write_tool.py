@@ -92,6 +92,7 @@ def _raise_if_cancelled(context: ToolContext) -> None:
 def _last_known_path_hash(
     services: PluginServices,
     display_path: str,
+    target_path: Path,
     *,
     context: ToolContext,
 ) -> str | None:
@@ -100,6 +101,7 @@ def _last_known_path_hash(
     Returns ``None`` if the path was never observed, was deleted/moved away, or had a
     tracked mutation without a post-change hash so valid writes are never blocked falsely.
     """
+    target_keys = {display_path, str(target_path)}
     last_hash: str | None = None
     after_sequence = 0
     while True:
@@ -109,18 +111,18 @@ def _last_known_path_hash(
             if not isinstance(fact, InvocationFinishedFact) or fact.status != "ok":
                 continue
             for observation in fact.reads:
-                if observation.path == display_path and not observation.clipped:
+                if observation.path in target_keys and not observation.clipped:
                     last_hash = observation.content_hash
             if fact.changes is not None:
                 for change in fact.changes:
-                    if change.operation == "delete" and change.path == display_path:
+                    if change.operation == "delete" and change.path in target_keys:
                         last_hash = None
                     elif change.operation == "move":
-                        if change.old_path == display_path:
+                        if change.old_path in target_keys:
                             last_hash = None
-                        if change.path == display_path:
+                        if change.path in target_keys:
                             last_hash = change.content_hash
-                    elif change.path == display_path:
+                    elif change.path in target_keys:
                         last_hash = change.content_hash
         if not page.has_more or page.next_sequence <= after_sequence:
             break
@@ -308,7 +310,7 @@ class WriteTool(PydanticTool[_WriteArgs]):
 
         if initial_stat is not None and not is_local:
             try:
-                expected_hash = _last_known_path_hash(services, display_path, context=context)
+                expected_hash = _last_known_path_hash(services, display_path, candidate, context=context)
             except _WriteCancelled:
                 return ToolFailure(
                     self.definition.name,

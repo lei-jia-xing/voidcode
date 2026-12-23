@@ -10,7 +10,7 @@ Expose configured MCP servers through native remote tools, explicit resource too
 - `mcp_list_resource_templates(server)` exposes URI templates. A template is a descriptor, not a readable URI; VoidCode does not expand RFC 6570 templates client-side.
 - `/mcp` passively inventories configured servers and this session's known tools/prompts. `/mcp <server> [kind=tools|prompts] [offset=N]` pages cached details without connecting.
 - `/mcp prompts` discovers prompts. `/mcp prompt <server> <prompt> [arguments JSON]` renders one and enqueues it as a user message for the next model turn.
-- Every MCP operation keeps effects `WRITE + NETWORK` and `replay_policy="never"`. Any request can execute server code, so none is downgraded to a local read or replayed after an uncertain outcome.
+- Discovery and resource operations (`mcp_discover`, `mcp_list_resources`, `mcp_list_resource_templates`, `mcp_read_resource`) declare `READ + NETWORK + EXECUTE` (no local workspace `WRITE`; `EXECUTE` reflects stdio MCP servers running as child processes and keeps approval/read-only gating intact). Projected remote tools (`mcp__*`, `tools/call`) keep conservative `WRITE + NETWORK` effects; server-provided annotation hints (such as `readOnlyHint`) remain advisory only and never lower governance effects. Prompt commands keep `WRITE + NETWORK` (`SESSION` added on `/mcp prompt`). All network MCP tools preserve `replay_policy="never"` so uncertain outcomes are never replayed.
 
 ## Configuration
 

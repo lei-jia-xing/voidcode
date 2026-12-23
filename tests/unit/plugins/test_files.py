@@ -2577,10 +2577,11 @@ def test_shared_primitives_path_and_diff(tmp_path: Path) -> None:
     assert "-    return 1" in diff
     assert "+    return 2" in diff
 
-    change = Change(path="sub/file.txt", operation="update", content_hash="abc")
+    sample_hash = "a" * 64
+    change = Change(path="sub/file.txt", operation="update", content_hash=sample_hash)
     assert change.path == "sub/file.txt"
     assert change.operation == "update"
-    assert change.content_hash == "abc"
+    assert change.content_hash == sample_hash
 
     assert line_ending_kinds("line1\r\nline2") == frozenset({"\r\n"})
     assert line_ending_kinds("line1\nline2") == frozenset({"\n"})
@@ -2935,3 +2936,50 @@ def test_read_tool_line_numbers_opt_in_keeps_raw_content_and_respects_budget(tmp
     assert isinstance(uri_err, ToolFailure)
     assert uri_err.diagnostics is not None
     assert uri_err.diagnostics.details["reason"] == "line_numbers_uri"
+
+
+def test_batch_tool_uri_and_range_edit_approval_preview(tmp_path: Path) -> None:
+    from voidcode.capabilities.files.range_edit import RangeEditTool
+    from voidcode.capabilities.files.resource_readers import read_tool_documentation
+    from voidcode.sdk.resources import ResourceReadCaller, ResourceReadRequest
+
+    plugin = create_plugin({})
+    tools_by_name = {t.definition.name: t.definition for t in plugin.tools}
+
+    class _DocsServices:
+        def list_tools(self) -> tuple[ToolDefinition, ...]:
+            return tuple(tools_by_name.values())
+
+        def tool_definition(self, name: str) -> ToolDefinition | None:
+            return tools_by_name.get(name)
+
+        def tool_owner(self, name: str) -> str | None:
+            return "files" if name in tools_by_name else None
+
+    caller = ResourceReadCaller(session_id="s1", workspace=tmp_path, revision_id="rev-test", run_id="run-test")
+    batch = read_tool_documentation(ResourceReadRequest("tool://read,write"), caller, _DocsServices())
+    assert batch is not None
+    assert tuple(batch.body["tool_names"]) == ("read", "write")
+    raw = str(batch.body["raw_content"])
+    assert "# Tool: read" in raw
+    assert "\n\n---\n\n" in raw
+    assert "# Tool: write" in raw
+
+    with pytest.raises(ValueError, match="empty tool name segment"):
+        read_tool_documentation(ResourceReadRequest("tool://read,"), caller, _DocsServices())
+    with pytest.raises(ValueError, match="unknown or hidden tool"):
+        read_tool_documentation(ResourceReadRequest("tool://read,missing"), caller, _DocsServices())
+
+    target = tmp_path / "sample.py"
+    target.write_text("a = 1\nb = 2\n", encoding="utf-8")
+    range_tool = RangeEditTool()
+    preview = range_tool.preview_approval(
+        {"edits": [{"path": "sample.py", "startLine": 2, "endLine": 2, "newText": "b = 99"}]},
+        tmp_path,
+    )
+    assert preview is not None
+    assert preview.path == "sample.py"
+    assert preview.before == "a = 1\nb = 2\n"
+    assert preview.after == "a = 1\nb = 99\n"
+    assert target.read_text(encoding="utf-8") == "a = 1\nb = 2\n"
+    assert range_tool.preview_approval({"edits": "invalid"}, tmp_path) is None

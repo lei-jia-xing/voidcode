@@ -79,7 +79,8 @@ def test_composite_projection_orders_text_and_two_images(tmp_path: Path) -> None
     result = _canonical(services, ToolSuccess("mcp", output=output, body=OpaqueToolBody({"k": "v"})))
     text, images, clipped = project_tool_result(result, max_bytes=TOOL_OUTPUT_BYTES, artifact_reader=services.page)
     document = json.loads(text)
-    assert document["body_omitted"] is True
+    assert "body_omitted" not in document
+    assert "projection_note" not in document
     assert "body" not in document
     body_text: str = document["text"]
     assert body_text.index("explanation here") < body_text.index("a\tb") < body_text.index("first chart")

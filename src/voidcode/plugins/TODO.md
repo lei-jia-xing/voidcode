@@ -47,7 +47,7 @@
 - [x] **改善文件编辑体验**：
   - [x] `ast_grep_replace`（单/多文件）与 `lsp_apply` 均已复用 [`summarize_diff`](../capabilities/files/paths.py) 输出 `diff`/`additions`/`deletions`（`files[]`），与 `edit`/`range_edit` 对齐并接入 TUI 多文件 diff card。
   - [x] 为 `edit` 失败补充近似匹配/缩进提示与多处匹配行号（[`edit_tool.py`](../capabilities/files/edit_tool.py#L91-L152)）。
-  - [x] 保留 `body_omitted`（多项测试契约依赖），[`coverage.py`](../core/coverage.py#L278) 裁剪顺序改为最后淘汰 `diagnostics` 以优先保住 `retry_guidance`。
+  - [x] [`coverage.py`](../core/coverage.py#L278) 裁剪顺序改为最后淘汰 `diagnostics` 以优先保住 `retry_guidance`；`body_omitted` 的去留已移至 Batch P 契约级重构（见 [`src/voidcode/TODO.md`](../TODO.md)）。
 - [x] **改善 `shell_exec` 与 `.voidcode/agents`**：
   - [x] `shell_exec` 非零退出时已附加有界 `stdout`/`stderr` 尾部摘要（[`shell_exec.py`](../capabilities/exec/shell_exec.py#L530-L540)）；`cwd`/`env`/`stdin` 扩展按需再议。
   - [x] 子 Agent 自定义配置增加 `.voidcode/agents` 发现（[`registry.py`](subagents/profiles/registry.py)，覆盖 `.claude/agents`）；按仓库严格校验约定，未知 frontmatter 键继续显式报错拒绝加载。

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict
 
 from ...sdk.codec import decode_provider_result, encode_tool_call, encode_tool_result
 from ...sdk.json_values import canonical_json_size
-from ...sdk.resources import documented_tool_name
+from ...sdk.resources import TOOL_DOCUMENTATION_BODY_TYPE, documented_tool_name
 from ...sdk.services import BudgetExhaustion
 from ...sdk.tools import ToolCall, ToolEffect, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
 from ..coverage import _target_paths, canonical_path
@@ -24,6 +25,18 @@ from ._tool_contracts import (
     effective_workspace,
     merge_result_changes,
 )
+
+
+def _documented_tool_names(body: object) -> tuple[str, ...]:
+    if not isinstance(body, Mapping) or body.get("type") != TOOL_DOCUMENTATION_BODY_TYPE:
+        return ()
+    raw_names = body.get("tool_names")
+    if raw_names is not None:
+        if not isinstance(raw_names, (list, tuple)) or not all(isinstance(item, str) and item for item in raw_names):
+            return ()
+        return tuple(dict.fromkeys(raw_names))
+    single = documented_tool_name(body)
+    return (single,) if single is not None else ()
 
 
 def report_tool_result(
@@ -143,11 +156,17 @@ def report_tool_result(
         "logical_turn": execution.cursor.logical_turn,
     }
     if isinstance(committed_result, ToolSuccess) and not requester_only and not metadata["truncated"] and not metadata["partial"]:
-        name = documented_tool_name(encoded_result.get("body"))
-        if name is not None and execution.catalog is not None:
-            documented = execution.catalog.visible.get(name)
-            if documented is not None and documented.definition.deferred:
-                payload["documented_tool_digest"] = documented.digest
+        names = _documented_tool_names(encoded_result.get("body"))
+        if names and execution.catalog is not None:
+            digests = [
+                documented.digest
+                for name in names
+                if (documented := execution.catalog.visible.get(name)) is not None and documented.definition.deferred
+            ]
+            if len(digests) == 1:
+                payload["documented_tool_digest"] = digests[0]
+            elif digests:
+                payload["documented_tool_digests"] = digests
     if reported_call != call or rewrites:
         payload["effective_call"] = encode_tool_call(call)
     if rewrites:

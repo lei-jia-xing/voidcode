@@ -28,6 +28,9 @@ from voidcode.sdk.tools import (
 
 from .types import McpCallError, McpManager
 
+# Discovery/resource tools never mutate workspace files (no WRITE), but stdio
+# servers run as child processes and therefore require EXECUTE.
+MCP_READ_EFFECTS = frozenset({ToolEffect.READ, ToolEffect.NETWORK, ToolEffect.EXECUTE})
 MCP_EFFECTS = frozenset({ToolEffect.WRITE, ToolEffect.NETWORK})
 
 

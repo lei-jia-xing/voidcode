@@ -117,8 +117,8 @@ class Change:
             raise ValueError("old_path must be a non-empty string or None")
         if self.operation == "move" and not self.old_path:
             raise ValueError("change move requires old_path")
-        if self.content_hash is not None and (not isinstance(self.content_hash, str) or not self.content_hash):
-            raise ValueError("content_hash must be a non-empty string or None")
+        if self.content_hash is not None and (not isinstance(self.content_hash, str) or SHA256_PATTERN.fullmatch(self.content_hash) is None):
+            raise ValueError("content_hash must be a lowercase sha256 digest or None")
         if type(self.scratch) is not bool:
             raise ValueError("scratch must be a boolean")
 
@@ -599,6 +599,11 @@ class PydanticTool[Args](ABC):
         except ValidationError as exc:
             return tool_input_validation_failure(self.definition.name, exc)
 
+    def preview_approval(self, arguments: Mapping[str, object], workspace: Path) -> ApprovalDiffPreview | None:
+        """Optional pre-execution diff preview for approval gates."""
+        _ = (arguments, workspace)
+        return None
+
     def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
         parsed = self.parse_call_arguments(call)
         if isinstance(parsed, ToolFailure):
@@ -607,6 +612,13 @@ class PydanticTool[Args](ABC):
 
     @abstractmethod
     def invoke_args(self, args: Args, *, context: ToolContext, services: PluginServices) -> ToolResult: ...
+
+
+@runtime_checkable
+class SupportsApprovalPreview(Protocol):
+    """Optional tool capability for computing in-memory diff previews before approval."""
+
+    def preview_approval(self, arguments: Mapping[str, object], workspace: Path) -> ApprovalDiffPreview | None: ...
 
 
 @runtime_checkable

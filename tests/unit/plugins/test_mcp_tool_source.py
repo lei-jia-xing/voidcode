@@ -21,11 +21,12 @@ from voidcode.plugins.mcp.types import (
     McpServerConfig,
     McpToolCallResult,
     McpToolDescriptor,
+    McpToolSafety,
 )
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.provider import ProviderAbortSignal
 from voidcode.sdk.services import ArtifactPage, ArtifactReference, ProcessServices
-from voidcode.sdk.tools import ToolCall
+from voidcode.sdk.tools import ToolCall, ToolEffect
 
 
 class Manager(DisabledMcpManager):
@@ -248,6 +249,21 @@ def test_cached_safety_payload_preserves_tolerant_decode_and_source_error(tmp_pa
     manager.surface = McpCachedSurface()
     with pytest.raises(ValueError, match=r"^stored MCP tool descriptor has an invalid safety source$"):
         mcp_tool_source(manager)(_context(tmp_path), services)
+
+
+def test_mcp_discovery_and_remote_tool_effects_are_decoupled() -> None:
+    assert McpDiscoverTool.definition.effects == frozenset({ToolEffect.READ, ToolEffect.NETWORK, ToolEffect.EXECUTE})
+    assert McpDiscoverTool.definition.replay_policy == "never"
+    descriptor = McpToolDescriptor(
+        server_name="demo",
+        tool_name="echo",
+        description="Echo",
+        input_schema={"type": "object"},
+        safety=McpToolSafety(read_only=True, source="server-annotations"),
+    )
+    remote = McpRemoteTool(manager=Manager(), descriptor=descriptor, name="mcp__demo__echo")
+    assert remote.definition.effects == frozenset({ToolEffect.WRITE, ToolEffect.NETWORK})
+    assert remote.definition.replay_policy == "never"
 
 
 def test_mcp_tools_never_deferred_by_count(tmp_path: Path) -> None:

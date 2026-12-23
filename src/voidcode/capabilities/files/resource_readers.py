@@ -137,21 +137,46 @@ def read_tool_documentation(request: ResourceReadRequest, caller: ResourceReadCa
         return render_text_resource_page(
             uri=request.uri, text="\n".join(lines), resource_type="tool_catalog", offset=request.offset, limit=request.limit
         )
-    definition = services.tool_definition(name)
-    if definition is None:
-        return None
-    owner = services.tool_owner(name)
-    content, guidance, schema, effects, read_only = _tool_documentation_content(definition, owner)
-    extra_body: dict[str, object] = {
-        "tool_name": definition.name,
-        "owner": owner,
-        "effects": effects,
-        "read_only": read_only,
-        "guidance": guidance,
-        "input_schema": schema,
-    }
-    if definition.manual is not None:
-        extra_body["manual"] = definition.manual
+    if "," in name:
+        raw_names = name.split(",")
+        if any(not part.strip() for part in raw_names):
+            raise ValueError(f"invalid batch tool URI {request.uri!r}: empty tool name segment")
+        requested_names = list(dict.fromkeys(part.strip() for part in raw_names))
+        resolved: list[tuple[ToolDefinition, str | None]] = []
+        missing: list[str] = []
+        for tool_name in requested_names:
+            raise_if_cancelled(caller)
+            definition = services.tool_definition(tool_name)
+            if definition is None:
+                missing.append(tool_name)
+            else:
+                resolved.append((definition, services.tool_owner(tool_name)))
+        if missing:
+            raise ValueError(f"unknown or hidden tool(s) in {request.uri!r}: {', '.join(missing)}")
+    else:
+        definition = services.tool_definition(name)
+        if definition is None:
+            return None
+        resolved = [(definition, services.tool_owner(name))]
+
+    if len(resolved) == 1:
+        definition, owner = resolved[0]
+        content, guidance, schema, effects, read_only = _tool_documentation_content(definition, owner)
+        extra_body: dict[str, object] = {
+            "tool_name": definition.name,
+            "tool_names": [definition.name],
+            "owner": owner,
+            "effects": effects,
+            "read_only": read_only,
+            "guidance": guidance,
+            "input_schema": schema,
+        }
+        if definition.manual is not None:
+            extra_body["manual"] = definition.manual
+    else:
+        rendered_parts = [_tool_documentation_content(definition, owner)[0] for definition, owner in resolved]
+        content = "\n\n---\n\n".join(rendered_parts)
+        extra_body = {"tool_names": [definition.name for definition, _ in resolved]}
     return render_text_resource_page(
         uri=request.uri,
         text=content,
@@ -453,7 +478,7 @@ def create_resource_readers() -> tuple[ResourceReader, ...]:
             read_tool_documentation,
             inventory_uri="tool://",
             line_paging=True,
-            detail="Visible tools. Read tool://<name> for the full input schema, owner and effects.",
+            detail="Visible tools. Read tool://<name> (or tool://a,b to batch) for the full input schema, owner and effects.",
             enumerate=enumerate_tool_resources,
             search=search_tool_resource,
         ),

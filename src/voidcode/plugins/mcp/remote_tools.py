@@ -35,7 +35,7 @@ from voidcode.sdk.views import MAX_VIEW_DATA_BYTES
 from ._content import _project_content_items
 from ._elicitation import MCP_ELICITATION_ACTION, ElicitationBridge, ElicitationMcpManager, mcp_call_failure
 from ._prompts import prompt_descriptor
-from ._tool_base import MCP_EFFECTS, McpProductTool
+from ._tool_base import MCP_EFFECTS, MCP_READ_EFFECTS, McpProductTool
 from .types import (
     McpCachedServerSurface,
     McpCachedSurface,
@@ -369,7 +369,7 @@ class McpDiscoverTool(McpProductTool[NoArguments]):
             "Discover tools from every configured MCP server. This may start stdio processes or contact remote servers and execute server code. "
             "Discovered tools are projected natively on the next model turn."
         ),
-        effects=MCP_EFFECTS,
+        effects=MCP_READ_EFFECTS,
         replay_policy="never",
     )
 

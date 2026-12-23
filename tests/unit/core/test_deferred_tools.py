@@ -155,3 +155,24 @@ def test_deferred_tools_advertise_full_contract_without_visible_resource_reader(
         _DEFERRED,
         deferred_reader,
     )
+
+
+def test_batch_documented_tool_digests_unlock_all_deferred_tools(tmp_path: Path) -> None:
+    second = ToolDefinition(
+        name="second_deferred",
+        description="Second deferred tool.",
+        input_schema={"type": "object", "properties": {"x": {"type": "string"}}, "required": ["x"]},
+        effects=frozenset({ToolEffect.READ}),
+        deferred=True,
+    )
+    b1 = EffectiveTool(_DEFERRED, None, "fixture", "probe_tool")
+    b2 = EffectiveTool(second, None, "fixture", "second_deferred")
+    reader = EffectiveTool(_RESOURCE_READER, None, "fixture", "read")
+    snap = tool_snapshot(_Runtime(), b1, b2, reader)
+    governance = ToolGovernance(governance_host())
+    ev = SimpleNamespace(
+        event_type="core.tool_completed",
+        payload={"documented_tool_digests": [b1.digest, b2.digest]},
+    )
+    shown = governance.model_tools(_execution(tmp_path, [ev]), snap, snap.catalog)
+    assert shown == (_DEFERRED, second, _RESOURCE_READER)

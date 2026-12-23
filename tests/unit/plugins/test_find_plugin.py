@@ -1128,7 +1128,9 @@ def test_real_core_projection_surfaces_limit_drops(tmp_path: Path) -> None:
         tool_messages = [message for message in messages if isinstance(message, Mapping) and message.get("role") == "tool"]
         assert len(tool_messages) == 1
         payload = json.loads(str(tool_messages[0]["content"]))
-        assert payload.get("body_omitted") is True
+        assert "body" not in payload
+        assert "body_omitted" not in payload
+        assert "projection_note" not in payload
         text = str(payload.get("text", ""))
         assert "showing 1 of 2 verified location(s); raise limit to include more" in text
 

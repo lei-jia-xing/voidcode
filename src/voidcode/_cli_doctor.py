@@ -155,7 +155,9 @@ def _check_sandbox(cfg: Config | None) -> dict[str, object]:
     try:
         _, backend_name = probe_helper()
     except ValueError as exc:
-        return _check_entry("sandbox", "error", str(exc), hint=SANDBOX_HELPER_HINT)
+        raw = str(exc)
+        summary = raw.removesuffix(SANDBOX_HELPER_HINT).rstrip(" .") if raw.endswith(SANDBOX_HELPER_HINT) else raw
+        return _check_entry("sandbox", "error", summary, hint=SANDBOX_HELPER_HINT)
     return _check_entry(
         "sandbox",
         "ok",

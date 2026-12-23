@@ -21,7 +21,7 @@ return 404 JSON. Explicit `allow_origin` restrictions apply to both HTTP and Web
 
 | Subcommand | Purpose | Exit code |
 |---|---|---|
-| `run "<prompt>" [--session-id] [--max-steps] [--root-action-budget]` | Execute one agent turn; prints the `CoreResult` JSON. | `0` ok, `1` failed, `130` interrupted |
+| `run "<prompt>" [--session-id] [--max-steps] [--root-action-budget]` | Execute one agent turn; prints the `CoreResult` JSON. | `0` ok, `1` failed or `stop_cause == "limit_reached"`, `130` interrupted (user/signal) |
 | `resume <session_id> [--approval-request-id --decision allow\|deny] [--max-steps] [--extend-root-actions]` | Continue a session, optionally resolving approval or adding explicit finite authorization. | same as `run` |
 | `create-session [--session-id]` | Create an empty session. | `0` |
 | `sessions [--limit]` | List this workspace's sessions. | `0` |

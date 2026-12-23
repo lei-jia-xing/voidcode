@@ -269,8 +269,9 @@ def project_tool_result(
 
     if result.body is not None:
         if isinstance(output, (TextOutput, CompositeOutput)):
-            document["body_omitted"] = True
-            partial()
+            # Authoritative text/composite outputs omit body silently while still
+            # requiring result_reference so the full structured body stays recoverable.
+            omitted = True
         else:
             document["body"] = result.body.as_payload()
     if not _fits(document, max_bytes):

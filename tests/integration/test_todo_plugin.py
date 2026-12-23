@@ -116,7 +116,9 @@ def test_todo_tool_call_writes_plan_context_and_survives_restart(tmp_path: Path)
         tool_messages = [message for message in _messages(server.requests[1]) if message.get("role") == "tool"]
         assert len(tool_messages) == 1
         tool_payload = json.loads(str(tool_messages[0]["content"]))
-        assert tool_payload.get("body_omitted") is True
+        assert "body" not in tool_payload
+        assert "body_omitted" not in tool_payload
+        assert "projection_note" not in tool_payload
         assert str(tool_payload.get("text", "")).endswith("Todo init applied.\nBuild:\n- [in_progress] compile\n- [pending] test")
         uri = str(tool_payload.get("result_uri", ""))
         assert uri.startswith("artifact://")

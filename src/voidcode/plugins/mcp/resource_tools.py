@@ -19,7 +19,7 @@ from ._content import (
     _spill_media_bytes,
     _text_resource_part,
 )
-from ._tool_base import MCP_EFFECTS, McpProductTool
+from ._tool_base import MCP_READ_EFFECTS, McpProductTool
 from ._validation import MAX_RESOURCE_URI_CHARS
 from .types import McpBlobResourceContents, McpResourceReadResult, McpTextResourceContents
 
@@ -37,7 +37,7 @@ class McpListResourcesTool(McpProductTool[_ServerArgs]):
         name="mcp_list_resources",
         icon=Icon(glyph="⎔"),
         description="List the complete paginated concrete resource surface exposed by one configured MCP server.",
-        effects=MCP_EFFECTS,
+        effects=MCP_READ_EFFECTS,
         replay_policy="never",
         deferred=True,
     )
@@ -89,7 +89,7 @@ class McpReadResourceTool(McpProductTool[_ReadResourceArgs]):
             "Read one exact opaque URI from a configured MCP server. The URI is sent only to that server and is never opened locally. "
             "Resource reads may execute server code, so approval may be required and uncertain outcomes are never replayed."
         ),
-        effects=MCP_EFFECTS,
+        effects=MCP_READ_EFFECTS,
         replay_policy="never",
         deferred=True,
     )
@@ -199,7 +199,7 @@ class McpListResourceTemplatesTool(McpProductTool[_ServerArgs]):
         description=(
             "List the complete paginated URI-template surface exposed by one configured MCP server. Templates are descriptors, not readable URIs."
         ),
-        effects=MCP_EFFECTS,
+        effects=MCP_READ_EFFECTS,
         replay_policy="never",
         deferred=True,
     )

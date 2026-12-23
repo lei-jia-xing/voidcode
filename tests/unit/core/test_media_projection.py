@@ -122,7 +122,7 @@ def test_selected_text_is_authoritative_and_machine_body_remains_recoverable(tmp
     result = _canonical(services, raw)
     text, images, content_clipped = project_tool_result(result, max_bytes=1024)
     document = json.loads(text)
-    assert "body" not in document and document["body_omitted"]
+    assert "body" not in document and "body_omitted" not in document and "projection_note" not in document
     assert document["text"] == "selected model data" and "text_partial" not in document
     assert document["result_uri"] == result.result_reference.uri
     assert images == () and not content_clipped
@@ -137,6 +137,16 @@ def test_structured_only_empty_output_keeps_its_body_inline() -> None:
     text, _, content_clipped = project_tool_result(result, max_bytes=1024)
     assert json.loads(text)["body"] == {"rows": [{"id": 7}]}
     assert not content_clipped
+
+
+def test_empty_output_body_omitted_marks_projection_note_when_dropped(tmp_path: Path) -> None:
+    services = _ArtifactServices(tmp_path)
+    result = _canonical(services, ToolSuccess("inspect", EmptyOutput(), OpaqueToolBody({"rows": ["x" * 200] * 10})))
+    text, _, content_clipped = project_tool_result(result, max_bytes=512)
+    document = json.loads(text)
+    assert content_clipped is True
+    assert "body" not in document and document["body_omitted"] is True
+    assert document["projection_note"] == MODEL_PROJECTION_MARKER
 
 
 def test_long_error_unicode_and_metadata_never_exceed_projection_allocation(tmp_path: Path) -> None:
@@ -158,7 +168,7 @@ def test_long_error_unicode_and_metadata_never_exceed_projection_allocation(tmp_
     assert document["status"] == "error" and document["error_partial"]
     assert document["projection_note"] == MODEL_PROJECTION_MARKER
     assert document["result_uri"] == result.result_reference.uri
-    assert document["body_omitted"] and document["diagnostics_omitted"]
+    assert "body" not in document and "body_omitted" not in document and document["diagnostics_omitted"]
     assert "late root cause" in json.loads(read_artifact_content(result.result_reference, services.page))["error"]
     with pytest.raises(ValueError, match="cannot fit"):
         project_tool_result(result, max_bytes=32)
@@ -489,7 +499,7 @@ def test_near_budget_whole_file_read_is_not_projection_clipped(tmp_path: Path) -
     assert isinstance(result.output, TextOutput)
     assert document["text"] == result.output.text
     assert "text_partial" not in document
-    assert document["body_omitted"] is True
+    assert "body" not in document and "body_omitted" not in document and "projection_note" not in document
     assert images == ()
 
 

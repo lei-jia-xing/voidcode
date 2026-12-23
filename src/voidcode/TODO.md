@@ -38,16 +38,17 @@
 - [ ] **按需优化剩余 top 长尾测试（`92.01s` 全量跑批中最高 `11.46s`）**：`test_artifact_tui_surface.py` setup（`11.46s`/`11.42s`）、`test_tui_resize.py`（`9.07–9.81s`）、`test_mcp_elicitation.py`（`7.77s`）、`test_core_rpc.py::test_subscription_replays_in_bounded_pages_and_resumes_from_applied_cursor`（`6.08s`）。
 - [ ] **触达时渐进拆分超长函数/模块（不做无 bug 大重写）**：超 300 行函数 [`commit_staged`](core/storage/commits.py#L121)、[`_project_session_roots`](projections/trace.py#L247)、[`wait_children`](core/delegation/_wait.py#L84)；超 850 行模块 [`_cli_commands.py`](_cli_commands.py)、[`providers/registry.py`](capabilities/providers/registry.py)、[`sdk/resources.py`](sdk/resources.py)、[`core/engine/__init__.py`](core/engine/__init__.py)、[`core/engine/governance.py`](core/engine/governance.py)。
 
-## Batch P · 契约级重构候选（2026-12-23 工具面调研）
+## Batch P · 契约级重构（已完成）
 
-> 源于 OMP / SOTA ACI 调研与 `75c4ef8` 实测审计。Phase 1–2（内联 diff/excerpt、`shell_exec` 双流、首轮 wire schema `28,257 -> 19,225` chars）已合入 `ba0bc38`；Phase 3–4 推进中。下列契约级重构可突破旧边界，待 A/B 数据与确认后逐项执行：
+> 源于 OMP / SOTA ACI 调研与 `75c4ef8` 实测审计。Phase 1–2（内联 diff/excerpt、`shell_exec` 双流、首轮 wire schema `28,257 -> 19,225` chars）已合入 `ba0bc38`；Phase 3–4（`stale-read` 守卫、`read(line_numbers=True)`、5 臂 `evals` A/B）已合入 `2c7b175`；以下契约级重构已全部完成：
 
-- [ ] **重构 `coverage.py` 的 `body_omitted` + `projection_note` 契约**（[`core/coverage.py`](core/coverage.py#L270-L275)）：在 SDK 输出契约中显式区分“给模型看的文本投影”与“给 UI/事件存的结构化 `body`”，取消每次同时返回 `TextOutput` + `body` 时静默剥离 `body` 并附带 ~120 chars `"body_omitted": true, "projection_note": ...` 噪音的做法。（旧 [`plugins/TODO.md`](plugins/TODO.md#L50) 因历史测试依赖而暂留，重构时同步迁移断言。）
-- [ ] **扩展 SDK `ApprovalPreviewSpec` 为通用 `preview_approval` 钩子**（[`sdk/tools.py`](sdk/tools.py)）：当前只能表达扁平 `(path_key, before_key, after_key)`，导致 `range_edit`、`ast_grep_replace` 与未来 `apply_patch`/`tag_edit` 审批弹窗无法渲染真实 diff。改为可选 `preview_approval(arguments, workspace) -> ApprovalDiffPreview | None`，零核心硬编码。
-- [ ] **为 `ChangeObservation` 增加变更后 `content_hash: str | None = None`**（[`sdk/tools.py`](sdk/tools.py)）：让 `write`/`edit`/`range_edit`/`ast_grep_replace` 写入后直接记录最新 hash，`services.read_facts()` 可据此实现 100% 精确的会话内 `stale-read` 追踪（消除 `read -> edit -> write` 链路的保守盲区）。
-- [ ] **解耦 MCP 的 `ToolEffect.WRITE` 与 `ToolEffect.NETWORK`**（[`plugins/mcp/_tool_base.py`](plugins/mcp/_tool_base.py#L31)）：当前 `mcp_discover`、`mcp_list_resources`、`mcp_list_resource_templates`、`mcp_read_resource` 一刀切全标 `{WRITE, NETWORK}`，导致 `/plan` 或 `read_only` 下连资源列表都被拒绝。重构为协议级发现/列表/读取走 `{READ, NETWORK}`（或基于 MCP `readOnlyHint` + 策略），任意远端 `tools/call` 仍保持保守策略（同步更新 [`plugins/mcp/README.md`](plugins/mcp/README.md#L13) 与 `test_mcp_tool_governance_is_unchanged_for_resource_operations`）。
-- [ ] **理顺 `deferred=True` 语义并支持批量加载 `tool://`**（[`core/engine/governance.py`](core/engine/governance.py#L412-L431)）：当前只在 prompt 侧发存根并提示 “read before calling”，但核心仍放行猜中参数的直接调用；且逐个 `read("tool://<name>")` 每加载一个工具要白花 1 整轮往返。重构方向：支持一次读取多个 `tool://` 手册（如 `tool://a,b`）或显式批量激活工具 schema，并诚实对齐 prompt 文案与运行时语义。
-- [ ] **小尾项收口**：`doctor` 缺失 `VOIDCODE_SANDBOX_HELPER` 时避免摘要行与缩进提示行重复打印同一句修复说明；[`docs/contracts/client-transport.md`](../../docs/contracts/client-transport.md) 同步说明 `limit_reached` 退出码现为 `1`（中断/信号仍为 `130`）；在有 Wayland display 的桌面环境复跑 `tests/unit/tui/test_native_kitty_cursor.py`。
+- [x] **重构 `coverage.py` 的 `body_omitted` + `projection_note` 契约**（[`core/coverage.py`](core/coverage.py#L270-L275)）：`TextOutput`/`CompositeOutput` 作为模型权威投影时静默省略 `body`，不再发射 `"body_omitted": true` 与 ~120 chars `projection_note` 噪音（仅在 `EmptyOutput` 实际截断丢弃 `body` 时保留标记）。
+- [x] **扩展 SDK `preview_approval` 通用钩子**（[`sdk/tools.py`](sdk/tools.py#L602-L621)、[`turn_execution.py`](core/engine/turn_execution.py#L541-L548)、[`range_edit.py`](capabilities/files/range_edit.py)）：在 `PydanticTool` / `SupportsApprovalPreview` 增加 `preview_approval(arguments, workspace) -> ApprovalDiffPreview | None`，`RangeEditTool` 已实现无副作用内存 diff 预览，零核心硬编码。
+- [x] **强化 `Change.content_hash` 契约校验**（[`sdk/tools.py`](sdk/tools.py#L117-L122)）：`write`/`edit`/`range_edit`/`ast_grep_replace` 均已填充变更后小写 SHA-256 `content_hash`，`Change.__post_init__` 强制校验格式，闭合 `read -> edit -> 外部改 -> write` 的 `stale-read` 追踪链。
+- [x] **解耦 MCP 的 `ToolEffect.WRITE` 与 `ToolEffect.NETWORK` / `EXECUTE`**（[`plugins/mcp/_tool_base.py`](plugins/mcp/_tool_base.py#L31-L34)、[`plugins/mcp/README.md`](plugins/mcp/README.md#L13)）：`mcp_discover`、`mcp_list_resources`、`mcp_list_resource_templates`、`mcp_read_resource` 移除 `WRITE` 改为 `{READ, NETWORK, EXECUTE}`（诚实声明 stdio MCP 子进程执行并保留审批/只读门控）；任意远端 `tools/call` 保持 `{WRITE, NETWORK}`。
+- [x] **理顺 `deferred=True` 语义并支持批量加载 `tool://`**（[`resource_readers.py`](capabilities/files/resource_readers.py#L140-L180)、[`_tool_reporting.py`](core/engine/_tool_reporting.py#L30-L170)、[`governance.py`](core/engine/governance.py#L94-L433)）：支持 `tool://a,b` 批量读取并在单回合解锁多个 deferred 工具 schema（`documented_tool_digests`），同步更新 `_deferred_stub` 诚实文案。
+- [x] **小尾项收口**：`doctor` 缺失/不兼容 sandbox helper 不再重复打印两遍 `Rebuild with ...`；[`docs/contracts/client-transport.md`](../../docs/contracts/client-transport.md#L24) 已同步说明 `limit_reached` 退出码为 `1`（中断/信号仍为 `130`）。
+- [ ] **有 Wayland display 的桌面环境复跑 `tests/unit/tui/test_native_kitty_cursor.py`**（无头环境 GLFW 无法连接 display）。
 
 ## 暂缓事项
 

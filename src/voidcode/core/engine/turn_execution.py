@@ -14,7 +14,7 @@ from ...sdk.codec import decode_provider_result, decode_tool_call, encode_tool_c
 from ...sdk.hooks import StopCause, ToolPolicyAsk, ToolPolicyDecision, ToolPolicyDeny
 from ...sdk.provider import ProviderTurnRequest, ProviderTurnResult
 from ...sdk.services import BudgetExhaustion
-from ...sdk.tools import ToolCall, ToolDiagnostics, ToolEffect, ToolFailure, extract_diff_preview
+from ...sdk.tools import ApprovalDiffPreview, SupportsApprovalPreview, ToolCall, ToolDiagnostics, ToolEffect, ToolFailure, extract_diff_preview
 from ..cancellation import Cancellation
 from ..events import EventType
 from ..execution import (
@@ -538,14 +538,14 @@ class TurnDriver:
                 payload["policy_question"] = policy_ask.question
                 if policy_ask.preview is not None:
                     payload["policy_preview"] = policy_ask.preview
-            if definition.approval_preview is not None:
-                preview = extract_diff_preview(
-                    call.arguments,
-                    spec=definition.approval_preview,
-                    workspace=self._host.tool_execution.workspace_for(execution),
-                )
-                if preview is not None:
-                    payload["approval_preview"] = preview.as_payload()
+            preview: ApprovalDiffPreview | None = None
+            workspace = self._host.tool_execution.workspace_for(execution)
+            if isinstance(effective.tool, SupportsApprovalPreview):
+                preview = effective.tool.preview_approval(call.arguments, workspace)
+            if preview is None and definition.approval_preview is not None:
+                preview = extract_diff_preview(call.arguments, spec=definition.approval_preview, workspace=workspace)
+            if preview is not None:
+                payload["approval_preview"] = preview.as_payload()
             if effective.tool is None:
                 manager = self._host.reload_manager
                 if manager is None:

@@ -94,7 +94,7 @@ def _deferred_stub(definition: ToolDefinition) -> ToolDefinition:
     """Index-only advertisement of a not-yet-loaded deferred tool."""
     return replace(
         definition,
-        description=f"{definition.description}\nDeferred tool: read its full documentation at `tool://{definition.name}` before calling it.",
+        description=f"{definition.description}\nDeferred tool — read tool://{definition.name} for full schema and usage (batch: tool://a,b).",
         input_schema={"type": "object"},
     )
 
@@ -419,11 +419,16 @@ class ToolGovernance:
         # the model could never load the definition; advertise it in full instead of a dead-end stub.
         if "tool" not in snapshot.plugin_runtime.resource_schemes or not any(tool.definition.reads_resources for tool in tools):
             return tuple(tool.definition for tool in tools)
-        documented = {
-            digest
-            for event in execution.events
-            if event.event_type == EventType.TOOL_COMPLETED and isinstance(digest := event.payload.get("documented_tool_digest"), str)
-        }
+        documented: set[str] = set()
+        for event in execution.events:
+            if event.event_type != EventType.TOOL_COMPLETED:
+                continue
+            digest = event.payload.get("documented_tool_digest")
+            if isinstance(digest, str):
+                documented.add(digest)
+            digests = event.payload.get("documented_tool_digests")
+            if isinstance(digests, (list, tuple)):
+                documented.update(item for item in digests if isinstance(item, str))
         if not any(tool.definition.reads_resources and (not tool.definition.deferred or tool.digest in documented) for tool in tools):
             return tuple(tool.definition for tool in tools)
         return tuple(

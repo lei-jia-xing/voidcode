@@ -318,6 +318,18 @@ def test_write_stale_read_guard_blocks_external_drift_and_avoids_false_positives
     )
     assert isinstance(allowed_after_edit, ToolSuccess)
 
+    # 4b. read -> edit (post-hash H2) -> external change -> write is blocked as stale_read.
+    target.write_text("line1 = 1\nline2 = 2000\n", encoding="utf-8")
+    blocked_after_edit = tool.invoke(
+        ToolCall(tool_name="write", arguments={"path": "app.py", "content": "line1 = 1\nline2 = 3000\n"}),
+        context=_context(tmp_path),
+        services=edit_services,
+    )
+    assert isinstance(blocked_after_edit, ToolFailure)
+    assert blocked_after_edit.diagnostics is not None
+    assert blocked_after_edit.diagnostics.kind == "stale_read"
+    assert blocked_after_edit.diagnostics.details["expected_hash"] == h2
+
     # 5. read -> edit (no post-hash) -> write is NOT falsely blocked.
     target.write_text("line1 = 1\nline2 = 42\n", encoding="utf-8")
     no_hash_services = _NoopServices()

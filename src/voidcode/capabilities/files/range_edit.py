@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from voidcode.capabilities.atomic_file import replace_file
 from voidcode.capabilities.workspace_queries import DOCUMENT_STATES, DocumentState, DocumentStateRequest, PositionEncoding
@@ -18,6 +19,7 @@ from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices, QueryContractError, QueryUnavailable
 from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
+    ApprovalDiffPreview,
     Change,
     ConfirmedStop,
     OutputBounds,
@@ -31,7 +33,7 @@ from voidcode.sdk.tools import (
     ToolSuccess,
 )
 
-from ..tool_errors import ToolDiagnosticKind, ToolDiagnosticReason, expected_failures, raise_tool_diagnostic
+from ..tool_errors import ToolDiagnosticError, ToolDiagnosticKind, ToolDiagnosticReason, expected_failures, raise_tool_diagnostic
 from .mutation import (
     TextFileState,
     check_expected_hash,
@@ -54,6 +56,7 @@ from .paths import (
 )
 
 _TOOL_NAME = "range_edit"
+_MAX_PREVIEW_BYTES = 256 * 1024
 
 _RANGE_EDIT_MANUAL = (
     "- Applies 1-based line (and optional startCharacter/endCharacter) edits across workspace files or session local://<path> files.\n"
@@ -125,6 +128,32 @@ class RangeEditTool(PydanticTool[_RangeEditArgs]):
     ) -> ToolResult:
         return apply_range_edits(args, context=context, services=services)
 
+    def preview_approval(self, arguments: Mapping[str, object], workspace: Path) -> ApprovalDiffPreview | None:
+        """Build an in-memory diff preview for the first changed file, or ``None`` if unsafe/invalid."""
+        try:
+            args = self.argument_adapter().validate_python(json_wire_object(arguments))
+            if any(parse_local_relative(edit.path) is not None for edit in args.edits):
+                return None
+            staged = _stage_range_edits(
+                args,
+                workspace=workspace,
+                local_root=None,
+                all_local=False,
+                services=None,
+                is_cancelled=lambda: False,
+                max_preview_bytes=_MAX_PREVIEW_BYTES,
+            )
+        except ValidationError, ToolDiagnosticError, PathEscapesWorkspaceError, OSError, UnicodeDecodeError, ValueError, TypeError:
+            return None
+        if isinstance(staged, ToolFailure):
+            return None
+        prepared, states = staged
+        for item in sorted(prepared, key=lambda entry: entry.display_path):
+            before = states[item.path].text
+            if before != item.final_text:
+                return ApprovalDiffPreview(path=item.display_path, before=before, after=item.final_text)
+        return None
+
 
 @dataclass(frozen=True, slots=True)
 class RangeEditFileResult:
@@ -161,6 +190,7 @@ class _PreparedEdit:
     """One staged file ready to commit, with its eventual result payload."""
 
     path: Path
+    final_text: str
     final_bytes: bytes
     display_path: str
     result: RangeEditFileResult
@@ -214,37 +244,25 @@ def _is_cancelled(context: ToolContext) -> bool:
     return context.abort_signal is not None and context.abort_signal.cancelled
 
 
-def apply_range_edits(
+def _stage_range_edits(
     args: _RangeEditArgs,
     *,
-    context: ToolContext,
-    services: PluginServices,
-) -> ToolResult:
-    """Validate every path/range, then commit each changed file atomically."""
-    workspace = context.require_workspace()
+    workspace: Path,
+    local_root: Path | None,
+    all_local: bool,
+    services: PluginServices | None,
+    is_cancelled: Callable[[], bool],
+    max_preview_bytes: int | None = None,
+) -> tuple[list[_PreparedEdit], dict[Path, TextFileState]] | ToolFailure:
+    """Validate targets and compute staged file bytes in memory with zero disk writes."""
     enforce_content_bound(
         sum(len(edit.newText.encode("utf-8")) for edit in args.edits),
         tool_name=_TOOL_NAME,
     )
 
-    # Resolve and existence-check every path before reading or writing anything.
-    local_flags = [parse_local_relative(edit.path) is not None for edit in args.edits]
-    if any(local_flags) and not all(local_flags):
-        raise_tool_diagnostic(
-            message="range_edit cannot mix local:// URIs and workspace paths in a single call",
-            error_kind="tool_input_mismatch",
-            reason="mixed_edit_scopes",
-            retry_guidance="Split local:// edits and workspace edits into separate range_edit calls.",
-        )
-    all_local = all(local_flags)
-    try:
-        local_root = services.session_local_dir(create=False) if all_local else None
-    except (OSError, ValueError, PermissionError, RuntimeError) as exc:
-        return invalid_path_failure(_TOOL_NAME, args.edits[0].path, detail=str(exc))
-
     requested: list[tuple[_RangeTextEdit, Path, str]] = []
     for edit in args.edits:
-        if _is_cancelled(context):
+        if is_cancelled():
             return _cancelled()
         try:
             path, display_path, _ = resolve_target_path(
@@ -272,7 +290,12 @@ def apply_range_edits(
     states: dict[Path, TextFileState] = {}
     for _, path, display_path in requested:
         if path not in states:
-            states[path] = load_text_state(path, display_path, tool_name=_TOOL_NAME)
+            if max_preview_bytes is not None and path.stat().st_size > max_preview_bytes:
+                raise ValueError(f"preview target exceeds {max_preview_bytes} bytes")
+            state = load_text_state(path, display_path, tool_name=_TOOL_NAME)
+            if max_preview_bytes is not None and b"\x00" in state.raw:
+                raise ValueError("preview target contains binary bytes")
+            states[path] = state
 
     for edit, path, _ in requested:
         if edit.expectedHash is not None:
@@ -296,43 +319,48 @@ def apply_range_edits(
     hashes = {path: hashlib.sha256(state.raw).hexdigest() for path, state in states.items()}
     for edit, path, _ in requested:
         actual_hash = hashes[path]
-        if path not in document_states:
-            answer = None if all_local else _query_document_state(services, path)
-            if isinstance(answer, ToolFailure):
-                return answer
-            document_states[path] = answer
-        document_state = document_states[path]
-        requested_version = edit.version
-        if requested_version is not None and document_state is None:
-            return _diagnostic_failure(
-                message=(
-                    f"edit requested version {requested_version} for {edit.path}, but no document-state provider has a version for it (fail-closed)."
-                ),
-                error_kind="stale_edit",
-                reason="document_version_unavailable",
-                retry_guidance=(
-                    "Obtain a current document version from an enabled document-state provider before retrying this version-constrained edit."
-                ),
-                details={"path": edit.path, "expected_version": requested_version},
-            )
-        if document_state is not None and document_state.content_hash != actual_hash:
-            return _diagnostic_failure(
-                message=f"edit rejected because the provider's document content changed for {edit.path}.",
-                error_kind="stale_edit",
-                reason="document_content_mismatch",
-                retry_guidance="Refresh the document-state result and read the current file before retrying the range edit.",
-                details={"path": edit.path, "document_hash": document_state.content_hash, "actual_hash": actual_hash},
-            )
-        if requested_version is not None and document_state is not None and requested_version != document_state.version:
-            return _diagnostic_failure(
-                message=(
-                    f"edit rejected because {edit.path} is at document version {document_state.version}, not requested version {requested_version}."
-                ),
-                error_kind="stale_edit",
-                reason="document_version_mismatch",
-                retry_guidance="Refresh the document-state result and retry the complete range edit against the current document version.",
-                details={"path": edit.path, "expected_version": requested_version, "actual_version": document_state.version},
-            )
+        if services is None:
+            document_state = None
+        else:
+            if path not in document_states:
+                answer = None if all_local else _query_document_state(services, path)
+                if isinstance(answer, ToolFailure):
+                    return answer
+                document_states[path] = answer
+            document_state = document_states[path]
+            requested_version = edit.version
+            if requested_version is not None and document_state is None:
+                return _diagnostic_failure(
+                    message=(
+                        f"edit requested version {requested_version} for {edit.path}, "
+                        "but no document-state provider has a version for it (fail-closed)."
+                    ),
+                    error_kind="stale_edit",
+                    reason="document_version_unavailable",
+                    retry_guidance=(
+                        "Obtain a current document version from an enabled document-state provider before retrying this version-constrained edit."
+                    ),
+                    details={"path": edit.path, "expected_version": requested_version},
+                )
+            if document_state is not None and document_state.content_hash != actual_hash:
+                return _diagnostic_failure(
+                    message=f"edit rejected because the provider's document content changed for {edit.path}.",
+                    error_kind="stale_edit",
+                    reason="document_content_mismatch",
+                    retry_guidance="Refresh the document-state result and read the current file before retrying the range edit.",
+                    details={"path": edit.path, "document_hash": document_state.content_hash, "actual_hash": actual_hash},
+                )
+            if requested_version is not None and document_state is not None and requested_version != document_state.version:
+                return _diagnostic_failure(
+                    message=(
+                        f"edit rejected because {edit.path} is at document version {document_state.version}, "
+                        f"not requested version {requested_version}."
+                    ),
+                    error_kind="stale_edit",
+                    reason="document_version_mismatch",
+                    retry_guidance="Refresh the document-state result and retry the complete range edit against the current document version.",
+                    details={"path": edit.path, "expected_version": requested_version, "actual_version": document_state.version},
+                )
 
         # An explicit positionEncoding always wins: it names the coordinate system the caller's
         # ranges are expressed in. The negotiated encoding only supplies the default.
@@ -424,6 +452,7 @@ def apply_range_edits(
         prepared.append(
             _PreparedEdit(
                 path=path,
+                final_text=final_text,
                 final_bytes=final_bytes,
                 display_path=display_path,
                 result=RangeEditFileResult(
@@ -434,6 +463,44 @@ def apply_range_edits(
                 ),
             )
         )
+    return prepared, states
+
+
+def apply_range_edits(
+    args: _RangeEditArgs,
+    *,
+    context: ToolContext,
+    services: PluginServices,
+) -> ToolResult:
+    """Validate every path/range, then commit each changed file atomically."""
+    workspace = context.require_workspace()
+
+    # Resolve and existence-check every path before reading or writing anything.
+    local_flags = [parse_local_relative(edit.path) is not None for edit in args.edits]
+    if any(local_flags) and not all(local_flags):
+        raise_tool_diagnostic(
+            message="range_edit cannot mix local:// URIs and workspace paths in a single call",
+            error_kind="tool_input_mismatch",
+            reason="mixed_edit_scopes",
+            retry_guidance="Split local:// edits and workspace edits into separate range_edit calls.",
+        )
+    all_local = all(local_flags)
+    try:
+        local_root = services.session_local_dir(create=False) if all_local else None
+    except (OSError, ValueError, PermissionError, RuntimeError) as exc:
+        return invalid_path_failure(_TOOL_NAME, args.edits[0].path, detail=str(exc))
+
+    staged = _stage_range_edits(
+        args,
+        workspace=workspace,
+        local_root=local_root,
+        all_local=all_local,
+        services=services,
+        is_cancelled=lambda: _is_cancelled(context),
+    )
+    if isinstance(staged, ToolFailure):
+        return staged
+    prepared, states = staged
 
     applied_paths: list[str] = []
     applied_files: list[RangeEditFileResult] = []

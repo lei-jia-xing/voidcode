@@ -21,7 +21,7 @@ from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.png import rgb_png
 from voidcode.plugins.mcp import _mcp_config
 from voidcode.plugins.mcp.mcp_manager import DisabledMcpManager, ManagedMcpManager
-from voidcode.plugins.mcp.resource_tools import McpListResourcesTool, McpReadResourceTool
+from voidcode.plugins.mcp.resource_tools import McpListResourcesTool, McpListResourceTemplatesTool, McpReadResourceTool
 from voidcode.plugins.mcp.types import (
     McpBlobResourceContents,
     McpCallError,
@@ -710,7 +710,7 @@ def test_tool_resource_pre_send_failure_is_confirmed(tmp_path: Path) -> None:
     assert result.tool_name == "mcp_list_resources"
 
 
-def test_mcp_tool_governance_is_unchanged_for_resource_operations() -> None:
-    for tool_type in (McpListResourcesTool, McpReadResourceTool):
-        assert tool_type.definition.effects == frozenset({ToolEffect.WRITE, ToolEffect.NETWORK})
+def test_mcp_resource_tools_omit_write_while_preserving_execute_and_network() -> None:
+    for tool_type in (McpListResourcesTool, McpListResourceTemplatesTool, McpReadResourceTool):
+        assert tool_type.definition.effects == frozenset({ToolEffect.READ, ToolEffect.NETWORK, ToolEffect.EXECUTE})
         assert tool_type.definition.replay_policy == "never"
