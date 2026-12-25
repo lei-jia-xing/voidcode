@@ -239,6 +239,10 @@ def test_session_references_are_safe_on_both_client_arms(arm_client: tuple[str, 
         client.resolve_session("common-foreign")
     with pytest.raises(CoreClientError, match="unknown session"):
         client.resolve_session("common-f")
+    local_longer = client.create_session("common-foreign-extra")
+    with pytest.raises(CoreClientError, match="belongs to another workspace"):
+        client.resolve_session("common-foreign")
+    assert client.resolve_session("common-foreign-e").session_id == local_longer.session_id
 
 
 def test_reversible_archive_on_both_client_arms(arm_client: tuple[str, SessionClient, Path, Path]) -> None:

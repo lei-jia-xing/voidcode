@@ -267,10 +267,13 @@ def _resolve_session_reference(connection: sqlite3.Connection | None, workspace:
             raise ValueError("no session found in this workspace" if include_archived else "no active session found in this workspace")
         return str(row[0])
 
-    # An explicit full ID can intentionally select an archived session. The filter scopes latest/prefix lookup.
-    exact = connection.execute("SELECT session_id FROM sessions WHERE workspace = ? AND session_id = ?", (workspace, cleaned)).fetchone()
+    # A literal full ID takes precedence over prefixes, even when it is foreign or archived.
+    # Never turn an explicitly named foreign session into a local longer-ID mutation.
+    exact = connection.execute("SELECT workspace FROM sessions WHERE session_id = ?", (cleaned,)).fetchone()
     if exact is not None:
-        return str(exact[0])
+        if exact[0] != workspace:
+            raise ValueError("session belongs to another workspace")
+        return cleaned
 
     escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     sql = "SELECT session_id FROM sessions WHERE workspace = ? AND session_id LIKE ? ESCAPE '\\'"
