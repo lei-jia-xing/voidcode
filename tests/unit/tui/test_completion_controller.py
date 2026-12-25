@@ -13,6 +13,7 @@ from voidcode.tui.completion import CompletionController
 from voidcode.tui.composer import Composer
 from voidcode.tui.input_catalog import InputCatalog
 from voidcode.tui.keys import Key
+from voidcode.tui.path_text import CompletionReplacement
 from voidcode.tui.shell_completion import shell_path_replacement, shell_path_token
 from voidcode.tui.styles import Styles
 from voidcode.tui.work import WorkGroup
@@ -160,8 +161,8 @@ def test_path_reply_renders_candidates_and_replacements_only_for_the_live_draft(
 
     assert composer.completion == ("src/a.py", "src/dir/")
     assert composer.completion_range == (0, 2)
-    assert controller.path_replacement("src/a.py") == "src/a.py "
-    assert controller.path_replacement("src/dir/") == "src/dir/"
+    assert controller.path_replacement("src/a.py") == CompletionReplacement("src/a.py ")
+    assert controller.path_replacement("src/dir/") == CompletionReplacement("src/dir/")
 
     _sync(controller, _catalog_present)
     controller.apply(frame, [], catalog_revision="rev-1", session_id="s1", generation=0)
