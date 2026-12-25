@@ -6,6 +6,7 @@ import queue
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from voidcode.capabilities.files.path_queries import PathCompletionRequest, PathCompletionResult
 from voidcode.sdk._client_protocol import SessionClient
@@ -170,11 +171,15 @@ class CompletionController:
             quoted = quoted_path_at(draft, start, cursor)
             end = quoted.end if quoted is not None else max(cursor, len(draft.rstrip()))
             query = quoted.query if quoted is not None else path_argument.query.removeprefix("@")
+            if self._skip_literal_absolute_path(start, query):
+                return
             self._queue_path_argument(query, (start, end), catalog_revision=catalog.revision, session_id=session_id, generation=generation)
             return
         path_token = self._path_completion_token()
         if path_token is not None:
             start, end, query = path_token
+            if self._skip_literal_absolute_path(start, query):
+                return
             if self._composer.value[start : start + 1] == "@" and query.endswith(":") and query[:-1] in RESOURCE_COMPLETION_SCHEMES:
                 scheme = query[:-1]
                 root_uri = f"{scheme}://"
@@ -449,6 +454,14 @@ class CompletionController:
             shell_token=token,
         )
         return None
+
+    def _skip_literal_absolute_path(self, start: int, query: str) -> bool:
+        """Do not rebase literal client paths onto the server workspace."""
+        if self._composer.value[start : start + 1] == "@" or not (Path(query).is_absolute() or query.startswith("~")):
+            return False
+        self._clear_popup()
+        self._composer.completion_notice = "Workspace paths only · type full path"
+        return True
 
     def _queue_path_argument(
         self,
