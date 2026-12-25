@@ -6,13 +6,13 @@ import re
 import stat
 from collections import Counter
 from collections.abc import Iterator, Mapping, Set
-from contextlib import closing, suppress
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from ..core.artifacts import SHA256_PATTERN
-from ..core.storage import DATABASE_FILENAME, open_read_only
+from ..core.storage import DATABASE_FILENAME, inspect_database
 from ..core.storage._database import ForeignDatabaseError
 from ._references import DOCUMENTS
 
@@ -107,7 +107,7 @@ def _inspect_database(database: Path, blobs: Mapping[str, int]) -> tuple[int | N
         return None, set()
     if not stat.S_ISREG(entry.st_mode):
         raise ForeignDatabaseError(f"state usage requires a regular database file: {database}")
-    with closing(open_read_only(database)) as connection:
+    with inspect_database(database) as connection:
         connection.execute("BEGIN")
         page_size = int(connection.execute("PRAGMA page_size").fetchone()[0])
         free_pages = int(connection.execute("PRAGMA freelist_count").fetchone()[0])
@@ -121,12 +121,22 @@ def inspect_state_usage(directory: Path, *, include_artifact_mentions: bool = Fa
     blobs: dict[str, int] = {}
     for path, size in iter_state_files(directory):
         category = _category(path)
+        if category == "database":
+            continue
         files[category] += 1
         sizes[category] += size
         if include_artifact_mentions and path.parent == Path("artifacts") and SHA256_PATTERN.fullmatch(path.name):
             blobs[path.name] = size
 
     freelist_bytes, mentioned = _inspect_database(directory / DATABASE_FILENAME, blobs)
+    # A live SQLite reader can recreate sidecars during a concurrent writer close.
+    # Sample database files after the inspection so those bytes are not hidden.
+    for name in _DATABASE_FILES:
+        with suppress(FileNotFoundError):
+            entry = (directory / name).lstat()
+            if stat.S_ISREG(entry.st_mode):
+                files["database"] += 1
+                sizes["database"] += entry.st_size
     artifact_mentions = None
     if include_artifact_mentions:
         mentioned_bytes = sum(blobs[digest] for digest in mentioned)
