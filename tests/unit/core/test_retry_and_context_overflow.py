@@ -12,7 +12,7 @@ from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
 from voidcode.projections.trace import TraceProjector
 from voidcode.sdk import ProviderExecutionError
-from voidcode.tui.stream_handlers import _provider_retry, _ProviderRetryPayload
+from voidcode.tui.stream_handlers import _provider_retry
 from voidcode.tui.trace_view import _span_detail
 
 
@@ -147,12 +147,9 @@ def create_plugin(config=None) -> Plugin:
     # TUI handler surfaces a clear status line instead of appearing frozen.
     fake_app = SimpleNamespace(status_line="", _active=False)
     fake_app._mark_run_active = lambda: setattr(fake_app, "_active", True)
-    payload = _ProviderRetryPayload.from_payload(
-        {"provider": "flaky", "model": "fast", "attempt": 2, "max_attempts": 4, "delay_ms": 1500, "error_kind": "rate_limit"}
-    )
-    assert payload is not None
+    payload = {"provider": "flaky", "model": "fast", "attempt": 2, "max_attempts": 4, "delay_ms": 1500, "error_kind": "rate_limit"}
     _provider_retry(fake_app, payload)  # type: ignore[arg-type]
-    assert "retrying flaky/fast (2/4, wait 1.5s: rate_limit)" == fake_app.status_line
+    assert "Retrying flaky/fast in 1.5s (attempt 3/4, rate limit)" == fake_app.status_line
     assert fake_app._active is True
 
 

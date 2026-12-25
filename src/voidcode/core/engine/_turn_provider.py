@@ -63,8 +63,12 @@ def _provider_error_hint(exc: ProviderExecutionError) -> str | None:
     return None
 
 
-def _format_provider_failure(exc: Exception, *, provider_name: str) -> str:
+def _format_provider_failure(exc: Exception, *, provider_name: str, attempts: int = 1) -> str:
     if isinstance(exc, ProviderExecutionError):
+        if exc.kind == "provider_error" and exc.details and exc.details.get("network_failure") is True:
+            target = f"{exc.provider_name}/{exc.model_name}"
+            count = "1 attempt" if attempts == 1 else f"{attempts} attempts"
+            return f"{target}: {exc.message} ({count})"
         hint = _provider_error_hint(exc)
         return f"provider failed: {exc} ({hint})" if hint else f"provider failed: {exc}"
     detail = str(exc) or type(exc).__name__
@@ -363,7 +367,11 @@ def execute_provider_call(
     first_token_ms: list[int] = []
     t0 = time.monotonic()
 
+    attempts = 1
+
     def _on_retry(notice: ProviderRetryNotice) -> None:
+        nonlocal attempts
+        attempts = notice.attempt + 1
         host.commit_pipeline.report_provider_retry(
             execution.session.session_id,
             run_id=execution.run_id,
@@ -468,8 +476,8 @@ def execute_provider_call(
                     staged_budgets=changes.staged_budgets,
                 )
                 return "continue"
-            return fail_fn(execution, _format_provider_failure(exc, provider_name=dispatch.provider_name), *error_events)
-        return fail_fn(execution, _format_provider_failure(exc, provider_name=dispatch.provider_name), interrupted)
+            return fail_fn(execution, _format_provider_failure(exc, provider_name=dispatch.provider_name, attempts=attempts), *error_events)
+        return fail_fn(execution, _format_provider_failure(exc, provider_name=dispatch.provider_name, attempts=attempts), interrupted)
 
     return settle_model_turn(
         host,
