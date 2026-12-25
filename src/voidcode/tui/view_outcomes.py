@@ -128,3 +128,5 @@ class TuiOverlayAction(StrEnum):
     REWIND_CONFIRM = "tui.rewind_confirm"
     REVOKE_APPROVAL_POLICY = "tui.revoke_approval_policy"
     SELECT_EFFORT = "tui.select_effort"
+    MODEL_SETUP = "tui.model_setup"
+    SELECT_LOGIN = "tui.select_login"

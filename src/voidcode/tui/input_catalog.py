@@ -29,6 +29,7 @@ _TUI_CONTROLS = (
     TuiControl("new", "new", "Create a new session."),
     TuiControl("rewind", "rewind [turn|last]", "Fork back to before a prior user message."),
     TuiControl("model", "model [provider/model]", "Browse or switch the model."),
+    TuiControl("login", "login [provider [--api-key|--no-browser]]", "Sign in or store a provider API key."),
     TuiControl("effort", "effort [level|off]", "Show or set the reasoning effort."),
     TuiControl("permissions", "permissions", "Inspect active capabilities and revoke session approval rules."),
     TuiControl("theme", "theme [name]", "Browse or switch the TUI color theme."),

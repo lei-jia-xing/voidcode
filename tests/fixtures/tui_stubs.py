@@ -196,6 +196,9 @@ class StubTerminal(Terminal):
 class StubClient:
     """Minimal SessionClient stub; subclasses override only the paths a test drives."""
 
+    def model_missing_for(self, _session_id: str, /) -> bool | None:
+        return None
+
     capabilities = ClientCapabilities()
 
     def __init__(self, *, revision_id: str = "rev-1", workspace: str = "/ws") -> None:

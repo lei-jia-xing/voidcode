@@ -411,6 +411,19 @@ class OverlayCoordinator:
             if model is not None:
                 app._commands.tui_switch_model("model", model, expected_revision=overlay.revision_id)
             return
+        if isinstance(overlay, InteractiveChoices) and action in (TuiOverlayAction.MODEL_SETUP, TuiOverlayAction.SELECT_LOGIN):
+            selected = overlay.selected_id
+            app.state.overlays.clear_active()
+            self.present_queued_confirmation()
+            if selected is None:
+                return
+            if action == TuiOverlayAction.SELECT_LOGIN:
+                app._commands.tui_login(selected)
+            elif selected == "login":
+                app._commands.tui_login("")
+            elif selected == "model":
+                app._commands.tui_model("")
+            return
         if isinstance(overlay, InteractiveChoices) and action == TuiOverlayAction.SELECT_EFFORT:
             level = arguments.get("level")
             app.state.overlays.clear_active()

@@ -170,6 +170,16 @@ class CoreLocalClient(SessionClient):
             transcript=transcript_entry(event),
         )
 
+    def model_missing_for(self, session_id: str) -> bool:
+        """Read admitted state, including session model overrides, without starting a turn."""
+        self._validated(session_id)
+        return self._call(
+            lambda: (
+                self._core.config.model is None
+                and not any(record.model_override is not None for record in self._core.session_overlay_records(session_id))
+            )
+        )
+
     def health(self) -> HealthStatus:
         config = self._core.config
         model = model_payload(raw=config.model, configured_effort=config.reasoning_effort)

@@ -76,6 +76,10 @@ committed transcript as Markdown or JSONL without overwriting existing files. Ar
 `[tui.keys]`). `Ctrl+C` clears idle input; `Up` recovers it without submitting. `Ctrl+-` (or `Ctrl+_` on legacy terminals) undoes draft edits; `Ctrl+Y` redoes. Neither changes the session or workspace. `Esc` cancels active work. Live plugin views continue to refresh
 through admitted activity; they do not need an explicit `/views` request.
 
+### First-run model setup
+
+An unset local model shows /model and /login in the composer. Enter on a draft opens setup, not a failed model turn: choose an existing credential's model or explicitly sign in first. Esc keeps the draft. /login opens the provider picker; /login provider [--api-key|--no-browser] uses the existing CLI credential flow in a suspended terminal. Credentials are not composer input. A successful login does not send any prompt or implicitly replace an admitted model: choose /model to adopt it, or /reload to retain the current model.
+
 ## Completion acceptance
 
 - `/` and `/sk` show one root `skills`, with its description and namespace marker.

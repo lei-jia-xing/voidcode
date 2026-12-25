@@ -588,6 +588,8 @@ def render_frame(app: CoreTuiApp) -> None:
     notice_text = app.status_line
     if not notice_text and app.composer.can_recall_cleared and not (snap.quit_hint_active or app.active_overlay or app.pending_approval):
         notice_text = "Draft cleared · Up to restore"
+    elif not notice_text and app.model_missing and app.active_overlay is None and app.pending_approval is None:
+        notice_text = "No model selected · /model to choose · /login to sign in"
     notice = app.styles.fg("dim", notice_text) if notice_text else ""
     notice_rows = tuple(wrap_row(notice, width, color_system=app.terminal.color_system)) if notice else ()
     show_quit_hint = snap.quit_hint_active and "ctrl+c again to exit" not in app.status_line.lower()

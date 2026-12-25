@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from voidcode.capabilities.providers.native.oauth_flows import get_flow
+from voidcode.capabilities.providers.registry import PROVIDER_TABLE
 from voidcode.config import CONFIG_FILE_NAME
 from voidcode.sdk._client_common import CoreClientError
 from voidcode.sdk._client_protocol import ClientCapability
@@ -14,6 +18,7 @@ from voidcode.sdk._client_run_models import RunSpec
 from voidcode.sdk.command_help import command_label
 from voidcode.sdk.commands import CommandDescriptor, SlashEntry
 from voidcode.sdk.tools import ToolEffect
+from voidcode.sdk.views import ChoiceOption, ChoicesViewData
 from voidcode.tui.gates import approval_gate_from_payload
 
 from . import catalog, events, operations
@@ -198,6 +203,8 @@ class CommandCoordinator:
             sessions.show_rewind(arg_str)
         elif name == "model":
             self.tui_model(arg_str.strip())
+        elif name == "login":
+            self.tui_login(arg_str.strip())
         elif name == "effort":
             self.tui_effort(arg_str.strip())
         elif name == "permissions":
@@ -393,6 +400,70 @@ class CommandCoordinator:
             ),
         )
 
+    def show_model_setup(self) -> None:
+        app = self._app
+        if not app.client.capabilities.supports(ClientCapability.MODEL_SWITCH):
+            app.status_line = "No model selected on the server. Configure the server workspace and /reload; draft kept."
+            return
+        app.state.overlays.show(
+            InteractiveChoices(
+                ChoicesViewData(
+                    options=(
+                        ChoiceOption("model", "Choose a model using existing credentials"),
+                        ChoiceOption("login", "Sign in or store a provider API key"),
+                    ),
+                    action=TuiOverlayAction.MODEL_SETUP,
+                ),
+                title="Set up a model · Esc keeps your draft",
+            )
+        )
+
+    def tui_login(self, arg: str) -> None:
+        """Reuse the CLI's isolated credential prompt, never the model transcript."""
+        app = self._app
+        target = self._model_switch_target(ClientCapability.MODEL_SWITCH)
+        if target is None:
+            return
+        workspace, revision = target
+        if not arg:
+            options: list[ChoiceOption] = []
+            for row in PROVIDER_TABLE:
+                if get_flow(row.id) is not None:
+                    options.append(ChoiceOption(row.id, f"{row.label} · account sign-in"))
+                    options.append(ChoiceOption(f"{row.id} --api-key", f"{row.label} · API key"))
+                else:
+                    options.append(ChoiceOption(row.id, f"{row.label} · API key"))
+            app.state.overlays.show(
+                InteractiveChoices(
+                    ChoicesViewData(tuple(options), TuiOverlayAction.SELECT_LOGIN),
+                    revision_id=revision,
+                    title="Sign in to a provider",
+                )
+            )
+            return
+        parts = arg.split()
+        if len(parts) > 2 or not parts or parts[0].startswith("-") or (len(parts) == 2 and parts[1] not in ("--api-key", "--no-browser")):
+            app.status_line = "Usage: /login provider [--api-key|--no-browser] · never paste a key into the composer"
+            return
+        if not app.terminal.is_tty:
+            app.status_line = "Use voidcode auth login in an interactive terminal"
+            return
+        try:
+            with app._terminal_read_lock, app.terminal.suspend_for_child():
+                result = subprocess.run([sys.executable, "-m", "voidcode", "--workspace", str(workspace), "auth", "login", *parts], check=False)
+        except KeyboardInterrupt:
+            app.status_line = "Login cancelled · draft kept"
+            return
+        except OSError:
+            app.status_line = "Could not start login · run voidcode auth login in a terminal"
+            return
+        if result.returncode != 0:
+            app.status_line = "Login did not complete · draft kept"
+            return
+        app.status_line = "Login saved · choose a model to adopt it, or /reload to keep the current model"
+        if app.model_missing:
+            self.show_model_setup()
+
     def tui_model(self, arg: str) -> None:
         """Choose from shipped model IDs locally; remote clients show admitted state."""
         app = self._app
@@ -432,8 +503,6 @@ class CommandCoordinator:
                 if target is None:
                     return
                 _workspace, revision = target
-                from voidcode.sdk.views import ChoiceOption, ChoicesViewData
-
                 current = _effort_segment(model)
                 options = tuple(
                     ChoiceOption(

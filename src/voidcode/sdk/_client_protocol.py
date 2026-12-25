@@ -68,6 +68,10 @@ class SessionClient(Protocol):
 
     def health(self) -> HealthStatus: ...
 
+    def model_missing_for(self, _session_id: str, /) -> bool | None:
+        """Local session model availability, or unknown when no preflight is available."""
+        return None
+
     def command_catalog(self) -> CommandCatalog: ...
 
     def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]: ...
