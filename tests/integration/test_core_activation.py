@@ -331,7 +331,12 @@ def test_crash_after_reload_waits_for_explicit_resume_on_the_committed_revision(
         requests = len(server.requests)
         _cli(workspace, state, "rpc", "catalog")
         assert len(server.requests) == requests
-        assert _session_status(state, "crash-session") == "running"
+        assert _session_status(state, "crash-session") == "interrupted"
+        recovered = _event_payloads(state, "crash-session", "core.run_interrupted")
+        assert len(recovered) == 1 and recovered[0]["stop_cause"] == "shutdown"
+        _cli(workspace, state, "rpc", "catalog")
+        assert len(server.requests) == requests
+        assert _event_payloads(state, "crash-session", "core.run_interrupted") == recovered
         resumed = _cli(workspace, state, "resume", "crash-session")
         assert resumed["status"] == "completed", resumed
         assert any("probe=v2" in payload for payload in _tool_texts(state, "crash-session"))
