@@ -150,6 +150,7 @@ def test_ephemeral_runs_in_temp_state_dir_and_cleans_up_on_success_and_error(
         payload = json.loads(stdout)
         assert payload["status"] == "completed"
         assert payload["output"] == "ephemeral ok"
+        assert payload["state_retained"] is False
 
     assert list(ephemeral_root.iterdir()) == []
     assert not state_directory(workspace).exists()
@@ -270,9 +271,12 @@ def test_nontty_run_parked_on_approval_or_ask_exits_nonzero_without_reading_stdi
         _write_config(workspace, server.server_port, approval_mode="ask")
         code_eph, stdout_eph, stderr_eph = _run_main("-C", str(workspace), "run", "--ephemeral", "write file")
         assert code_eph == 2, (stdout_eph, stderr_eph)
-        assert json.loads(stdout_eph)["status"] == "waiting"
-        assert "--ephemeral" in stderr_eph
-        assert "--approval-mode" in stderr_eph
+        payload = json.loads(stdout_eph)
+        assert payload["status"] == "waiting"
+        assert payload["state_retained"] is False
+        assert "without --ephemeral" in stderr_eph
+        assert "cannot be resumed" in stderr_eph
+        assert "voidcode resume" not in stderr_eph and "--approval-mode" not in stderr_eph
     assert list(ephemeral_root.iterdir()) == []
 
     # Nested pending_ask.request.request_id produces an actionable answer-ask hint in both JSON and text modes.
@@ -301,3 +305,50 @@ def test_nontty_run_parked_on_approval_or_ask_exits_nonzero_without_reading_stdi
     assert footer is not None
     assert "voidcode rpc answer-ask sess-ask ask-123" in footer
     assert "--expected-revision rev-ask" in footer
+
+
+@pytest.mark.parametrize("flags", [("--text",), ("--text", "--quiet"), ("--json", "--quiet", "--stream-jsonl")])
+def test_ephemeral_waiting_notice_is_not_a_resume_command_or_quiet_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: tuple[str, ...]
+) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    ephemeral_root = tmp_path / "ephemeral"
+    ephemeral_root.mkdir()
+    monkeypatch.setattr(sys, "stdin", _FailOnReadStdin())
+    monkeypatch.setenv("TMPDIR", str(ephemeral_root))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    with loopback_server([_tool_turn("w1", "write", {"path": "blocked.txt", "content": "no"})]) as server:
+        _write_config(workspace, server.server_port, approval_mode="ask")
+        code, stdout, stderr = _run_main("-C", str(workspace), "run", "--ephemeral", *flags, "write a file")
+        assert code == 2, (stdout, stderr)
+        assert "cannot be resumed" in stderr and "without --ephemeral" in stderr
+        assert "voidcode resume" not in stderr
+        assert "--approval-mode" not in stderr
+        if "--stream-jsonl" in flags:
+            terminal = json.loads(stdout.splitlines()[-1])
+            assert terminal["type"] == "run_result"
+            assert terminal["result"]["status"] == "waiting"
+            assert terminal["result"]["state_retained"] is False
+        assert len(server.requests) == 1
+    assert list(ephemeral_root.iterdir()) == []
+    assert not (workspace / "blocked.txt").exists()
+
+
+def test_ephemeral_step_limit_does_not_suggest_resuming_deleted_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    ephemeral_root = tmp_path / "ephemeral"
+    ephemeral_root.mkdir()
+    monkeypatch.setattr(sys, "stdin", _FailOnReadStdin())
+    monkeypatch.setenv("TMPDIR", str(ephemeral_root))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    with loopback_server([_tool_turn("r1", "read", {"path": "voidcode.toml"})]) as server:
+        _write_config(workspace, server.server_port, approval_mode="ask")
+        code, stdout, stderr = _run_main("-C", str(workspace), "--text", "run", "--ephemeral", "--max-steps", "1", "read")
+        assert code == 1, (stdout, stderr)
+        assert "Limit reached" in stderr
+        assert "cannot be resumed" in stderr
+        assert "voidcode resume" not in stderr
+        assert len(server.requests) == 1
+    assert list(ephemeral_root.iterdir()) == []
