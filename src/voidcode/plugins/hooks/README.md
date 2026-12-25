@@ -4,7 +4,7 @@ User-configured argv commands gating tools and observing session lifecycle.
 
 ## Surface
 
-No tools, commands, views, or queries. Registers `pre_tool` (gate), `post_tool` (note), `session_start`, and `session_end` callbacks only for surfaces that have commands or rule groups configured. Callbacks are registered with the tool-name wildcard `("*",)`; the plugin evaluates `pre_tool_match`/`post_tool_match` and `pre_tool_rules`/`post_tool_rules` before spawning any command.
+No tools, commands, views, or queries. Registers `PreToolHook` (gate), `PostToolHook` (note), and `run_start` / `run_end` lifecycle callbacks only for surfaces that have commands or rule groups configured. Tool hooks are registered with the tool-name wildcard `("*",)`; the plugin evaluates `pre_tool_match`/`post_tool_match` and `pre_tool_rules`/`post_tool_rules` before spawning any command.
 
 ## Configuration
 
@@ -12,7 +12,7 @@ Plugin-only keys (strict: unknown keys are rejected):
 
 - `enabled` (bool, default `true`): `false` disables every surface.
 - `timeout_seconds` (default `30.0`, maximum `600`): per-command timeout.
-- `pre_tool`, `post_tool`, `session_start`, `session_end`: lists of argv commands (`[[argv...], ...]`, each a non-empty array of non-empty strings).
+- `pre_tool`, `post_tool`, `run_start`, `run_end`: lists of argv commands (`[[argv...], ...]`, each a non-empty array of non-empty strings).
 - `pre_tool_match`, `post_tool_match`: tool-name glob filters (stdlib `fnmatch`, case-sensitive) gating `pre_tool`/`post_tool`; empty matches every tool.
 - `pre_tool_rules` and `post_tool_rules` each accept an array of rule tables (`{tools?, paths?, arguments?, commands}`). Rules work on their own. When both forms are configured, matching flat commands run first, followed by matching rules in declaration order. The flat command filters do not apply to rules.
   - `commands` (required): non-empty list of argv commands (`[[argv...], ...]`).
@@ -32,7 +32,7 @@ Every hook command runs with:
 - `stdin` = `/dev/null`. No input is piped; read the payload from the environment.
 - environment = the core process environment plus:
   - `VOIDCODE_RUNNING_TOOL_HOOK=1` — recursion guard; hooks are skipped in a core whose environment already has it set to `1`.
-  - `VOIDCODE_HOOK_SURFACE` — `pre_tool`, `post_tool`, `session_start`, or `session_end`.
+  - `VOIDCODE_HOOK_SURFACE` — `pre_tool`, `post_tool`, `run_start`, or `run_end`.
   - `VOIDCODE_SESSION_ID` — the session the callback belongs to.
   - `VOIDCODE_HOOK_PAYLOAD_JSON` — one bounded JSON object, described below.
 

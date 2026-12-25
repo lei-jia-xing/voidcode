@@ -16,6 +16,7 @@ from voidcode.sdk.tools import ToolEffect
 PLUGIN = """
 from dataclasses import asdict
 from typing import get_args
+from voidcode.sdk.hooks import FactObserver, PostToolHook
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.tools import tool
 from voidcode.sdk.plugin import Plugin
@@ -49,7 +50,11 @@ def post_tool(outcome, context, services):
     return "extra note"
 
 def create_plugin(config):
-    return Plugin(tools=(substitute,), observer=observe, observed_facts=get_args(ObservedFactKind), post_tool=post_tool)
+    return Plugin(
+        tools=(substitute,),
+        observer=FactObserver(observe, kinds=get_args(ObservedFactKind)),
+        post_tool=PostToolHook(post_tool),
+    )
 """
 
 

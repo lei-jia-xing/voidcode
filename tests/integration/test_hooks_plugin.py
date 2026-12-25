@@ -282,8 +282,8 @@ def test_session_lifecycle_hooks_run_for_their_side_effects(tmp_path: Path) -> N
             tmp_path,
             server,
             {
-                "session_start": [_marker_command(start_marker)],
-                "session_end": [_marker_command(end_marker), _action_command({"guidance": "session finished"})],
+                "run_start": [_marker_command(start_marker)],
+                "run_end": [_marker_command(end_marker), _action_command({"guidance": "session finished"})],
             },
         )
         session_id = core.create_session().session_id
@@ -390,8 +390,8 @@ def _sleep_after_marker_command(started_marker: Path, *, seconds: float = 30.0) 
     return [sys.executable, "-c", script]
 
 
-def test_run_cancellation_aborts_long_pre_tool_and_session_start_hooks_immediately(tmp_path: Path) -> None:
-    # 1) Long session_start hook aborts quickly when run is cancelled while session_end still records.
+def test_run_cancellation_aborts_long_pre_tool_and_run_start_hooks_immediately(tmp_path: Path) -> None:
+    # 1) Long run_start hook aborts quickly when run is cancelled while run_end still records.
     start_marker = tmp_path / "start-hook-started.txt"
     end_marker = tmp_path / "end-hook-ran.txt"
     with loopback_server(_read_replies()) as server:
@@ -400,8 +400,8 @@ def test_run_cancellation_aborts_long_pre_tool_and_session_start_hooks_immediate
             server,
             {
                 "timeout_seconds": 30,
-                "session_start": [_sleep_after_marker_command(start_marker)],
-                "session_end": [_marker_command(end_marker)],
+                "run_start": [_sleep_after_marker_command(start_marker)],
+                "run_end": [_marker_command(end_marker)],
             },
         )
         session_id = core.create_session("sess-cancel-start").session_id

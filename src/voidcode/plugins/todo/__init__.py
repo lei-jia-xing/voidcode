@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from functools import partial
 
+from voidcode.sdk.hooks import FactObserver
 from voidcode.sdk.plugin import Plugin, StateSchema
 
 from .commands import (
@@ -32,10 +33,18 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     reminders = parse_todo_config(config)
     return Plugin(
         tools=(todo_tool,),
-        commands=(todo_status_command, todo_clear_command, todo_add_command, todo_edit_command, todo_update_command),
+        commands=(
+            todo_status_command,
+            todo_clear_command,
+            todo_add_command,
+            todo_edit_command,
+            todo_update_command,
+        ),
         context=todo_context,
-        observer=partial(todo_observer, config=reminders),
-        observed_facts=("run_requested", "invocation_finished", "run_finished"),
+        observer=FactObserver(
+            partial(todo_observer, config=reminders),
+            kinds=("run_requested", "invocation_finished", "run_finished"),
+        ),
         state=StateSchema(
             version=SCHEMA_VERSION,
             schema={
@@ -53,7 +62,6 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
                             "required": ["name", "tasks"],
                             "additionalProperties": False,
                             "properties": {
-                                # UTF-8 byte limits are enforced by TodoState.from_payload (JSON Schema maxLength counts code points).
                                 "name": {"type": "string"},
                                 "tasks": {
                                     "type": "array",
@@ -80,7 +88,14 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
                         "properties": {
                             "todo": {
                                 "type": "object",
-                                "required": ["attempts", "awaiting_progress", "progress_watermark", "mutations", "mutation_baseline", "cycle_run_id"],
+                                "required": [
+                                    "attempts",
+                                    "awaiting_progress",
+                                    "progress_watermark",
+                                    "mutations",
+                                    "mutation_baseline",
+                                    "cycle_run_id",
+                                ],
                                 "additionalProperties": False,
                                 "properties": {
                                     "attempts": {"type": "integer", "minimum": 0},
@@ -93,7 +108,14 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
                             },
                             "todo_mid_run": {
                                 "type": "object",
-                                "required": ["attempts", "awaiting_progress", "progress_watermark", "mutations", "mutation_baseline", "cycle_run_id"],
+                                "required": [
+                                    "attempts",
+                                    "awaiting_progress",
+                                    "progress_watermark",
+                                    "mutations",
+                                    "mutation_baseline",
+                                    "cycle_run_id",
+                                ],
                                 "additionalProperties": False,
                                 "properties": {
                                     "attempts": {"type": "integer", "minimum": 0},

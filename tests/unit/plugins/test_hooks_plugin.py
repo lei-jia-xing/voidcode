@@ -157,7 +157,7 @@ def test_config_normalizes_argv_commands_to_rules() -> None:
         ("pre_tool_rules", [{"commands": [["true"]], "unknown": 1}]),
         ("pre_tool_rules", [{"commands": [["true"]], "paths": ["./"]}]),
         ("post_tool_rules", [{"commands": [["true"]], "arguments": {"command": []}}]),
-        ("session_end", [[""]]),
+        ("run_end", [[""]]),
     ],
 )
 def test_invalid_hook_config_names_the_field(field: str, value: object) -> None:
@@ -167,11 +167,11 @@ def test_invalid_hook_config_names_the_field(field: str, value: object) -> None:
 
 def test_config_parses_the_session_lifecycle_commands() -> None:
     default = parse_hooks_config(None)
-    assert default.on_session_start == () and default.on_session_end == ()
+    assert default.on_run_start == () and default.on_run_end == ()
 
-    parsed = parse_hooks_config({"session_start": [["welcome"]], "session_end": [["farewell"], ["farewell", "--strict"]]})
-    assert parsed.on_session_start == (("welcome",),)
-    assert parsed.on_session_end == (("farewell",), ("farewell", "--strict"))
+    parsed = parse_hooks_config({"run_start": [["welcome"]], "run_end": [["farewell"], ["farewell", "--strict"]]})
+    assert parsed.on_run_start == (("welcome",),)
+    assert parsed.on_run_end == (("farewell",), ("farewell", "--strict"))
 
 
 def test_lifecycle_runs_the_configured_surface_with_the_legacy_environment(tmp_path: Path) -> None:
@@ -180,8 +180,8 @@ def test_lifecycle_runs_the_configured_surface_with_the_legacy_environment(tmp_p
     hooks = ToolHooks(
         parse_hooks_config(
             {
-                "session_start": [_surface_command(start_marker)],
-                "session_end": [_surface_command(end_marker, {"guidance": "run ended"})],
+                "run_start": [_surface_command(start_marker)],
+                "run_end": [_surface_command(end_marker, {"guidance": "run ended"})],
             }
         )
     )
@@ -189,26 +189,26 @@ def test_lifecycle_runs_the_configured_surface_with_the_legacy_environment(tmp_p
     assert hooks.lifecycle(_lifecycle("end"), _context(tmp_path), _NoServices()) == "run ended"
 
     start_surface, start_payload = _recorded_surface(start_marker)
-    assert start_surface == "session_start"
+    assert start_surface == "run_start"
     assert start_payload["phase"] == "start" and start_payload["run_id"] == "run-1"
     end_surface, end_payload = _recorded_surface(end_marker)
-    assert end_surface == "session_end"
+    assert end_surface == "run_end"
     assert end_payload["session_status"] == "completed"
 
 
 def test_lifecycle_note_carries_diagnostics_and_reports_a_broken_command(tmp_path: Path) -> None:
-    reported = ToolHooks(parse_hooks_config({"session_start": [_action_command({"diagnostic": "env checked", "guidance": "welcome"})]}))
+    reported = ToolHooks(parse_hooks_config({"run_start": [_action_command({"diagnostic": "env checked", "guidance": "welcome"})]}))
     assert reported.lifecycle(_lifecycle("start"), _context(tmp_path), _NoServices()) == "welcome\nenv checked"
 
-    failing = ToolHooks(parse_hooks_config({"session_end": [_fail_command("end hook exploded")]}))
+    failing = ToolHooks(parse_hooks_config({"run_end": [_fail_command("end hook exploded")]}))
     note = failing.lifecycle(_lifecycle("end"), _context(tmp_path), _NoServices())
     assert note is not None
-    assert "lifecycle hook failed for session_end" in note
+    assert "lifecycle hook failed for run_end" in note
 
 
 def test_lifecycle_surfaces_without_commands_run_nothing(tmp_path: Path) -> None:
     marker = tmp_path / "never.txt"
-    off = ToolHooks(parse_hooks_config({"enabled": False, "session_start": [_marker_command(marker)], "session_end": [_marker_command(marker)]}))
+    off = ToolHooks(parse_hooks_config({"enabled": False, "run_start": [_marker_command(marker)], "run_end": [_marker_command(marker)]}))
     assert off.lifecycle(_lifecycle("start"), _context(tmp_path), _NoServices()) is None
     assert off.lifecycle(_lifecycle("end"), _context(tmp_path), _NoServices()) is None
     assert not marker.exists()
@@ -357,8 +357,8 @@ def test_registration_wildcards_so_configured_globs_reach_the_executor() -> None
         }
     )
 
-    assert plugin.pre_tool_match == ("*",)
-    assert plugin.post_tool_match == ("*",)
+    assert plugin.pre_tool is not None and plugin.pre_tool.match == ("*",)
+    assert plugin.post_tool is not None and plugin.post_tool.match == ("*",)
 
     disabled = create_plugin({"enabled": False, "pre_tool": [["gate"]], "pre_tool_match": ["write*"]})
     assert disabled.pre_tool is None

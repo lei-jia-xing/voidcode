@@ -27,6 +27,7 @@ _PLUGIN_SOURCE = '''"""Fixture: one echo tool with mode-driven pre/post hooks.""
 
 from __future__ import annotations
 
+from voidcode.sdk.hooks import PostToolHook, PreToolHook
 from voidcode.sdk.hooks import ToolOutputReplacement, ToolRewrite
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import (
@@ -85,11 +86,8 @@ def create_plugin(config=None):
     _ = config
     return Plugin(
         tools=(_echo,),
-        pre_tool=_pre,
-        pre_tool_match=("echo_tool",),
-        pre_tool_mutating=MODE != "nonmutating",
-        post_tool=_post,
-        post_tool_match=("echo_tool",),
+        pre_tool=PreToolHook(_pre, match=("echo_tool",), mutating=MODE != "nonmutating"),
+        post_tool=PostToolHook(_post, match=("echo_tool",)),
     )
 '''
 

@@ -22,6 +22,7 @@ _PLUGIN_SOURCE = '''"""Fixture: ask-suspending tool behind a mutating rewrite ga
 
 from __future__ import annotations
 
+from voidcode.sdk.hooks import PreToolHook
 from voidcode.sdk._ask_models import AskRequestDraft
 from voidcode.sdk.hooks import ToolRewrite
 from voidcode.sdk.plugin import Plugin
@@ -59,12 +60,7 @@ def _gate(intent, context, services):
 
 def create_plugin(config=None):
     _ = config
-    return Plugin(
-        tools=(_ask_echo,),
-        pre_tool=_gate,
-        pre_tool_match=("ask_echo",),
-        pre_tool_mutating=True,
-    )
+    return Plugin(tools=(_ask_echo,), pre_tool=PreToolHook(_gate, match=("ask_echo",), mutating=True))
 '''
 
 

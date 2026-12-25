@@ -129,7 +129,7 @@ _RELOAD_TOOL = EffectiveTool(
 
 _FACT_KIND_ORDER = {kind: index for index, kind in enumerate(get_args(ObservedFactKind))}
 _HOOK_ORDER = {
-    hook: index for index, hook in enumerate(("before_turn", "pre_tool", "post_tool", "context", "context_transform", "session_start", "session_end"))
+    hook: index for index, hook in enumerate(("before_turn", "pre_tool", "post_tool", "context", "context_transform", "run_start", "run_end"))
 }
 
 
@@ -159,8 +159,10 @@ def _hook_entries(runtime: PluginRuntime) -> tuple[HookCatalogEntry, ...]:
         add(owner, "post_tool")
     if (entry := runtime.tool_policy_entry) is not None:
         add(entry[0], "tool_policy")
-    for owner, hook in (*runtime.context_hooks, *runtime.lifecycle_hooks):
+    for owner, hook in runtime.context_hooks:
         add(owner, hook)
+    for owner, ledger_kind in runtime.lifecycle_hooks:
+        add(owner, {"session_start": "run_start", "session_end": "run_end"}[ledger_kind])
     return tuple(
         HookCatalogEntry(
             owner=owner,

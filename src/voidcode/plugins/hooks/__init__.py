@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 
+from voidcode.sdk.hooks import PostToolHook, PreToolHook
 from voidcode.sdk.plugin import Plugin
 
 from .hook_config import parse_hooks_config
@@ -12,16 +13,11 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     parsed = parse_hooks_config(config)
     hooks = ToolHooks(parsed)
     enabled = parsed.enabled
+    # Core matches exact names and the literal wildcard; the plugin executor
+    # applies configured fnmatch globs before spawning commands.
     return Plugin(
-        pre_tool=hooks.pre_tool if enabled and parsed.pre_tool_rules else None,
-        # Core matching understands exact names or a literal "*" only. The plugin's
-        # executor applies the configured fnmatch filter, so every configured glob
-        # must reach it through the wildcard registration.
-        pre_tool_match=("*",),
-        pre_tool_mutating=True,
-        post_tool=hooks.post_tool if enabled and parsed.post_tool_rules else None,
-        post_tool_match=("*",),
-        post_tool_mutating=True,
-        session_start=hooks.lifecycle if enabled and parsed.on_session_start else None,
-        session_end=hooks.lifecycle if enabled and parsed.on_session_end else None,
+        pre_tool=PreToolHook(hooks.pre_tool, match=("*",), mutating=True) if enabled and parsed.pre_tool_rules else None,
+        post_tool=PostToolHook(hooks.post_tool, match=("*",), mutating=True) if enabled and parsed.post_tool_rules else None,
+        run_start=hooks.lifecycle if enabled and parsed.on_run_start else None,
+        run_end=hooks.lifecycle if enabled and parsed.on_run_end else None,
     )

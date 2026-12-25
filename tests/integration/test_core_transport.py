@@ -31,7 +31,7 @@ _HELLO_ID = "hello-state"
 def _hello_plugin_source(root: Path, *, with_context: bool = False) -> None:
     """Third-party hello-state fixture: commands + view, optionally context + observer (frozen 2/3-arity API)."""
     root.mkdir(parents=True, exist_ok=True)
-    extra_imports = "from voidcode.sdk.hooks import ContextContribution, UsageFact\n" if with_context else ""
+    extra_imports = "from voidcode.sdk.hooks import ContextContribution, FactObserver, UsageFact\n" if with_context else ""
     extra_callbacks = (
         """
 
@@ -52,7 +52,7 @@ def hello_observer(fact, ctx, services):
         if with_context
         else ""
     )
-    factory_tail = ', context=hello_context, observer=hello_observer, observed_facts=("usage",)' if with_context else ""
+    factory_tail = ', context=hello_context, observer=FactObserver(hello_observer, kinds=("usage",))' if with_context else ""
     code = '''"""Ordinary third-party plugin: durable greeting with a gated action."""
 
 from __future__ import annotations
