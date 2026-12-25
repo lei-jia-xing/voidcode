@@ -301,9 +301,9 @@ class CommandCoordinator:
         choices: dict[str, tuple[tuple[str, str], ...]] = {}
         model = app.state.upgrade.model if app.state.upgrade is not None else None
         if model is not None and model.reasoning_levels:
-            levels = [(lvl, "Reasoning effort level") for lvl in model.reasoning_levels]
-            levels.append(("off", "Disable reasoning"))
-            choices["effort"] = tuple(levels)
+            choices["effort"] = tuple(
+                (level, "Disable reasoning" if level == "off" else "Reasoning effort level") for level in model.reasoning_levels
+            )
         try:
             raw_themes = theme_entries(app._tui_config, themes_dir=app._themes_dir)
         except ValueError:
@@ -536,7 +536,7 @@ class CommandCoordinator:
                         label=f"{level} [current]" if level == current else level,
                         recommended=level == current,
                     )
-                    for level in (*model.reasoning_levels, "off")
+                    for level in model.reasoning_levels
                 )
                 app.state.overlays.show(
                     InteractiveChoices(
@@ -555,7 +555,7 @@ class CommandCoordinator:
             )
             return
         if arg.lstrip("+-").isdigit():
-            app.terminal.commit_rows([app.styles.fg("error", "Numeric budgets are hidden here: use a supported named level or off")])
+            app.terminal.commit_rows([app.styles.fg("error", "Numeric budgets are hidden here: choose a supported level from /effort")])
             return
         self.tui_switch_model("reasoning_effort", arg)
 
@@ -599,7 +599,7 @@ class CommandCoordinator:
         if field == "reasoning_effort":
             model = app.state.upgrade.model if app.state.upgrade is not None else None
             levels = model.reasoning_levels if model is not None else ()
-            if levels and value != "off" and value not in levels:
+            if levels and value not in levels:
                 app.terminal.commit_rows([app.styles.fg("error", f"Unsupported level for this model: {_safe(value)} ({_safe(_levels_text(model))})")])
                 return
         workspace, revision = target
