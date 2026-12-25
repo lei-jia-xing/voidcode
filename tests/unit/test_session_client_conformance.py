@@ -245,6 +245,32 @@ def test_session_references_are_safe_on_both_client_arms(arm_client: tuple[str, 
     assert client.resolve_session("common-foreign-e").session_id == local_longer.session_id
 
 
+def test_delegated_child_parent_roundtrips_both_client_arms(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+    _, client, workspace, state = arm_client
+    root = client.create_session("lineage-root")
+    with SqliteStore(state / "voidcode.db") as store:
+        revision = store.workspace_current(str(workspace))
+        assert revision is not None
+        store.create_child_session(
+            "lineage-child",
+            str(workspace),
+            revision,
+            parent_session_id=root.session_id,
+            root_session_id=root.session_id,
+            depth=1,
+            birth={"root_id": "captured-action", "root_action_budget": None},
+        )
+    rows = {row.session_id: row for row in client.list_sessions()}
+    child = rows["lineage-child"]
+    assert child.parent_session_id == root.session_id
+    assert child.forked_from_session_id is None
+    assert client.get_session(child.session_id) == child
+    assert client.resolve_session("lineage-c") == child
+    assert rows[root.session_id].parent_session_id is None
+    assert "parent_session_id" not in rows[root.session_id].as_payload()
+    assert type(child).from_payload(child.as_payload()) == child
+
+
 def test_reversible_archive_on_both_client_arms(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
     _, client, _, _ = arm_client
     session = client.create_session("branch")

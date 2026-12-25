@@ -431,6 +431,15 @@ def render_run_result_human(
     return stdout_text, "\n".join(stderr_lines)
 
 
+def _child_parent_tag(row: Mapping[str, object], *, color: bool) -> str:
+    parent = _as_str(row.get("parent_session_id"))
+    if not parent:
+        return ""
+    from .tui.term_text import escape_terminal_controls
+
+    return _cyan(f"child of {escape_terminal_controls(parent[:8])}", color=color) + " "
+
+
 def render_session_list_human(payload: Mapping[str, object], *, color: bool) -> str:
     rows_raw = _as_seq(payload.get("sessions"))
     if not rows_raw:
@@ -456,6 +465,7 @@ def render_session_list_human(payload: Mapping[str, object], *, color: bool) -> 
         if fork_src:
             fork_tag = f"↳ {fork_src[:8]}@{fork_seq}" if fork_seq is not None else f"↳ {fork_src[:8]}"
             note = f"{_cyan(fork_tag, color=color)} {note}"
+        note = _child_parent_tag(row, color=color) + note
         table_rows.append([_cyan(sid[:12], color=color), status_cell, f"{turn}/{seq}", updated, note])
     return render_table(["SESSION", "STATUS", "TURN/SEQ", "UPDATED", "SUMMARY"], table_rows, right_align=frozenset({2}), color=color)
 
@@ -475,7 +485,7 @@ def render_session_search_human(payload: Mapping[str, object], *, color: bool) -
         seq = str(_as_int(hit.get("match_sequence")) or 0)
         role = _as_str(hit.get("match_role"))
         snippet = truncate_one_line(_as_str(hit.get("snippet")), 72)
-        rows.append([_cyan(sid[:12], color=color), seq, role, snippet])
+        rows.append([_cyan(sid[:12], color=color), seq, role, _child_parent_tag(sess, color=color) + snippet])
     return render_table(["SESSION", "SEQ", "ROLE", "SNIPPET"], rows, right_align=frozenset({1}), color=color)
 
 

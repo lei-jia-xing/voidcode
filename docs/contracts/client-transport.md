@@ -64,7 +64,7 @@ execute concurrently, so a long run never blocks session cancellation.
 | Method | Parameters / result |
 |---|---|
 | `command.catalog` | `{}` → catalog with `revision_id`. |
-| `session.list` | Optional `limit` and `include_archived` → `sessions`. |
+| `session.list` | Optional `limit` and `include_archived` → `sessions`. Delegated children carry `parent_session_id`; this is distinct from rewind provenance `forked_from_session_id`. |
 | `session.set_archived` | `session_id` and `archived` → updated `SessionRow`. The ID identifies the branch root. Archived rows carry `archived_at` in Unix milliseconds. |
 | `session.prune_plan` | `session_id` → archived branch counts and known prune blockers. Permanent pruning takes the offline state directory lease through the CLI. |
 | `state.gc_plan` | Optional `spool_age_days` → artifact and process-spool reclamation preview. The offline CLI recomputes the plan before applying it. |

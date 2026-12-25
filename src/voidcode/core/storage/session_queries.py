@@ -115,6 +115,7 @@ def _decode_session_row(row: Sequence[object]) -> SessionRow:
         turn=record.turn,
         last_event_sequence=record.last_event_sequence,
         archived_at=record.archived_at,
+        parent_session_id=record.parent_session_id,
         created_at=created_at,
         updated_at=updated_at,
         summary=_extract_summary(message),

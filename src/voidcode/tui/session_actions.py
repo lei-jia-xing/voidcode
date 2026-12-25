@@ -98,6 +98,10 @@ def _order_session_tree(sessions: Sequence[SessionRow]) -> tuple[tuple[SessionRo
     return tuple(ordered)
 
 
+def _child_origin(row: SessionRow) -> str:
+    return f" (child of {row.parent_session_id[:8]})" if row.parent_session_id is not None else ""
+
+
 def _session_option_label(row: SessionRow, depth: int, *, current_session_id: str) -> str:
     prefix = "" if depth == 0 else f"{'  ' * (depth - 1)}└ "
     origin = ""
@@ -106,6 +110,7 @@ def _session_option_label(row: SessionRow, depth: int, *, current_session_id: st
             origin = f" (from {row.forked_from_session_id[:8]}@seq{row.forked_through_sequence})"
         else:
             origin = f" (from {row.forked_from_session_id[:8]})"
+    origin += _child_origin(row)
     current = " [current]" if row.session_id == current_session_id else ""
     archived = " [archived]" if row.archived_at is not None else ""
     return f"{prefix}{row.session_id[:8]}{origin} · turn {row.turn} · {row.summary or row.status}{archived}{current}"
@@ -489,7 +494,7 @@ class SessionCoordinator:
                 ChoiceOption(
                     id=hit.session.session_id,
                     label=(
-                        f"{hit.session.session_id[:8]} · turn {hit.session.turn} · "
+                        f"{hit.session.session_id[:8]}{_child_origin(hit.session)} · turn {hit.session.turn} · "
                         f"[{hit.match_role}@seq{hit.match_sequence}] {hit.snippet[:90]}"
                         + (" [current]" if hit.session.session_id == app.state.session_id else "")
                     ),

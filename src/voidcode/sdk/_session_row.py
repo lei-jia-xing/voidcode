@@ -38,6 +38,7 @@ class SessionRow:
     forked_from_session_id: str | None = None
     forked_through_sequence: int | None = None
     archived_at: int | None = None
+    parent_session_id: str | None = None
 
     def __post_init__(self) -> None:
         for name in ("session_id", "workspace", "status", "active_revision_id"):
@@ -48,7 +49,7 @@ class SessionRow:
             value = getattr(self, name)
             if type(value) is not int or value < 0:
                 raise ValueError(f"session row {name} must be a non-negative integer")
-        for name in ("summary", "forked_from_session_id"):
+        for name in ("summary", "forked_from_session_id", "parent_session_id"):
             value = getattr(self, name)
             if value is not None and not isinstance(value, str):
                 raise ValueError(f"session row {name} must be a string or null")
@@ -83,6 +84,8 @@ class SessionRow:
             payload["forked_through_sequence"] = self.forked_through_sequence
         if self.archived_at is not None:
             payload["archived_at"] = self.archived_at
+        if self.parent_session_id is not None:
+            payload["parent_session_id"] = self.parent_session_id
         return payload
 
 
