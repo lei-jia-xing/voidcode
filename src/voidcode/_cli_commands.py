@@ -542,12 +542,11 @@ def _run_stream_jsonl(
     root_action_budget: int | None,
     interaction: Literal["interactive", "unattended"] | None,
     images: tuple[ImageAttachment, ...] = (),
-    ephemeral: bool = False,
 ) -> CoreResult:
     """Execute one ``core.run`` while streaming committed session events as flushed JSON lines."""
     from .transport.projection import event_payload
 
-    result = _execute_run_streaming(
+    return _execute_run_streaming(
         core,
         prompt,
         session_id=session_id,
@@ -557,8 +556,6 @@ def _run_stream_jsonl(
         interaction=interaction,
         on_event=lambda sid, ev: emit_json(event_payload(sid, ev), flush=True),
     )
-    emit_json({"type": "run_result", "result": _run_cli_payload(result, ephemeral=ephemeral)}, flush=True)
-    return result
 
 
 def _auth_store() -> AuthStore:
@@ -933,7 +930,7 @@ def _latest_session_from_core(core: Core) -> str:
     raise ValueError("no active session found in this workspace")
 
 
-def _dispatch(core: Core, args: argparse.Namespace) -> int:
+def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str, object]]:
     mode: CliOutputMode = getattr(args, "_output_mode", "json")
     quiet: bool = bool(getattr(args, "_quiet", False))
     err_color = should_colorize(sys.stderr, mode=mode)
@@ -956,10 +953,9 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 root_action_budget=args.root_action_budget,
                 interaction=None,
                 images=images,
-                ephemeral=is_ephemeral,
             )
             _emit_waiting_notice(result, mode="json", quiet=quiet, ephemeral=is_ephemeral)
-            return _run_exit_code(result)
+            return _run_exit_code(result), _run_cli_payload(result, ephemeral=is_ephemeral)
 
         if mode == "text" and not quiet and hasattr(core, "events_after") and hasattr(core, "commit_generation"):
 

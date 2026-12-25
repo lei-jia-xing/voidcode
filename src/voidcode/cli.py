@@ -48,6 +48,7 @@ from ._cli_parser import (  # noqa: F401
 )
 from ._cli_render import (
     OutputPreference,
+    emit_json,
     render_error_human,
     render_state_adopt_human,
     resolve_output_mode,
@@ -155,9 +156,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     want_json = bool(root_args.json or getattr(args, "json", False))
     want_text = bool(root_args.text or getattr(args, "text", False))
+    stream_jsonl = args.command == "run" and bool(getattr(args, "stream_jsonl", False))
     if want_json and want_text:
         parser.error("--json and --text cannot be used together")
-    preference: OutputPreference = "json" if want_json else "text" if want_text else "auto"
+    if stream_jsonl and want_text:
+        parser.error("--stream-jsonl and --text cannot be used together")
+    preference: OutputPreference = "json" if want_json or stream_jsonl else "text" if want_text else "auto"
     output_mode = resolve_output_mode(preference)
     args._output_mode = output_mode
     args._output_preference = preference
@@ -397,13 +401,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             signals = tuple(sig for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)) if sig is not None)
             previous = {number: signal.signal(number, lambda *_: core.cancel("user signal")) for number in signals}
             try:
-                return _dispatch(core, args)
+                dispatch_result = _dispatch(core, args)
             finally:
                 for number, handler in previous.items():
                     signal.signal(number, handler)
+        # The JSONL terminal result is emitted only after the Core and any
+        # temporary state have been closed. If cleanup raises, the exception
+        # path emits one failed terminal result instead of a second outcome.
+        if isinstance(dispatch_result, tuple):
+            code, payload = dispatch_result
+            emit_json({"type": "run_result", "result": payload}, flush=True)
+            return code
+        return dispatch_result
     except Exception as exc:
         error = _format_cli_error(exc, command=args.command)
-        if args.command is None:
+        if stream_jsonl:
+            emit_json({"type": "run_result", "result": {"status": "failed", "error": error}}, flush=True)
+        elif args.command is None:
             print(f"Error: {error}", file=sys.stderr)
         elif output_mode == "text":
             print(render_error_human(error, color=should_colorize(sys.stderr, mode=output_mode)), file=sys.stderr)
