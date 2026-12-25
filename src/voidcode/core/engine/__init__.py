@@ -106,6 +106,7 @@ class Core(
         revision_id: str,
         revision_payload: Mapping[str, object],
         auto_drain: bool = True,
+        initial_session_id: str | None = None,
         admission: Admission | None = None,
         load_revision: RevisionLoader | None = None,
         persist_revision: RevisionPersister | None = None,
@@ -220,7 +221,10 @@ class Core(
                 self._start_background_work()
             # Adopt the generation LAST: a failed cold start must leave the workspace unadopted, so
             # fixing the same authorized source and retrying works without deleting any database.
-            self.store.record_workspace_revision(str(self.workspace), revision_id)
+            if initial_session_id is None:
+                self.store.record_workspace_revision(str(self.workspace), revision_id)
+            else:
+                self.store.admit_workspace_session(str(self.workspace), revision_id, initial_session_id)
             self._resources = resources.pop_all()
 
     def background_abort_event(self, action_id: str) -> threading.Event | None:
@@ -252,7 +256,8 @@ class Core(
         return self._governance.revoke_approval_policy(session_id, rule_id)
 
     def cancel_pending_continuations(self, session_id: str, reason: str) -> None:
-        self.store.cancel_pending_continuations(session_id, reason)
+        if self.store.cancel_pending_continuations(session_id, reason):
+            self.notify_commit()
 
     def artifact_page(self, digest: str, offset: int, limit: int) -> ArtifactPage:
         return self._projection.page(digest, offset, limit)

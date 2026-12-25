@@ -301,9 +301,9 @@ class CommandCoordinator:
         choices: dict[str, tuple[tuple[str, str], ...]] = {}
         model = app.state.upgrade.model if app.state.upgrade is not None else None
         if model is not None and model.reasoning_levels:
-            levels = [(lvl, "Reasoning effort level") for lvl in model.reasoning_levels]
-            levels.append(("off", "Disable reasoning"))
-            choices["effort"] = tuple(levels)
+            choices["effort"] = tuple(
+                (level, "Disable reasoning" if level == "off" else "Reasoning effort level") for level in model.reasoning_levels
+            )
         try:
             raw_themes = theme_entries(app._tui_config, themes_dir=app._themes_dir)
         except ValueError:
@@ -394,7 +394,28 @@ class CommandCoordinator:
     def withdraw_last_followup(self) -> None:
         app = self._app
         if not app.state.working.queued_followups:
-            app.status_line = "No queued follow-ups to edit"
+            cancelled = app.state.cancelled_followups.get(app.state.session_id, ())
+            cancelled_target = next(
+                (item for item in reversed(cancelled) if not item.recalled and item.max_steps is None and item.image_count == len(item.images)),
+                None,
+            )
+            if cancelled_target is None:
+                app.status_line = "No queued or cancelled follow-ups to recall"
+                return
+            if app.composer.has_recoverable_draft or len(app.state.pending_images) or app.state.attachment_path is not None:
+                app.status_line = "Current draft kept · submit or finish editing it before recalling a cancelled follow-up"
+                return
+            if app.state.working.followup_withdrawing:
+                return
+            app.state.working.followup_withdrawing = True
+            app.status_line = "Recalling cancelled follow-up…"
+            session_id, generation = app.state.session_id, app._generation
+            app._work.submit(
+                "CoreRecallCancelledFollowup",
+                lambda: app.event_queue.put(
+                    operations.recall_cancelled_followup(app.client, cancelled_target, session_id=session_id, generation=generation)
+                ),
+            )
             return
         if app.composer.value or len(app.state.pending_images) or app.state.attachment_path is not None:
             app.status_line = "Clear or submit the current draft before recalling a queued follow-up"
@@ -536,7 +557,7 @@ class CommandCoordinator:
                         label=f"{level} [current]" if level == current else level,
                         recommended=level == current,
                     )
-                    for level in (*model.reasoning_levels, "off")
+                    for level in model.reasoning_levels
                 )
                 app.state.overlays.show(
                     InteractiveChoices(
@@ -555,7 +576,7 @@ class CommandCoordinator:
             )
             return
         if arg.lstrip("+-").isdigit():
-            app.terminal.commit_rows([app.styles.fg("error", "Numeric budgets are hidden here: use a supported named level or off")])
+            app.terminal.commit_rows([app.styles.fg("error", "Numeric budgets are hidden here: choose a supported level from /effort")])
             return
         self.tui_switch_model("reasoning_effort", arg)
 
@@ -599,7 +620,7 @@ class CommandCoordinator:
         if field == "reasoning_effort":
             model = app.state.upgrade.model if app.state.upgrade is not None else None
             levels = model.reasoning_levels if model is not None else ()
-            if levels and value != "off" and value not in levels:
+            if levels and value not in levels:
                 app.terminal.commit_rows([app.styles.fg("error", f"Unsupported level for this model: {_safe(value)} ({_safe(_levels_text(model))})")])
                 return
         workspace, revision = target

@@ -61,13 +61,13 @@ consumers call `ask`, and neither imports a concrete peer. Preserve the differen
 
 ## Entry Points & Product Surfaces
 
-One CLI serves every operation: `voidcode [OPTIONS] [COMMAND]` (or `python -m voidcode`). The bare command opens the terminal client against an in-process local server.
+One CLI serves every operation: `voidcode [OPTIONS] [PROMPT | COMMAND]` (or `python -m voidcode`). Bare interactive launch opens a fresh terminal session, optionally with an initial prompt; explicit `--continue` or `--session` restores history.
 
 - **Agent runs**: `run "<prompt>" [--session ID] [--max-steps N]`, `resume <session_id> [--approval-request-id --decision allow|deny] [--max-steps N]`.
 - **Session management**: `session list [--limit]`, `session search <query> [--limit]`, `session new [--session ID]`, `session show <session_id> [--events]` (rescue read directly from SQLite without starting a core), `session archive|unarchive|prune-plan|prune|usage|trace|rewind`.
 - **State maintenance**: `state usage`, `state compact`, `state gc [--spool-age-days] [--confirm]`, `state adopt [--session]`.
 - **RPC & Auth**: `rpc catalog|invoke|confirm|views|drain|answer-ask|cancel-ask|approval-policies`, `auth login|logout|check <provider> [--api-key] [--no-browser]` (machine-global stored provider credentials; offline, never opens a core).
-- **Clients**: bare `[--server URL --token TOKEN --session ID | --new-session]` (visual appearance lives in `voidcode.toml [tui]` and `/theme`), `serve [--host] [--port] [--bearer-token]` (loopback only, binds dynamically on port 0 with IPv6 bracketed, serves the WebSocket RPC API).
+- **Clients**: interactive `[PROMPT] [--continue | --session ID] [--server URL --token TOKEN]` (visual appearance lives in `voidcode.toml [tui]` and `/theme`), `serve [--host] [--port] [--bearer-token]` (loopback only, binds dynamically on port 0 with IPv6 bracketed, serves the WebSocket RPC API).
 - **Root options**: `--workspace PATH` (default: current directory), `--state-dir PATH`.
 
 In-session commands come from the core command catalog: reserved core commands plus every plugin-declared command. The TUI projects namespace dots into spaces (`/reload`, `/goal set`); CLI/RPC invocation retains canonical IDs (`reload`, `goal.set`). There is no client-side command table or dotted slash alias.

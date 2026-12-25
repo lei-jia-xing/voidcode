@@ -61,7 +61,7 @@ Do not replace the catalog with a client-side list of plugin command names.
 
 The client-owned routes include `/session [id]`, `/new`, `/rewind [turn|last]`, `/model
 [provider/model]`, `/effort [level|off]`, `/permissions`, `/theme [name]`,
-`/palette`, `/edit [path]`, `/hotkeys`, `/trace`, `/thinking [on|off|toggle]`, `/copy`, `/export [md|markdown|jsonl] [path]`, and `/quit`.
+`/palette`, `/edit [path]`, `/hotkeys`, `/trace`, `/thinking [on|off|toggle]`, `/copy`, `/export [md|markdown|jsonl] [path]`, and `/quit`. The reasoning-effort picker and completion use the admitted model's declared levels; `off` is available only when a known ladder includes it. When the ladder is unknown, an explicit named effort can still be set for a custom model.
 An in-process session switch keeps each session's unsent editor draft, caret, recoverable edits, and pending image attachments separate; returning restores them. Drafts not submitted to the model are not persisted across process exit. Session references accept a full ID, an unambiguous ID prefix, or `latest` (most recently updated eligible root conversation, not a delegated child); ambiguous prefixes fail without changing the current session. Explicit delegated child IDs and unique prefixes are still usable for inspection. Use `/session archive [id]` to archive a settled branch, `/session unarchive [id]` to restore it, and `/session prune-plan [id]` to inspect pruning blockers. `/session --include-archived` includes archived branches in the picker. Multi-argument completion offers root session IDs (filtered by archive status) for `/session archive|unarchive|prune-plan <id>` and workspace paths for `/export <fmt> <path>` and `/edit <path>`.
 
 Bare
@@ -73,7 +73,7 @@ truncation-recovery overlay over `session.trace`, `/copy` browses and copies
 code blocks, diffs, or replies to OSC 52 clipboard, and `/export` writes the
 committed transcript as Markdown or JSONL without overwriting existing files. Artifact browsing stays on `Ctrl+O` (paging newest-first across session tool artifacts with `Tab`/`Shift+Tab`); reasoning expansion toggles on `Ctrl+T` (with `/thinking` opening the full scrollable session reasoning trace); image attachment uses
 `Alt+I`/`Alt+V`, with `Alt+R` removing the last pending image, `Alt+P` opening the command palette, `Ctrl+G` editing the composer draft in `$VISUAL`/`$EDITOR`, `Alt+Up` recalling a queued text follow-up (follow-ups with images or an explicit step limit stay queued), and `Alt+L` opening a live plugin view (customizable via
-`[tui.keys]`). `Ctrl+C` clears idle input; `Up` recovers it without submitting. `Ctrl+-` (or `Ctrl+_` on legacy terminals) undoes draft edits; `Ctrl+Y` redoes. Neither changes the session or workspace. `Esc` cancels active work. Live plugin views continue to refresh
+`[tui.keys]`). `Ctrl+C` clears idle input; `Up` recovers it without submitting. `Ctrl+-` (or `Ctrl+_` on legacy terminals) undoes draft edits; `Ctrl+Y` redoes. Neither changes the session or workspace. `Esc` cancels active work. Any cancelled queued follow-ups have durable not-sent receipts and their text stays in prompt history. With an empty composer, `Alt+Up` recalls the most recent available cancelled follow-up, including its verified retained image bytes; it is not sent until Enter. Explicit step-capped items need to be resubmitted with their original limit. Live plugin views continue to refresh
 through admitted activity; they do not need an explicit `/views` request.
 
 ### First-run model setup

@@ -72,35 +72,46 @@ class RuntimeDriver:
 
     def init_session(self) -> None:
         app = self._app
-        if app._new_session:
-            new_session = app.client.create_session()
-            actual_id = new_session.session_id
-            if not actual_id:
-                raise RuntimeError("Server created session without session_id")
-            app.state.session_id = actual_id
-        elif app.state.session_id:
-            # Explicit requested session: must exist on the backend; never silently create new
-            record = app.client.get_session(app.state.session_id)
-            actual_id = record.session_id
-            if not actual_id:
-                raise RuntimeError(f"Server returned invalid session record for {app.state.session_id!r}")
-            app.state.session_id = actual_id
+        if app.state.session_id:
+            # Explicit reference must resolve safely, never create a new named session.
+            record = app.client.resolve_session(app.state.session_id)
+        elif app._continue_latest:
+            record = app.client.resolve_session("latest", include_archived=False)
         else:
-            # No session requested: list sessions; if none exist, create one
-            sessions = app.client.list_sessions(limit=1)
-            if sessions:
-                actual_id = sessions[0].session_id
-                if not actual_id:
-                    raise RuntimeError("Server returned session without session_id")
-                app.state.session_id = actual_id
-            else:
-                new_session = app.client.create_session()
-                actual_id = new_session.session_id
-                if not actual_id:
-                    raise RuntimeError("Server created session without session_id")
-                app.state.session_id = actual_id
+            record = app.client.create_session()
+        if not record.session_id:
+            raise RuntimeError("Server returned a session without session_id")
+        app.state.session_id = record.session_id
         # Routine attachment is quiet: ids are diagnostics, not idle chrome.
         app.status_line = ""
+
+    def maybe_submit_initial_prompt(self, frame: events.ReconciledEvent) -> None:
+        """Consume the launch intent once on a healthy, attached and hydrated session."""
+        app = self._app
+        if not app._initial_prompt_pending:
+            return
+        app._initial_prompt_pending = False
+        if frame.failures or app.state.upgrade is None or app.state.upgrade.fenced or not app.catalog_revision:
+            app.status_line = "Initial prompt kept · reconnect and press Enter to submit"
+            return
+        if (
+            frame.session_status not in ("idle", "completed", "failed", "interrupted")
+            or app.pending_approval is not None
+            or app.active_overlay is not None
+            or app.state.working.run_active
+        ):
+            app.status_line = "Initial prompt kept · finish the current interaction before submitting"
+            return
+        # Remote clients cannot reliably infer session overlays from a missing
+        # default model. Do not start an unverified model turn automatically.
+        if app.model_missing:
+            app._commands.show_model_setup()
+            return
+        health_model = app.state.upgrade.model
+        if health_model is None or (health_model.raw is None and app.client.model_missing_for(app.state.session_id) is not False):
+            app.status_line = "Model readiness unknown · initial prompt kept"
+            return
+        app._input_router.submit_initial_prompt()
 
     def maybe_welcome(self) -> None:
         """Commit the welcome mark once when the attached session is durably empty."""

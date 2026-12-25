@@ -158,17 +158,37 @@ def inspect_database(database: Path) -> Generator[sqlite3.Connection]:
             raise DatabaseChangedError(f"Database changed during inspection at {database}; retry the inspection.")
 
 
-def inspect_existing_workspace(database: Path, workspace: str) -> tuple[str | None, Mapping[str, object] | None, int | None]:
+class SessionWorkspaceMismatch(ValueError):
+    """An exact session ID is already owned by another workspace."""
+
+
+def existing_session_for_workspace(connection: sqlite3.Connection, workspace: str, session_id: str) -> bool:
+    """Check an exact ID, without interpreting it as a prefix or alias."""
+    row = connection.execute("SELECT workspace FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    if row is None:
+        return False
+    if row[0] != workspace:
+        raise SessionWorkspaceMismatch("session belongs to another workspace")
+    return True
+
+
+def inspect_existing_workspace(
+    database: Path, workspace: str, *, initial_session_id: str | None = None
+) -> tuple[str | None, Mapping[str, object] | None, int | None]:
     """Read one workspace's adopted revision without creating or changing anything.
 
     Returns ``(None, None, None)`` when there is no database, ``(None, None, schema)``
     when the workspace has no adopted revision, ``(revision_id, payload, schema)`` when
     it has one, and raises for a file that is not a core database. Never writes, never sets
     write pragmas. This build opens exactly its own schema; foreign files are refused.
+    An explicit initial ID must not already belong to another workspace; absent IDs
+    remain valid and their ownership is reserved by the eventual adoption transaction.
     """
     if not database.exists():
         return (None, None, None)
     with closing(open_read_only(database)) as probe:
+        if initial_session_id is not None:
+            existing_session_for_workspace(probe, workspace, initial_session_id)
         return read_workspace_revision(probe, workspace)
 
 

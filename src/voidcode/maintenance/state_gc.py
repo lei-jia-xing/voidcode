@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 from ..core.artifacts import SHA256_PATTERN
 from ..core.local_store import LOCAL_DIRECTORY, collect_orphaned_local_dirs
-from ..core.processes._spool import PROCESS_SPOOL_DIRECTORY
+from ..core.processes._spool import PROCESS_SPOOL_DIRECTORY, SPOOL_DATA_SUFFIXES, SPOOL_MARKER_SUFFIX
 from ..core.state_lock import STATE_LOCK_FILENAME, state_directory_lease
 from ..core.storage import DATABASE_FILENAME, inspect_database, open_read_only
 from ..sdk.maintenance import ArtifactGarbage, StateGcPlan
@@ -76,6 +76,7 @@ def _reference_paths(
     include_spool: bool,
     include_logs: bool = True,
     excluded_local_sessions: set[str] | None = None,
+    excluded_spool_files: set[str] | None = None,
 ) -> Iterator[Path]:
     skip = {_ARTIFACT_DIRECTORY}
     if not include_spool:
@@ -85,20 +86,36 @@ def _reference_paths(
     for path, _size in iter_state_files(directory, skip_directories=frozenset(skip)):
         if excluded_local_sessions and len(path.parts) >= 2 and path.parts[0] == LOCAL_DIRECTORY and path.parts[1] in excluded_local_sessions:
             continue
+        if excluded_spool_files and path.parts == (PROCESS_SPOOL_DIRECTORY, path.name) and path.name in excluded_spool_files:
+            continue
         if len(path.parts) != 1 or path.name not in _SQLITE_FILES | {STATE_LOCK_FILENAME}:
             yield path
 
 
-def _reachable(directory: Path, connection: sqlite3.Connection, files: dict[str, list[_CasFile]], *, excluded_branch: str | None = None) -> set[str]:
+def _reachable(
+    directory: Path,
+    connection: sqlite3.Connection,
+    files: dict[str, list[_CasFile]],
+    *,
+    excluded_branch: str | None = None,
+    excluded_local_sessions: set[str] | None = None,
+    excluded_spool_files: set[str] | None = None,
+) -> set[str]:
     reachable = persisted_artifact_mentions(connection, files.keys(), excluded_branch=excluded_branch)
     reachable.update(digest for digest, entries in files.items() if any(entry.has_other_links for entry in entries))
-    excluded_local: set[str] | None = None
+    excluded_local = set(excluded_local_sessions or ())
     if excluded_branch is not None:
-        excluded_local = {
+        excluded_local.update(
             str(row[0]) for row in connection.execute("SELECT session_id FROM sessions WHERE root_session_id = ?", (excluded_branch,)).fetchall()
-        }
+        )
     include_auxiliary = excluded_branch is None
-    for path in _reference_paths(directory, include_spool=include_auxiliary, include_logs=include_auxiliary, excluded_local_sessions=excluded_local):
+    for path in _reference_paths(
+        directory,
+        include_spool=include_auxiliary,
+        include_logs=include_auxiliary,
+        excluded_local_sessions=excluded_local,
+        excluded_spool_files=excluded_spool_files,
+    ):
         if len(reachable) == len(files):
             break
         reachable.update(digest for digest in _digests(os.fsencode(path)) if digest in files)
@@ -131,8 +148,10 @@ def retained_state_files(directory: Path, connection: sqlite3.Connection, *, exc
         yield from (entry.path for entry in files[digest])
 
 
-def _spool_reference_files(directory: Path, files: dict[str, list[_CasFile]], reachable: set[str]) -> Iterator[Path]:
-    yield from (directory / path for path in _reference_paths(directory, include_spool=False))
+def _spool_reference_files(
+    directory: Path, files: dict[str, list[_CasFile]], reachable: set[str], *, excluded_local_sessions: set[str]
+) -> Iterator[Path]:
+    yield from (directory / path for path in _reference_paths(directory, include_spool=False, excluded_local_sessions=excluded_local_sessions))
     for digest in reachable:
         yield from (entry.path for entry in files[digest])
 
@@ -141,7 +160,15 @@ def _collect(directory: Path, *, spool_age_days: int | None, apply: bool) -> Sta
     files = _cas_files(directory / _ARTIFACT_DIRECTORY)
     spool_root = directory / PROCESS_SPOOL_DIRECTORY
     database = directory / DATABASE_FILENAME
-    if not files and (spool_age_days is None or not spool_root.exists()) and not database.exists():
+    local_root = directory / LOCAL_DIRECTORY
+    if (
+        not files
+        and (spool_age_days is None or not spool_root.exists())
+        and not database.exists()
+        and not local_root.exists()
+        and not local_root.is_symlink()
+        and not local_root.is_junction()
+    ):
         return StateGcPlan(applied=apply)
     try:
         database.lstat()
@@ -151,8 +178,11 @@ def _collect(directory: Path, *, spool_age_days: int | None, apply: bool) -> Sta
     with read_context as connection:
         connection.execute("BEGIN")
         live_sessions = {str(row[0]) for row in connection.execute("SELECT session_id FROM sessions").fetchall()}
-        collect_orphaned_local_dirs(directory / LOCAL_DIRECTORY, live_session_ids=live_sessions, apply=apply)
-        reachable = _reachable(directory, connection, files)
+        local_scratch = collect_orphaned_local_dirs(local_root, live_session_ids=live_sessions, apply=apply)
+        # Only preview may pretend planned paths are gone. Apply must scan
+        # actually surviving paths, including a replacement at a deleted name.
+        projected_orphans = set() if apply else {item.session_id for item in local_scratch}
+        reachable = _reachable(directory, connection, files, excluded_local_sessions=projected_orphans)
         spool = (
             ()
             if spool_age_days is None
@@ -160,12 +190,18 @@ def _collect(directory: Path, *, spool_age_days: int | None, apply: bool) -> Sta
                 spool_root,
                 connection,
                 cutoff_ns=time.time_ns() - spool_age_days * _DAY_NS,
-                reference_files=_spool_reference_files(directory, files, reachable),
+                reference_files=_spool_reference_files(directory, files, reachable, excluded_local_sessions=projected_orphans),
                 apply=apply,
             )
         )
-        if apply and spool:
-            reachable = _reachable(directory, connection, files)
+        if spool:
+            # A planned spool group can be the last reference to a CAS blob.
+            # Project those exact paths as absent on preview too. Apply may
+            # keep groups skipped by their writer leases.
+            projected_spool = (
+                set() if apply else {item.process_id + suffix for item in spool for suffix in (*SPOOL_DATA_SUFFIXES, SPOOL_MARKER_SUFFIX)}
+            )
+            reachable = _reachable(directory, connection, files, excluded_local_sessions=projected_orphans, excluded_spool_files=projected_spool)
     garbage: list[ArtifactGarbage] = []
     for digest in sorted(files.keys() - reachable):
         entries = files[digest]
@@ -173,7 +209,7 @@ def _collect(directory: Path, *, spool_age_days: int | None, apply: bool) -> Sta
             for entry in entries:
                 entry.path.unlink()
         garbage.append(ArtifactGarbage(digest, len(entries), sum(entry.size for entry in entries)))
-    return StateGcPlan(tuple(garbage), applied=apply, process_spool=spool)
+    return StateGcPlan(tuple(garbage), applied=apply, process_spool=spool, local_scratch=local_scratch)
 
 
 def collect_state_garbage(directory: Path, *, spool_age_days: int | None = None, apply: bool = False) -> StateGcPlan:

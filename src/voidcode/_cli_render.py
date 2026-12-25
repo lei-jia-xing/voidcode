@@ -358,6 +358,7 @@ def render_run_result_human(
     pending_approval = _as_mapping(payload.get("pending_approval"))
     pending_ask = _as_mapping(payload.get("pending_ask"))
     budget_exhaustion = _as_mapping(payload.get("budget_exhaustion"))
+    state_retained = payload.get("state_retained") is not False
 
     stdout_text = output.rstrip("\n") if output.strip() else ""
     stderr_lines: list[str] = []
@@ -392,7 +393,7 @@ def render_run_result_human(
         req_id = _as_str(pending_approval.get("request_id"), _as_str(pending_approval.get("approval_request_id"), ""))
         call = _as_mapping(pending_approval.get("call")) or {}
         tool_name = _as_str(call.get("tool_name"), _as_str(pending_approval.get("tool_name"), ""))
-        if req_id:
+        if req_id and state_retained:
             stderr_lines.append(
                 _style(
                     f"Approval needed{f' for {tool_name}' if tool_name else ''}: "
@@ -406,7 +407,7 @@ def render_run_result_human(
             stderr_lines.extend(_ask_question_lines(ask))
         request = _as_mapping(pending_ask.get("request")) or {}
         req_id = _as_str(request.get("request_id"), "")
-        if req_id:
+        if req_id and state_retained:
             rev = _as_str(payload.get("revision_id"))
             stderr_lines.append(
                 _style(
@@ -427,7 +428,7 @@ def render_run_result_human(
         else:
             hint = continue_with
         summary = f"Limit reached ({dimension}: {consumed}/{limit})"
-        stderr_lines.append(_style(f"{summary}. Continue with: {hint}" if hint else f"{summary}.", "33", color=err_color))
+        stderr_lines.append(_style(f"{summary}. Continue with: {hint}" if hint and state_retained else f"{summary}.", "33", color=err_color))
     return stdout_text, "\n".join(stderr_lines)
 
 
@@ -760,17 +761,20 @@ def render_state_compact_human(payload: Mapping[str, object], *, color: bool) ->
 def render_state_gc_human(payload: Mapping[str, object], *, color: bool) -> str:
     artifacts = _as_seq(payload.get("artifacts"))
     spool = _as_seq(payload.get("process_spool"))
+    scratch = _as_seq(payload.get("local_scratch"))
     applied = bool(payload.get("applied", False))
-    total_bytes = sum(_as_int(m.get("bytes")) or 0 for x in (*artifacts, *spool) if (m := _as_mapping(x)) is not None)
-    if not artifacts and not spool:
-        return _dim("No unreferenced artifacts or expired process spool files found.", color=color)
+    total_bytes = sum(_as_int(m.get("bytes")) or 0 for x in (*artifacts, *scratch, *spool) if (m := _as_mapping(x)) is not None)
+    if not artifacts and not scratch and not spool:
+        return _dim("No unreferenced artifacts, orphan scratch directories, or expired process spool files found.", color=color)
     mode_label = "Reclaimed" if applied else "Dry-run"
     lines = [
         f"{_badge('ok' if applied else 'warn', color=color, label=mode_label)} · "
-        f"{len(artifacts)} artifact(s), {len(spool)} spool group(s) · {format_bytes(total_bytes)}"
+        f"{len(artifacts)} artifact(s), {len(scratch)} scratch dir(s), {len(spool)} spool group(s) · {format_bytes(total_bytes)} (file sizes)"
     ]
     if not applied:
-        lines.append(_dim("Run `voidcode state gc --confirm` after stopping running sessions to delete these files.", color=color))
+        lines.append(
+            _dim("Re-run this command with --confirm after stopping all Cores; the plan is recomputed and busy log groups are skipped.", color=color)
+        )
     return "\n".join(lines)
 
 

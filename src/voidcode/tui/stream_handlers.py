@@ -22,12 +22,14 @@ from voidcode.sdk.codec import decode_tool_call, decode_tool_result
 from voidcode.sdk.commands import CommandResult, ConfirmationRequest
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.provider import ProviderTurnResult
+from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import ToolCall, ToolResult
 from voidcode.sdk.transcript import TranscriptEntry, TranscriptTool
 
-from . import catalog
+from . import catalog, events
 from .artifact_viewer import InteractiveArtifactViewer
-from .formatting import NoticeTone, command_result_rows, prefixed_rows, safe, tone_slot
+from .composer_types import HISTORY_DEPTH
+from .formatting import NoticeTone, action_hint, command_result_rows, prefixed_rows, safe, tone_slot
 from .gates import (
     ActivationCommitted,
     ApprovalRequested,
@@ -62,15 +64,6 @@ class _UserMessagePayload:
         content = payload.get("content")
         prompt = content.strip() if isinstance(content, str) and content.strip() else None
         return _UserMessagePayload(continuation_id=_nonempty_str(payload.get("continuation_id")), prompt=prompt)
-
-
-@dataclass(frozen=True, slots=True)
-class _FollowupWithdrawnPayload:
-    continuation_id: str | None
-
-    @staticmethod
-    def from_payload(payload: Mapping[str, object]) -> _FollowupWithdrawnPayload:
-        return _FollowupWithdrawnPayload(continuation_id=_nonempty_str(payload.get("continuation_id")))
 
 
 @dataclass(frozen=True, slots=True)
@@ -394,7 +387,9 @@ def handle_stream_event(app: CoreTuiApp, event: StreamEvent, rows: list[str]) ->
             if queued := _followup_from_payload(payload, revision_id=event.revision_id):
                 _followup_queued(app, queued)
         case EventType.FOLLOWUP_WITHDRAWN:
-            _followup_withdrawn(app, _FollowupWithdrawnPayload.from_payload(payload))
+            _remove_queued_followup(app, _nonempty_str(payload.get("continuation_id")))
+        case EventType.FOLLOWUP_CANCELLED:
+            _followup_cancelled(app, payload, rows)
         case EventType.MODEL_TURN:
             usage = ModelUsage.from_event(payload, entry.content if entry else None)
             app._record_model_turn(
@@ -467,13 +462,48 @@ def _followup_queued(app: CoreTuiApp, item: QueuedFollowup) -> None:
     app.state.working.queued_followups = (*app.state.working.queued_followups, item)
 
 
-def _followup_withdrawn(app: CoreTuiApp, withdrawn: _FollowupWithdrawnPayload) -> None:
-    if withdrawn.continuation_id is not None:
-        app.state.working.queued_followups = tuple(
-            item for item in app.state.working.queued_followups if item.continuation_id != withdrawn.continuation_id
-        )
+def _remove_queued_followup(app: CoreTuiApp, continuation_id: str | None) -> None:
+    if continuation_id is not None:
+        app.state.working.queued_followups = tuple(item for item in app.state.working.queued_followups if item.continuation_id != continuation_id)
     if not app.state.working.queued_followups:
         app.clear_followup_queued_status()
+
+
+def _followup_cancelled(app: CoreTuiApp, payload: Mapping[str, object], rows: list[str]) -> None:
+    queued = _followup_from_payload(payload, revision_id="")
+    if queued is None:
+        return
+    _remove_queued_followup(app, queued.continuation_id)
+    raw_images = payload.get("images")
+    try:
+        images = (
+            tuple(ArtifactReference.from_payload(ref) for ref in raw_images if isinstance(ref, Mapping))
+            if isinstance(raw_images, (list, tuple))
+            else ()
+        )
+    except ValueError:
+        images = ()
+    record = events.CancelledFollowup(queued.continuation_id, queued.prompt, queued.image_count, images, queued.max_steps)
+    previous = app.state.cancelled_followups.get(app.state.session_id, ())
+    if not any(item.continuation_id == record.continuation_id for item in previous):
+        app.state.cancelled_followups[app.state.session_id] = (*previous, record)[-HISTORY_DEPTH:]
+    if record.prompt and record.prompt not in app.composer.history:
+        app._record_user_prompt_history(record.prompt)
+    preview = " ".join(record.prompt.split())
+    preview = safe(preview[:120] + ("…" if len(preview) > 120 else ""))
+    hint = action_hint(app.effective_shortcut_for, "followup.withdraw", "recall cancelled")
+    if record.max_steps is not None or len(images) != record.image_count:
+        hint = ""
+    image_hint = ""
+    if record.image_count:
+        image_hint = f" ({record.image_count} image{'s' if record.image_count != 1 else ''})"
+        if not hint:
+            image_hint += " · reattach images to resend"
+    if record.max_steps is not None:
+        image_hint += f" · original step cap {record.max_steps}; resend with explicit cap"
+    if not hint:
+        hint = " · text in Up history"
+    rows.extend(prefixed_rows("Cancelled queued follow-up (not sent):", f"{preview}{image_hint}{hint}", app.styles, slot="warning"))
 
 
 def _active_tool_matches(app: CoreTuiApp, event: StreamEvent, active: ActiveToolProgress) -> bool:

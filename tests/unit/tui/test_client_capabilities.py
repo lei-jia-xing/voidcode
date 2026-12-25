@@ -168,7 +168,7 @@ def test_local_bare_effort_opens_picker_when_levels_declared(tmp_path: Path) -> 
     app._tui_effort("")
     assert isinstance(app.state.overlays.active, InteractiveChoices)
     assert app.state.overlays.active.view.action == TuiOverlayAction.SELECT_EFFORT
-    assert [opt.id for opt in app.state.overlays.active.view.options] == ["low", "high", "off"]
+    assert [opt.id for opt in app.state.overlays.active.view.options] == ["low", "high"]
     app._handle_overlay_key(Key("down"))
     app._handle_overlay_key(Key("enter"))
     _settle(app)
@@ -250,3 +250,15 @@ def test_tui_client_dispatch_has_no_transport_identity_checks() -> None:
                     name,
                     node.lineno,
                 )
+
+
+def test_explicit_effort_remains_available_without_declared_ladder(tmp_path: Path) -> None:
+    terminal = _Terminal()
+    client = _Client(_LOCAL)
+    app = CoreTuiApp(client, session_id="s1", terminal=terminal, workspace_dir=tmp_path)
+    app.state.upgrade = _health("/srv/ws", levels=())
+    catalog.cache(app, (), "rev-1")
+    app._tui_effort("off")
+    _settle(app)
+    assert "[Effort set: off (rev rev-2)]" in _plain(terminal.committed)
+    assert client.invoked == [("s1", "reload", "rev-1")]

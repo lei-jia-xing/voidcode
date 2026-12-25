@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -148,11 +149,11 @@ def _root_parser(spec: CliCommand = CLI_SPEC) -> argparse.ArgumentParser:
     return parser
 
 
-def build_cli_parser(spec: CliCommand = CLI_SPEC) -> argparse.ArgumentParser:
+def build_cli_parser(spec: CliCommand = CLI_SPEC, *, interactive: bool = False) -> argparse.ArgumentParser:
     """Build the top-level ``voidcode`` argument parser declaratively from ``CLI_SPEC``."""
     parser = argparse.ArgumentParser(
         prog=spec.name,
-        usage=f"{spec.name} [OPTIONS] [COMMAND]",
+        usage=f"{spec.name} [OPTIONS] [PROMPT | COMMAND]",
         description=spec.description,
         epilog=spec.epilog,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -162,10 +163,32 @@ def build_cli_parser(spec: CliCommand = CLI_SPEC) -> argparse.ArgumentParser:
     for opt in spec.options:
         target: argparse._ActionsContainer = groups.setdefault(opt.group, parser.add_argument_group(opt.group)) if opt.group is not None else parser
         _add_option(target, opt, suppress_default=opt.is_global)
-    for pos in spec.positionals:
-        _add_positional(parser, pos)
-    _build_subcommands(parser, spec, suppress_global_defaults=True)
+    if interactive or not spec.subcommands:
+        for pos in spec.positionals:
+            _add_positional(parser, pos)
+        parser.set_defaults(command=None)
+    else:
+        _build_subcommands(parser, spec, suppress_global_defaults=True)
     return parser
+
+
+def select_cli_parser(remaining: Sequence[str], spec: CliCommand = CLI_SPEC) -> argparse.ArgumentParser:
+    """Classify the first positional via the declared root grammar, not its spelling or quoting.
+
+    The probe never dispatches anything. Remaining tokens are parsed strictly by
+    the selected grammar; explicit reserved commands never fall back to prompts.
+    A literal `--` before the first positional selects the prompt grammar.
+    """
+    probe = argparse.ArgumentParser(prog=spec.name, add_help=False)
+    for opt in spec.options:
+        if not opt.is_global:
+            _add_option(probe, opt, suppress_default=False)
+    probe.add_argument("tail", nargs=argparse.REMAINDER)
+    parsed, unknown = probe.parse_known_args(remaining)
+    reserved = {name for child in spec.subcommands for name in (child.name, *child.aliases)}
+    explicit_command = bool(parsed.tail and parsed.tail[0] in reserved)
+    root_help = not parsed.tail and any(flag in unknown for flag in ("-h", "--help"))
+    return build_cli_parser(spec, interactive=not (explicit_command or root_help))
 
 
 @dataclass(frozen=True, slots=True)

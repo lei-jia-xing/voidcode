@@ -114,7 +114,7 @@ def test_scoped_policy_pattern_end_to_end_allows_matching_dir_and_parks_outside_
             assert not (ws / "src_evil" / "c.txt").exists()
 
 
-def test_tui_interactive_approval_suggests_scoped_prefix_and_handles_p_key() -> None:
+def test_tui_interactive_approval_suggests_scoped_prefix_and_confirms_selection() -> None:
     cmd_gate = ApprovalGate(
         request_id="r-cmd",
         run_id="run-1",
@@ -122,7 +122,17 @@ def test_tui_interactive_approval_suggests_scoped_prefix_and_handles_p_key() -> 
     )
     approval = InteractiveApproval(cmd_gate)
     assert approval.scoped_pattern == "cmd:git status"
-    assert approval.handle_key(Key("p")) == ApprovalDecided(
+    assert approval.handle_key(Key("p")) is None
+    assert approval.handle_key(Key("enter")) is None
+    approval.handle_key(Key("tab"))
+    approval.handle_key(Key("tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
+    assert approval.handle_key(Key("enter")) is None
+    assert "Grant remembered allow for cmd:git status" in "\n".join(approval.render_rows(100))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
+    assert approval.handle_key(Key("enter")) == ApprovalDecided(
         request_id="r-cmd",
         decision="allow",
         grant_session_policy=True,

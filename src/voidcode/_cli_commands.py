@@ -491,6 +491,13 @@ def _execute_run_streaming(
     return result_box[0]
 
 
+def _run_cli_payload(result: CoreResult, *, ephemeral: bool) -> dict[str, object]:
+    payload = result.as_payload()
+    if ephemeral:
+        payload["state_retained"] = False
+    return payload
+
+
 def _run_stream_jsonl(
     core: Core,
     prompt: str,
@@ -504,7 +511,7 @@ def _run_stream_jsonl(
     """Execute one ``core.run`` while streaming committed session events as flushed JSON lines."""
     from .transport.projection import event_payload
 
-    result = _execute_run_streaming(
+    return _execute_run_streaming(
         core,
         prompt,
         session_id=session_id,
@@ -514,8 +521,6 @@ def _run_stream_jsonl(
         interaction=interaction,
         on_event=lambda sid, ev: emit_json(event_payload(sid, ev), flush=True),
     )
-    emit_json({"type": "run_result", "result": result.as_payload()}, flush=True)
-    return result
 
 
 def _auth_store() -> AuthStore:
@@ -713,6 +718,28 @@ def _inspect_provider_credential(
         canonical = raw_id
         store_supported = False
 
+    # Resolve explicit workspace credentials before consulting or refreshing a
+    # stored login. Match live admission: an explicit key (including false)
+    # and nested auth prevent store/environment fallback.
+    loaded_cfg = load_config(workspace, allow_missing=True) if config is None else config
+    entry = loaded_cfg.providers.get(canonical)
+    if entry is not None:
+        explicit_key = "api_key" in entry.model_fields_set
+        if explicit_key and entry.api_key:
+            return 0, {"status": "ready", "provider": canonical, "type": "api_key", "source": "voidcode.toml"}
+        if "auth" in entry.extra:
+            auth = entry.extra.get("auth")
+            kind = "oauth" if isinstance(auth, Mapping) and auth.get("method") == "oauth" else "api_key"
+            return 0, {"status": "ready", "provider": canonical, "type": kind, "source": "voidcode.toml"}
+        if explicit_key:
+            return 1, {
+                "status": "not_ready",
+                "provider": canonical,
+                "type": None,
+                "source": "voidcode.toml (api_key=false)",
+                "error": "API key explicitly disabled; stored and environment credentials are ignored",
+            }
+
     stored = None
     if store_supported and stored_credentials is not None:
         stored = stored_credentials.get(canonical)
@@ -739,15 +766,6 @@ def _inspect_provider_credential(
         if isinstance(stored, OAuthCredential):
             payload["expires"] = stored.expires
         return 0, payload
-
-    loaded_cfg = load_config(workspace, allow_missing=True) if config is None else config
-    entry = loaded_cfg.providers.get(canonical)
-    if entry is not None and "api_key" in entry.model_fields_set and entry.api_key:
-        return 0, {"status": "ready", "provider": canonical, "type": "api_key", "source": "voidcode.toml"}
-    if entry is not None and "auth" in entry.extra:
-        auth = entry.extra.get("auth")
-        kind = "oauth" if isinstance(auth, Mapping) and auth.get("method") == "oauth" else "api_key"
-        return 0, {"status": "ready", "provider": canonical, "type": kind, "source": "voidcode.toml"}
 
     variables = provider_env_vars(canonical) + (f"{canonical.upper().replace('-', '_')}_API_KEY",)
     for variable in variables:
@@ -845,15 +863,17 @@ def _emit_waiting_notice(
     quiet: bool,
     ephemeral: bool,
 ) -> None:
-    """Emit an actionable stderr notice when a run parks on approval or ask."""
-    if result.status != "waiting" or quiet:
-        return
-    if ephemeral:
+    """Describe recovery from a parked run, including temporary-state loss."""
+    if ephemeral and (result.status == "waiting" or result.budget_exhaustion is not None):
+        # Quiet suppresses routine progress, not an unusable continuation.
         print(
-            "Session ran with --ephemeral; its temporary state will be deleted on exit, so this parked request "
-            "cannot be resumed (pass --approval-mode write or --approval-mode yolo to avoid pausing).",
+            "This run used --ephemeral; temporary state is deleted on exit and cannot be resumed. "
+            "Use a persistent run (without --ephemeral) when approval, input or continuation is needed. "
+            "Review any effects already performed before rerunning.",
             file=sys.stderr,
         )
+        return
+    if result.status != "waiting" or quiet:
         return
     if mode == "json" and result.pending_approval is not None:
         raw_req = result.pending_approval.get("request_id", result.pending_approval.get("approval_request_id"))
@@ -882,7 +902,7 @@ def _latest_session_from_core(core: Core) -> str:
     return core.store.resolve_session_reference(str(core.workspace), "latest", include_archived=False)
 
 
-def _dispatch(core: Core, args: argparse.Namespace) -> int:
+def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str, object]]:
     mode: CliOutputMode = getattr(args, "_output_mode", "json")
     quiet: bool = bool(getattr(args, "_quiet", False))
     err_color = should_colorize(sys.stderr, mode=mode)
@@ -907,7 +927,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 images=images,
             )
             _emit_waiting_notice(result, mode="json", quiet=quiet, ephemeral=is_ephemeral)
-            return _run_exit_code(result)
+            return _run_exit_code(result), _run_cli_payload(result, ephemeral=is_ephemeral)
 
         if mode == "text" and not quiet and hasattr(core, "events_after") and hasattr(core, "commit_generation"):
 
@@ -939,7 +959,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
             result = core.await_foreground_composition(initial)
 
         elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
-        payload = result.as_payload()
+        payload = _run_cli_payload(result, ephemeral=is_ephemeral)
         if mode == "json":
             emit_json(payload)
         else:
