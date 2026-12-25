@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server
 from tests.fixtures.narrowing import as_mapping, at_path
+from tests.provider_loopback import openai_response
 from voidcode.auth_store import AuthStore, auth_path
 from voidcode.capabilities.providers.native.credentials import ApiKeyCredential, AuthStoreError, OAuthCredential
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
-from voidcode.config import parse_config, resolve_providers
+from voidcode.config import dumps_toml, parse_config, resolve_providers
 
 
 @pytest.fixture(autouse=True)
@@ -281,3 +285,132 @@ def test_auth_check_endpoint_base_url_alone_is_not_ready(tmp_path: Path, monkeyp
     monkeypatch.delenv("ENDPOINT_API_KEY", raising=False)
     assert _auth_check(tmp_path, "endpoint") == 1
     assert json.loads(capsys.readouterr().out)["status"] == "not_ready"
+
+
+def test_auth_reports_match_actual_endpoint_wire_credential_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_provider_env(monkeypatch, "endpoint")
+    monkeypatch.setenv("ENDPOINT_API_KEY", "fake-environment-key")
+    store = AuthStore(auth_path())
+    store.put("endpoint", ApiKeyCredential(key="fake-stored-key"))
+    replies = [openai_response(message={"role": "assistant", "content": "OK"}, finish="stop") for _ in range(4)]
+    with loopback_server(replies) as server:
+        cases = (
+            ({"api_key": "fake-config-key"}, "ready", "voidcode.toml", 0, "Bearer fake-config-key"),
+            ({"api_key": False}, "not_ready", "voidcode.toml (api_key=false)", 1, None),
+            ({}, "ready", "stored credential", 0, "Bearer fake-stored-key"),
+            ({}, "ready", "ENDPOINT_API_KEY", 0, "Bearer fake-environment-key"),
+        )
+        for index, (extra, expected_status, source, code, authorization) in enumerate(cases):
+            if index == 3:
+                assert store.delete("endpoint")
+            workspace = tmp_path / f"workspace-{index}"
+            workspace.mkdir()
+            state = tmp_path / f"state-{index}"
+            entry = {"base_url": f"http://127.0.0.1:{server.server_port}/v1", **extra}
+            (workspace / "voidcode.toml").write_text(
+                dumps_toml(
+                    {
+                        "model": {"model": "endpoint/exact-model"},
+                        "providers": {"endpoint": entry},
+                        "plugins": bundled_plugin_config("providers"),
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            def run(workspace: Path, state: Path, *args: str, mode: str = "--json") -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "voidcode",
+                        mode,
+                        "-C",
+                        str(workspace),
+                        "--state-dir",
+                        str(state),
+                        *args,
+                    ],
+                    input="",
+                    capture_output=True,
+                    encoding="utf-8",
+                    timeout=30,
+                )
+
+            check = run(workspace, state, "auth", "check", "endpoint")
+            report = run(workspace, state, "auth", "status")
+            assert check.returncode == code and report.returncode == 0
+            payload = json.loads(check.stdout)
+            assert payload["status"] == expected_status and payload["source"] == source
+            listed = next(row for row in json.loads(report.stdout)["providers"] if row["provider"] == "endpoint")
+            assert listed["status"] == expected_status and listed["source"] == source and listed["exit_code"] == code
+            assert all(
+                secret not in check.stdout + check.stderr + report.stdout + report.stderr
+                for secret in ("fake-config-key", "fake-stored-key", "fake-environment-key")
+            )
+            if index == 1:
+                human_check = run(workspace, state, "auth", "check", "endpoint", mode="--text")
+                human_status = run(workspace, state, "auth", "status", mode="--text")
+                assert human_check.returncode == 1 and human_status.returncode == 0
+                assert "api_key=false" in human_check.stdout and "API key explicitly disabled" in human_check.stdout
+                assert "api_key=false" in human_status.stdout
+                assert "stored credential" not in human_check.stdout + human_status.stdout
+            assert len(server.requests) == index and not state.exists()
+            result = run(workspace, state, "run", "probe")
+            assert result.returncode == 0, (result.stdout, result.stderr)
+            assert json.loads(result.stdout)["status"] == "completed"
+            assert len(server.requests) == index + 1
+            headers = {key.lower(): value for key, value in server.request_headers[-1].items()}
+            assert headers.get("authorization") == authorization
+
+
+@pytest.mark.parametrize(
+    ("provider", "entry", "expected_code", "expected_type"),
+    [
+        ("openai", {"api_key": "fake-explicit"}, 0, "api_key"),
+        ("openai", {"api_key": False}, 1, None),
+        ("google", {"auth": {"method": "oauth", "access_token": "fake-explicit"}}, 0, "oauth"),
+        ("google", {"api_key": False, "auth": {"method": "oauth", "access_token": "fake-explicit"}}, 0, "oauth"),
+    ],
+)
+def test_auth_check_does_not_refresh_shadowed_expired_oauth(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    provider: str,
+    entry: dict[str, object],
+    expected_code: int,
+    expected_type: str | None,
+) -> None:
+    from voidcode._cli_commands import _auth_check, _auth_status
+    from voidcode.capabilities.providers.native import oauth_flows
+
+    _clear_provider_env(monkeypatch, provider)
+    AuthStore(auth_path()).put(provider, OAuthCredential(access="fake-old", refresh="fake-refresh", expires=1))
+    (tmp_path / "voidcode.toml").write_text(dumps_toml({"providers": {provider: entry}}), encoding="utf-8")
+    before = auth_path().read_bytes()
+    refreshes: list[str] = []
+
+    def refresh(_store: object, name: str, **_kwargs: object) -> OAuthCredential:
+        refreshes.append(name)
+        return OAuthCredential(access="fake-new", refresh="fake-refresh", expires=10**14)
+
+    monkeypatch.setattr(oauth_flows, "refresh_credential", refresh)
+    assert _auth_check(tmp_path, provider) == expected_code
+    result = json.loads(capsys.readouterr().out)
+    assert result["type"] == expected_type and result["source"].startswith("voidcode.toml")
+    assert _auth_status(tmp_path) == 0
+    listed = next(row for row in json.loads(capsys.readouterr().out)["providers"] if row["provider"] == provider)
+    assert listed["type"] == expected_type and listed["source"] == result["source"]
+    assert refreshes == [] and auth_path().read_bytes() == before
+
+    # Removing the explicit override restores the normal active OAuth check;
+    # offline status remains a read-only report, while check may refresh.
+    (tmp_path / "voidcode.toml").write_text(dumps_toml({"providers": {provider: {}}}), encoding="utf-8")
+    assert _auth_status(tmp_path) == 0
+    capsys.readouterr()
+    assert refreshes == []
+    assert _auth_check(tmp_path, provider) == 0
+    effective = json.loads(capsys.readouterr().out)
+    assert effective["type"] == "oauth" and effective["source"] == "stored credential"
+    assert refreshes == [provider]
