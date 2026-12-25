@@ -23,7 +23,7 @@ from voidcode.sdk._client_rewind_models import (
     RewindReceipt,
 )
 from voidcode.sdk._client_run_models import (
-    ApprovalPolicyRule,
+    ApprovalPolicyListReceipt,
     FollowupWithdrawReceipt,
     QueuedFollowup,
 )
@@ -361,6 +361,13 @@ class FormLoadEvent(TuiEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class SessionTargetCheckedEvent(TuiEvent):
+    target: str
+    request: int
+    error: str | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class SessionsLoadedEvent(TuiEvent):
     sessions: tuple[SessionRow, ...]
     include_archived: bool = False
@@ -375,7 +382,7 @@ class SessionsFailedEvent(TuiEvent):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PermissionsLoadedEvent(TuiEvent):
-    rules: tuple[ApprovalPolicyRule, ...]
+    policy: ApprovalPolicyListReceipt
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -601,6 +608,7 @@ type TuiFrame = (
     | RunWaitingEvent
     | ConfirmationEvent
     | FormLoadEvent
+    | SessionTargetCheckedEvent
     | SessionsLoadedEvent
     | SessionsFailedEvent
     | PermissionsLoadedEvent

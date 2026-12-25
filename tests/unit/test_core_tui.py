@@ -2334,6 +2334,12 @@ def test_markdown_detail_scrolls_with_decoded_keys_and_bounds_action_rows() -> N
     )
     overlay.handle_key(Key("tab"))
     assert overlay.handle_key(Key("enter")) == OverlayActionSelected(action="skills.show", prepare_input=True)
+    # Vim scroll letters are printable too; following them with Enter must be safe.
+    for key in KeyDecoder().feed(b"j\r\x1b[200~pasted text\x1b[201~\r"):
+        assert overlay.handle_key(key) is None
+    assert not overlay.action
+    overlay.handle_key(Key("left"))
+    assert overlay.action == "skills.show"
     assert overlay.handle_key(Key("esc")) == OverlayCancelled()
 
 
@@ -2418,6 +2424,7 @@ def test_tui_sessions_selector_mount_and_switch(monkeypatch: pytest.MonkeyPatch)
     assert app.active_overlay.selected_index == 1
     app._handle_overlay_key(Key("enter"))
     assert app.active_overlay is None
+    _settle_async(app)
     assert switched == ["s2-fghij"]
 
     # 5. Empty session list commits warning without overlay

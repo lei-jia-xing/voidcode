@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from enum import StrEnum
 from typing import Final, Literal
 
 from voidcode.config import NON_REMAPPABLE_EDITOR_KEYS
 from voidcode.sdk._client_common import HealthModel
+from voidcode.sdk._client_run_models import QueuedFollowup
 from voidcode.sdk.commands import CommandDescriptor, CommandResult
 from voidcode.sdk.services import NoticeLevel
 from voidcode.sdk.views import PluginViewDescriptor
@@ -194,6 +195,25 @@ def normalize_chord(name: str) -> str:
     if len(ordered) != len(modifiers):
         return clean
     return "+".join([*ordered, base])
+
+
+def queue_edit_limit(item: QueuedFollowup) -> str | None:
+    """The text editor cannot re-submit attachments or a per-prompt step cap."""
+    if item.image_count:
+        return "images"
+    if item.max_steps is not None:
+        return "step limit"
+    return None
+
+
+def display_chord(chord: str) -> str:
+    return "+".join(part.capitalize() for part in chord.split("+"))
+
+
+def action_hint(resolve: Callable[[str], str], action: str, label: str) -> str:
+    """A contextual hint exists only if the action has an effective binding."""
+    chord = resolve(action)
+    return "" if chord == action else f" · {display_chord(chord)} {label}"
 
 
 def resolve_keymaps(

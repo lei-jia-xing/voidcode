@@ -275,6 +275,8 @@ def _plugin_inputs(
     bundled_sources: Mapping[str, Path],
     use_environment: bool,
     discover_plugins: bool = True,
+    stored_credentials: Mapping[str, Credential] | None = None,
+    oauth_refresh_payload: Mapping[str, object] | None = None,
 ) -> _PluginInputs:
     """Resolve entries, providers, runtime plugin inputs, and the private plugin record."""
     workspace = Path(workspace).resolve(strict=True)
@@ -282,7 +284,6 @@ def _plugin_inputs(
     entries = merged_entries(config, bundled_sources, discovered)
     provider_entry = entries.get("providers")
     # Recorded admissions use the private snapshot and never read live credentials.
-    stored_credentials, oauth_refresh_payload = _live_credentials(config) if use_environment else (None, None)
     providers = resolve_providers(
         config,
         use_environment=use_environment,
@@ -358,27 +359,7 @@ def _build_admission(
     )
 
 
-def admit_live(
-    config: Config,
-    *,
-    workspace: Path,
-    bundled_sources: Mapping[str, Path],
-    revision_id: str | None = None,
-    use_environment: bool = True,
-    implicit_default_config: bool = False,
-    discover_plugins: bool = True,
-) -> Admission:
-    """Resolve every enabled configured plugin to a runtime input and build Admission."""
-    inputs = _plugin_inputs(
-        config,
-        workspace=workspace,
-        bundled_sources=bundled_sources,
-        use_environment=use_environment,
-        discover_plugins=discover_plugins,
-    )
-    # The model/policy sections are built once and shared: the private snapshot owns the
-    # credential-bearing record, the public payload carries the same values credential-free,
-    # and Admission deep-copies each side into its own read-only snapshot.
+def _private_snapshot(config: Config, inputs: _PluginInputs) -> dict[str, object]:
     model: dict[str, object] = {"model": config.model.model, "reasoning_effort": config.model.reasoning_effort}
     roles_payload = config.model.roles.as_mapping()
     if roles_payload:
@@ -403,14 +384,57 @@ def admit_live(
         if config.sandbox is not None
         else None
     )
+    return snapshot
+
+
+def _snapshot_digest(snapshot: Mapping[str, object]) -> str:
+    return hashlib.sha256(canonical_json(snapshot).encode("utf-8")).hexdigest()
+
+
+def preview_config_digest(config: Config, workspace: Path, *, approval_mode: ApprovalMode | None = None, bare: bool = False) -> str:
+    """Compute the reload candidate fingerprint without refreshing credentials or activating plugins."""
+    effective = _apply_run_overrides(config, approval_mode=approval_mode, bare=bare)
+    inputs = _plugin_inputs(
+        effective,
+        workspace=workspace,
+        bundled_sources=bundled_sources(),
+        use_environment=True,
+        discover_plugins=not bare,
+        stored_credentials=AuthStore(auth_path()).read_snapshot(),
+    )
+    return _snapshot_digest(_private_snapshot(effective, inputs))
+
+
+def admit_live(
+    config: Config,
+    *,
+    workspace: Path,
+    bundled_sources: Mapping[str, Path],
+    revision_id: str | None = None,
+    use_environment: bool = True,
+    implicit_default_config: bool = False,
+    discover_plugins: bool = True,
+) -> Admission:
+    """Resolve every enabled configured plugin to a runtime input and build Admission."""
+    stored, refresh = _live_credentials(config) if use_environment else (None, None)
+    inputs = _plugin_inputs(
+        config,
+        workspace=workspace,
+        bundled_sources=bundled_sources,
+        use_environment=use_environment,
+        discover_plugins=discover_plugins,
+        stored_credentials=stored,
+        oauth_refresh_payload=refresh,
+    )
+    snapshot = _private_snapshot(config, inputs)
     payload: dict[str, object] = {
         "python": sys.implementation.cache_tag,
         "dependencies": _revision_dependencies(),
-        "model": model,
-        "policy": policy,
+        "model": snapshot["model"],
+        "policy": snapshot["policy"],
         "plugins": sorted(plugin.plugin_id for plugin in inputs.plugins),
         "plugin_metadata": inputs.plugin_metadata,
-        "private_config_sha256": hashlib.sha256(canonical_json(snapshot).encode("utf-8")).hexdigest(),
+        "private_config_sha256": _snapshot_digest(snapshot),
     }
     if implicit_default_config:
         payload["implicit_default_config"] = True
@@ -441,7 +465,7 @@ def config_from_snapshot(snapshot: Mapping[str, object]) -> Config:
 
 
 def _recorded_plugins(payload: Mapping[str, object], snapshot: Mapping[str, object]) -> frozenset[str]:
-    digest = hashlib.sha256(canonical_json(snapshot).encode("utf-8")).hexdigest()
+    digest = _snapshot_digest(snapshot)
     if payload.get("private_config_sha256") != digest:
         raise ValueError("private configuration snapshot does not match the revision it belongs to")
     plugins = payload.get("plugins")

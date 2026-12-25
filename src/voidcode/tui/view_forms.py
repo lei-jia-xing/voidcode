@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Mapping
 from types import MappingProxyType
 
@@ -12,11 +13,21 @@ from voidcode.sdk._ask_models import (
     AskMultiSelect,
     AskRequest,
 )
-from voidcode.sdk.views import FormViewData, validate_form_submission
+from voidcode.sdk.views import FormField, FormViewData, validate_form_submission
 
+from .composer_text import (
+    _bounds_in,
+    _cursor_down_in,
+    _cursor_up_in,
+    _display_width,
+    _next_boundary,
+    _previous_boundary,
+    _snap_right,
+    _wrap_display_line,
+)
 from .keys import Key
 from .styles import Styles, resolve_component
-from .term import escape_terminal_controls, grapheme_spans
+from .term import cell_len, clamp_row, escape_terminal_controls, grapheme_spans
 from .view_outcomes import AskAnswered, AskCancelled, AskValue, FormValue, OverlayActionSelected, OverlayCancelled
 from .view_overlays import frame_overlay_panel
 from .view_renderers import _styles_arg
@@ -36,6 +47,23 @@ def _draft_json_value(value: object) -> FormValue:
     if isinstance(value, (list, tuple)):
         return tuple(_draft_json_value(item) for item in value)
     raise ValueError(f"form draft value is not JSON: {type(value).__name__}")
+
+
+def _form_value_rows(value: str, cursor: int, width: int) -> tuple[list[str], int]:
+    """Wrap the editor's exact display text and locate its visible caret row."""
+    rows: list[str] = []
+    caret_row = 0
+    offset = 0
+    for line in value.split("\n"):
+        if offset <= cursor <= offset + len(line):
+            local = cursor - offset
+            line_rows, starts = _wrap_display_line(line[:local] + "▏" + line[local:], width)
+            caret_row = len(rows) + bisect_right(starts, _display_width(line[:local])) - 1
+        else:
+            line_rows, _ = _wrap_display_line(line, width)
+        rows.extend(line_rows)
+        offset += len(line) + 1
+    return rows, caret_row
 
 
 class InteractiveForm:
@@ -64,6 +92,8 @@ class InteractiveForm:
 
         self.active_index = 0
         self.scroll_offset = 0
+        self._cursors: dict[str, int] = {}
+        self._value_scroll: dict[str, int] = {}
         self.dirty_fields: set[str] = set()
         self.validation_error: str | None = None
 
@@ -80,17 +110,68 @@ class InteractiveForm:
         for key, value in loaded_data.items():
             if key in self._field_names and key not in self.dirty_fields:
                 self.values[key] = _draft_json_value(value)
+                self._cursors.pop(key, None)
+                self._value_scroll.pop(key, None)
+
+    def _cursor(self, name: str, value: str) -> int:
+        return min(self._cursors.get(name, len(value)), len(value))
+
+    def _edit_text(self, key: Key, field: FormField, raw: FormValue) -> None:
+        name = field.name
+        value = "" if raw is None else str(raw)
+        cursor = self._cursor(name, value)
+        match key.name:
+            case "left":
+                self._cursors[name] = _previous_boundary(value, cursor)
+                return
+            case "right":
+                self._cursors[name] = _next_boundary(value, cursor)
+                return
+            case "home":
+                self._cursors[name] = _bounds_in(value, cursor)[0]
+                return
+            case "end":
+                self._cursors[name] = _bounds_in(value, cursor)[1]
+                return
+            case "ctrl+home":
+                self._cursors[name] = 0
+                return
+            case "ctrl+end":
+                self._cursors[name] = len(value)
+                return
+            case "up":
+                self._cursors[name] = _cursor_up_in(value, cursor)
+                return
+            case "down":
+                self._cursors[name] = _cursor_down_in(value, cursor)
+                return
+            case "backspace":
+                start = _previous_boundary(value, cursor)
+                if start == cursor:
+                    return
+                new_value = value[:start] + value[cursor:]
+                cursor = start
+            case "delete":
+                end = _next_boundary(value, cursor)
+                if end == cursor:
+                    return
+                new_value = value[:cursor] + value[end:]
+            case _:
+                if key.name == "enter" and field.field_type == "multiline":
+                    inserted = "\n"
+                elif key.text and not key.name.startswith(("ctrl+", "alt+")):
+                    inserted = key.text
+                else:
+                    return
+                new_value = value[:cursor] + inserted + value[cursor:]
+                cursor += len(inserted)
+        self.values[name] = new_value
+        self._cursors[name] = len(new_value) if cursor == len(new_value) else (_snap_right(new_value, cursor) if cursor else 0)
+        # Movement alone never makes an absent/nullable field present.
+        self.dirty_fields.add(name)
 
     def handle_key(self, key: Key) -> OverlayCancelled | OverlayActionSelected | None:
         self.validation_error = None
-        if key.name in ("tab", "down"):
-            if self.view.fields:
-                self.active_index = (self.active_index + 1) % len(self.view.fields)
-            return None
-        if key.name in ("shift+tab", "up"):
-            if self.view.fields:
-                self.active_index = (self.active_index - 1) % len(self.view.fields)
-            return None
         if key.name == "esc":
             return OverlayCancelled()
         if key.name in ("ctrl+s", "ctrl+enter"):
@@ -99,6 +180,16 @@ class InteractiveForm:
             return None
 
         current_field = self.view.fields[self.active_index]
+        # Tab is always a field switch. Multiline fields use arrows to move
+        # within their value; other fields retain the existing Up/Down shortcuts.
+        multiline = current_field.field_type == "multiline"
+        if key.name == "tab" or (key.name == "down" and not multiline):
+            self.active_index = (self.active_index + 1) % len(self.view.fields)
+            return None
+        if key.name == "shift+tab" or (key.name == "up" and not multiline):
+            self.active_index = (self.active_index - 1) % len(self.view.fields)
+            return None
+
         name = current_field.name
         ftype = current_field.field_type
         val = self.values.get(name, "")
@@ -127,33 +218,13 @@ class InteractiveForm:
                 self.dirty_fields.add(name)
             return None
 
-        if key.name == "enter":
-            if ftype == "multiline":
-                self.values[name] = str(val) + "\n"
-                self.dirty_fields.add(name)
-                return None
+        if key.name == "enter" and ftype != "multiline":
             if self.active_index == len(self.view.fields) - 1:
                 return self._submit()
             self.active_index += 1
             return None
 
-        if key.name == "backspace":
-            sval = "" if val is None else str(val)
-            if sval:
-                spans = grapheme_spans(sval)
-                self.values[name] = sval[: spans[-1][0]] if spans else ""
-                self.dirty_fields.add(name)
-            return None
-
-        if key.text and not key.name.startswith("ctrl+") and not key.name.startswith("alt+"):
-            # Numeric fields stay raw text: nothing is parsed or coerced while
-            # typing, so "1e3" is never silently truncated to 1 and cannot be
-            # auto-submitted as a different number than the user typed.
-            # A present None is an empty editor: typing must not append to "None".
-            self.values[name] = ("" if val is None else str(val)) + key.text
-            self.dirty_fields.add(name)
-            return None
-
+        self._edit_text(key, current_field, val)
         return None
 
     def _submit(self) -> OverlayActionSelected | None:
@@ -174,88 +245,116 @@ class InteractiveForm:
     ) -> list[str]:
         resolved = _styles_arg(styles)
         fg, bg, tone_slot = resolve_component(self.view.style)
-        text = Text()
-        if self.load_error:
-            text.append(f"[warn] Load failure: {escape_terminal_controls(self.load_error)}\n", style=resolved.style("error", bold=True))
-        if self.validation_error:
-            text.append(f"[error] Validation: {escape_terminal_controls(self.validation_error)}\n", style=resolved.style("error", bold=True))
-
-        text.append(
-            "Enter/Tab next · Ctrl+S submit · Esc cancel\n\n",
-            style=resolved.style(tone_slot or "dim", color=fg, background=bg),
-        )
+        text = Text(no_wrap=True, overflow="crop")
+        rail_width = cell_len(resolved.symbol("rail") or "▎") + int(width >= 3)
+        body_width = max(1, width - (4 if panel_box is not None else rail_width))
+        style = resolved.style(tone_slot or "dim", color=fg, background=bg)
         total_fields = len(self.view.fields)
-        if max_rows is not None and total_fields > 0:
-            border_rows = 2 if panel_box is not None else 1
-            header_lines = (1 if self.load_error else 0) + (1 if self.validation_error else 0) + 2 + border_rows
-            window_size = max(1, max_rows - header_lines)
-            if total_fields > window_size:
-                # Reserve space for up/down overflow markers so the active field stays visible.
-                window_size = max(1, window_size - 2)
-                if self.active_index < self.scroll_offset:
-                    self.scroll_offset = self.active_index
-                elif self.active_index >= self.scroll_offset + window_size:
-                    self.scroll_offset = self.active_index - window_size + 1
-                self.scroll_offset = min(self.scroll_offset, total_fields - window_size)
-                end_index = min(total_fields, self.scroll_offset + window_size)
-            else:
-                self.scroll_offset = 0
-                end_index = total_fields
-        else:
-            self.scroll_offset = 0
-            end_index = total_fields
 
-        if self.scroll_offset > 0:
-            text.append(f"  ↑ {self.scroll_offset} more above\n", style=resolved.style("dim"))
+        # One terminal row per inactive field, and a bounded visual-row viewport
+        # for the focused value. Reserve its space before rendering any messages.
+        header = ["Tab/Shift+Tab field", "Ctrl+S submit · Esc cancel"]
+        if total_fields:
+            current = self.view.fields[self.active_index]
+            if current.options is not None:
+                header.append("←/→ select")
+            elif current.field_type == "boolean":
+                header.append("Space toggle")
+            else:
+                header.append("←/→ Home/End edit")
+                if current.field_type == "multiline":
+                    header.append("↑/↓ line · Enter newline")
+        errors = [
+            row
+            for kind, message in (("Load failure", self.load_error), ("Validation", self.validation_error))
+            if message
+            for row in _wrap_display_line(f"{kind}: {message}", body_width)[0]
+        ]
+        available = max_rows - (2 if panel_box is not None else 1) if max_rows is not None else None
+        if available is not None:
+            # Keep the active editor visible even when validation text wraps.
+            header_limit = max(0, available - (3 if total_fields else 0))
+            errors = errors[:header_limit]
+            header = header[: max(0, header_limit - len(errors))]
+        for line in header:
+            text.append(clamp_row(line, body_width) + "\n", style=style)
+        for line in errors:
+            text.append(clamp_row(line, body_width) + "\n", style=resolved.style("error", bold=True))
+
+        budget = max(1, available - len(header) - len(errors)) if available is not None else None
+        # In a short viewport keep field labels reachable without letting a long
+        # inactive value push the selected editor out of the frame.
+        window = min(total_fields, max(1, budget - 1)) if budget is not None else total_fields
+        if total_fields > window:
+            window = max(1, window - 1)
+        self.scroll_offset = min(max(0, self.active_index - window + 1), max(0, total_fields - window))
+        end_index = min(total_fields, self.scroll_offset + window)
+        above = self.scroll_offset
+        below = total_fields - end_index
+        show_overflow = bool(above or below) and (budget is None or budget >= 3)
+        active_budget = max(1, budget - max(0, window - 1) - show_overflow) if budget is not None else None
         for i in range(self.scroll_offset, end_index):
             field = self.view.fields[i]
-            name = field.name
-            label = escape_terminal_controls(field.label)
-            ftype = field.field_type
-            raw = self.values.get(name, "")
-            val = escape_terminal_controls("" if raw is None else str(raw), preserve_newlines=True)
-            is_active = i == self.active_index
-            req_mark = "*" if field.required else ""
-
-            prefix = "> " if is_active else "  "
-            if is_active:
-                label_style = resolved.style(tone_slot or "accent", color=fg, background=bg, bold=True)
-            else:
-                label_style = resolved.style(tone_slot or "text", color=fg, background=bg)
-            text.append(f"{prefix}{label}{req_mark}: ", style=label_style)
+            raw = self.values.get(field.name, "")
+            value = "" if raw is None else str(raw)
+            active = i == self.active_index
+            label = escape_terminal_controls(field.label or field.name)
+            prefix = f"{'> ' if active else '  '}{label}{'*' if field.required else ''}: "
+            label_style = resolved.style(tone_slot or ("accent" if active else "text"), color=fg, background=bg, bold=active)
+            value_style = resolved.style("warning" if active else "dim")
 
             if field.options is not None:
-                selected = next((option.label for option in field.options if option.id == raw), "(unset)")
-                text.append(escape_terminal_controls(selected) + " (←/→ select)\n", style=resolved.style("text"))
-            elif ftype == "boolean":
-                if raw is True:
-                    bool_str = "[X] True"
-                elif raw is False:
-                    bool_str = "[ ] False"
-                else:
-                    bool_str = "[ ] (unset)"
-                present = raw is not None
-                if raw is True:
-                    value_style = resolved.style("success", bold=True)
-                elif present:
-                    value_style = resolved.style("dim")
-                else:
-                    value_style = resolved.style("text", italic=True)
-                text.append(f"{bool_str}\n", style=value_style)
-            elif ftype == "multiline":
-                lines = val.split("\n")
-                value_style = resolved.style("warning") if is_active else resolved.style("dim")
-                if len(lines) <= 1:
-                    text.append(f"'{val}'\n", style=value_style)
-                else:
-                    text.append("\n", style=resolved.style("text"))
-                    for line in lines:
-                        text.append(f"    | {line}\n", style=value_style)
+                summary = next((option.label for option in field.options if option.id == raw), "(unset)")
+            elif field.field_type == "boolean":
+                summary = "[X] True" if raw is True else "[ ] False" if raw is False else "[ ] (unset)"
+            elif active:
+                # Use the composer's grapheme-safe layout primitives; the
+                # printed caret is a view-only cell and never enters the draft.
+                cursor = self._cursor(field.name, value)
+                marked = value[:cursor] + "▏" + value[cursor:]
+                if "\n" not in marked and _display_width(prefix + marked) <= body_width:
+                    text.append(prefix, style=label_style)
+                    text.append(_wrap_display_line(marked, body_width)[0][0] + "\n", style=value_style)
+                    continue
+                if active_budget == 1:
+                    # Extremely short terminal: put a bounded value segment
+                    # beside the field label rather than clipping away the caret.
+                    compact_prefix = clamp_row(prefix, body_width // 2)
+                    line_width = max(1, body_width - cell_len(compact_prefix))
+                    rows, caret_row = _form_value_rows(value, cursor, line_width)
+                    text.append(compact_prefix, style=label_style)
+                    text.append(rows[caret_row] + "\n", style=value_style)
+                    continue
+                text.append(clamp_row(prefix.rstrip(), body_width) + "\n", style=label_style)
+                line_width = max(1, body_width - 2)
+                rows, caret_row = _form_value_rows(value, cursor, line_width)
+                capacity = max(1, active_budget - 1) if active_budget is not None else len(rows)
+                offset = self._value_scroll.get(field.name, 0)
+                offset = min(max(0, min(offset, caret_row)), max(0, len(rows) - capacity))
+                if caret_row >= offset + capacity:
+                    offset = caret_row - capacity + 1
+                self._value_scroll[field.name] = offset
+                for row_index, row in enumerate(rows[offset : offset + capacity], start=offset):
+                    if row_index == offset and offset:
+                        marker = "↑ "
+                    elif row_index == offset + capacity - 1 and row_index + 1 < len(rows):
+                        marker = "↓ "
+                    else:
+                        marker = "  "
+                    text.append(marker + row + "\n", style=value_style)
+                continue
             else:
-                text.append(f"'{val}'\n", style=resolved.style("warning") if is_active else resolved.style("dim"))
-
-        if end_index < total_fields:
-            text.append(f"  ↓ {total_fields - end_index} more below\n", style=resolved.style("dim"))
+                summary = value
+            summary = escape_terminal_controls(summary, preserve_newlines=False)
+            clipped = prefix + summary
+            if cell_len(clipped) > body_width:
+                clipped = clamp_row(clipped, max(0, body_width - 1)) + "…"
+            text.append(clamp_row(clipped, body_width) + "\n", style=label_style)
+        if show_overflow:
+            indicators = [f"↑ {above} more above"] if above else []
+            if below:
+                indicators.append(f"↓ {below} more below")
+            text.append(clamp_row(" · ".join(indicators), body_width) + "\n", style=style)
 
         return frame_overlay_panel(
             text,

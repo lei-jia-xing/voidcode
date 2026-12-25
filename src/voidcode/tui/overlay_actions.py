@@ -35,6 +35,7 @@ from .formatting import (
     slash_display as _slash_display,
 )
 from .keys import Key
+from .session_actions import positive_rewind_index
 from .term_clipboard import copy_to_clipboard
 from .views import (
     AskAnswered,
@@ -433,16 +434,16 @@ class OverlayCoordinator:
         if isinstance(overlay, InteractiveChoices) and action == TuiOverlayAction.SWITCH_SESSION:
             app.state.overlays.clear_active()
             target_id = str(arguments.get("session_id", ""))
-            if target_id and target_id != app.state.session_id:
-                app._switch_session(target_id)
+            if target_id:
+                app._sessions.request_switch(target_id)
             return
         if isinstance(overlay, InteractiveChoices) and action == TuiOverlayAction.REWIND_SESSION:
             app.state.overlays.clear_active()
             raw_seq = str(arguments.get("sequence", "")).strip()
             carry_summary = raw_seq.endswith(":summary")
-            seq_part = raw_seq.removesuffix(":summary")
-            if seq_part.isdigit() and int(seq_part) >= 1:
-                app._sessions.execute_rewind(before_sequence=int(seq_part), carry_summary=carry_summary)
+            sequence = positive_rewind_index(raw_seq.removesuffix(":summary"))
+            if sequence is not None:
+                app._sessions.execute_rewind(before_sequence=sequence, carry_summary=carry_summary)
             else:
                 app.terminal.commit_rows([app.styles.fg("error", f"Invalid rewind target: {_safe(raw_seq or 'empty')}")])
             return
@@ -489,7 +490,7 @@ class OverlayCoordinator:
             self.present_queued_confirmation()
             raw_session_id = arguments.get("session_id")
             if isinstance(raw_session_id, str) and raw_session_id.strip():
-                app._switch_session(raw_session_id.strip())
+                app._sessions.request_switch(raw_session_id.strip())
             else:
                 app.status_line = "Target session_id missing for switch_session"
             return

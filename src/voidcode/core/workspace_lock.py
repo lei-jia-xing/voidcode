@@ -32,8 +32,10 @@ class _MsvcrtModule(Protocol):
 
 
 def _windows_lock_root(workspace: Path) -> Path:
-    base_raw = (os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_STATE_HOME") or "").strip()
-    base = Path(base_raw) if base_raw else Path.home() / ".local" / "state"
+    base = next(
+        (Path(raw) for key in ("LOCALAPPDATA", "XDG_STATE_HOME") if (raw := os.environ.get(key)) and Path(raw).is_absolute()),
+        Path.home() / ".local" / "state",
+    )
     candidate = base / "voidcode" / "locks"
     try:
         resolved_candidate = candidate.resolve(strict=False)

@@ -22,7 +22,7 @@ import threading
 import time
 from collections.abc import Generator, Mapping, Sequence
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
 
@@ -861,7 +861,10 @@ def test_wait_refuses_foreign_child_before_result_leak(tmp_path: Path) -> None:
         assert not core.store.has_observer_receipt(owner, terminal.sequence, CHILD_OUTCOME_RECEIPT_OWNER)
 
 
-def test_user_steering_wins_over_racing_child_completion_without_consuming_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("delay_publication", [False, True])
+def test_user_steering_wins_over_racing_child_completion_without_consuming_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, delay_publication: bool
+) -> None:
     with loopback_server([]) as server:
         child_holder: dict[str, str] = {}
         child_started = threading.Event()
@@ -922,33 +925,46 @@ def test_user_steering_wins_over_racing_child_completion_without_consuming_it(tm
             except Exception as exc:  # noqa: BLE001 - preserve the real Core invocation failure
                 errors.append(f"{type(exc).__name__}: {exc}")
 
-        parent_thread = threading.Thread(target=wait_for_child, daemon=True)
-        parent_thread.start()
-        try:
-            assert condition_waiting.wait(timeout=15), "SDK wait did not block before steering"
-            queued = core.run("user steering", session_id=parent)
-            assert queued.status == "queued", queued
-            release_child.set()
-            parent_thread.join(timeout=30)
-            assert not parent_thread.is_alive(), "queued steering did not wake the SDK wait"
-            assert not errors, errors
-            assert len(results) == 1, results
-            terminal = next(
-                event for event in core.store.events(parent) if event.event_type == "core.child_finished" and event.payload.get("run_id") == run_id
-            )
-            assert not core.store.has_observer_receipt(parent, terminal.sequence, CHILD_OUTCOME_RECEIPT_OWNER)
+        release_publication = threading.Event()
+        with _gated_publication(core, release_publication) if delay_publication else nullcontext() as publication_ready:
+            parent_thread = threading.Thread(target=wait_for_child, daemon=True)
+            parent_thread.start()
+            try:
+                assert condition_waiting.wait(timeout=15), "SDK wait did not block before steering"
+                queued = core.run("user steering", session_id=parent)
+                assert queued.status == "queued", queued
+                release_child.set()
+                parent_thread.join(timeout=30)
+                assert not parent_thread.is_alive(), "queued steering did not wake the SDK wait"
+                assert not errors, errors
+                assert len(results) == 1, results
+                if publication_ready is not None:
+                    assert publication_ready.wait(timeout=15)
+                    assert not _child_facts(core, parent)
+                    release_publication.set()
+                wait_for(
+                    lambda: any(fact.get("run_id") == run_id for fact in _child_facts(core, parent)),
+                    what="the racing child's committed terminal fact",
+                )
+                terminal = next(
+                    event
+                    for event in core.store.events(parent)
+                    if event.event_type == "core.child_finished" and event.payload.get("run_id") == run_id
+                )
+                assert not core.store.has_observer_receipt(parent, terminal.sequence, CHILD_OUTCOME_RECEIPT_OWNER)
 
-            replay = core.run("wait replay", session_id=parent)
-            assert replay.status == "completed", replay.error
-            body = _tool_result_body(core, server.requests[-1], "wait-steering-replay")
-            outcomes = body.get("outcomes")
-            assert isinstance(outcomes, list) and len(outcomes) == 1, body
-            assert outcomes[0]["child_session_id"] == child and outcomes[0]["run_id"] == run_id, outcomes[0]
-            assert outcomes[0]["output"] == "completion must survive steering", outcomes[0]
-            assert core.store.has_observer_receipt(parent, terminal.sequence, CHILD_OUTCOME_RECEIPT_OWNER)
-        finally:
-            release_child.set()
-            parent_thread.join(timeout=30)
+                replay = core.run("wait replay", session_id=parent)
+                assert replay.status == "completed", replay.error
+                body = _tool_result_body(core, server.requests[-1], "wait-steering-replay")
+                outcomes = body.get("outcomes")
+                assert isinstance(outcomes, list) and len(outcomes) == 1, body
+                assert outcomes[0]["child_session_id"] == child and outcomes[0]["run_id"] == run_id, outcomes[0]
+                assert outcomes[0]["output"] == "completion must survive steering", outcomes[0]
+                assert core.store.has_observer_receipt(parent, terminal.sequence, CHILD_OUTCOME_RECEIPT_OWNER)
+            finally:
+                release_publication.set()
+                release_child.set()
+                parent_thread.join(timeout=30)
 
 
 def test_core_shutdown_wakes_blocked_sdk_child_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

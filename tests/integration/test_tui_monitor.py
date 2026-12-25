@@ -137,6 +137,14 @@ def test_monitor_shortcut_opens_restored_roster_and_restores_draft(tmp_path: Pat
             visible = terminal.settle(0.05)
             assert "abZcd" in visible, f"caret not restored at offset 2:\n{visible}"
             assert "/subagents monitor" not in visible, f"hidden action leaked a slash path:\n{visible}"
+            # Idle Ctrl+C clears a non-empty draft without arming exit.
+            # Confirm that contract on the actual terminal before the normal
+            # empty-composer double-Ctrl+C quit sequence.
+            terminal.send(b"\x03")
+            terminal.until_gone("abZcd")
+            visible = terminal.settle(0.05)
+            assert terminal.process.poll() is None
+            assert "Press Ctrl+C again to exit" not in visible, f"clearing draft armed exit:\n{visible}"
             terminal.quit()
         finally:
             terminal.close()
@@ -599,7 +607,13 @@ def test_live_remote_tui_cancel_deny_preserves_and_allow_settles(live_server: _L
             terminal.until("keep-draZft")
             visible = terminal.settle(0.05)
             assert "keep-draZft" in visible, f"draft/caret not restored:\n{visible}"
-            terminal.quit()
+            # The remote root may still be streaming completion. Ctrl+C
+            # would cancel it rather than just detach. Clear the single-line
+            # draft with editor keys and explicitly quit without cancellation.
+            terminal.send(b"\x05\x15")  # Ctrl+E, Ctrl+U
+            terminal.until_gone("keep-draZft")
+            terminal.send(b"/quit\r")
+            assert terminal.process.wait(timeout=10) == 0
         finally:
             terminal.close()
         scene.release_and_join_root()

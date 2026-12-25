@@ -15,6 +15,7 @@ from tests.fixtures.tui_stubs import StubClient, StubTerminal
 from tests.provider_loopback import openai_response
 from voidcode import cli
 from voidcode.auth_store import AuthStore, auth_path
+from voidcode.bootstrap import open_core
 from voidcode.capabilities.providers.native.credentials import ApiKeyCredential
 from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
@@ -319,12 +320,18 @@ def test_bare_client_new_session_passes_flag_and_creates_fresh_session(tmp_path:
 def test_auth_status_doctor_and_completions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
     workspace, state_dir = tmp_path / "ws", tmp_path / "state"
-    _seed_sessions(workspace, state_dir)
+    workspace.mkdir()
     (workspace / "voidcode.toml").write_text(
-        dumps_toml({"schema_version": 1, "model": {"model": "openai/gpt-4o"}}),
+        dumps_toml({"schema_version": 1, "model": {"model": "openai/gpt-4o"}, "plugins": bundled_plugin_config("providers")}),
         encoding="utf-8",
     )
     AuthStore(auth_path()).put("openai", ApiKeyCredential(key="sk-secret-do-not-print"))
+    # Doctor validates an actual restorable generation. The marker-only
+    # storage fixture used for transcript tests has no private snapshot.
+    with open_core(workspace, state_dir=state_dir) as core:
+        core.create_session("doctor-old")
+        core.create_session("doctor-new")
+        revision = core.revision_id
 
     # auth status + list alias (never leaks key)
     assert cli.main(["-C", str(workspace), "--state-dir", str(state_dir), "auth", "status"]) == 0
@@ -345,6 +352,10 @@ def test_auth_status_doctor_and_completions(tmp_path: Path, monkeypatch: pytest.
     by_name = {c["name"]: c for c in doc_json["checks"]}
     assert by_name["credentials"]["status"] == "ok"
     assert "schema v" in by_name["state"]["summary"]
+    assert "2 session(s)" in by_name["state"]["summary"]
+    assert by_name["active_config"]["status"] == "ok"
+    assert revision in by_name["active_config"]["summary"]
+    assert "openai/gpt-4o" in by_name["active_config"]["summary"]
 
     assert cli.main(["-C", str(workspace), "--state-dir", str(state_dir), "--text", "doctor"]) == 0
     assert "VoidCode Doctor" in capsys.readouterr().out
@@ -397,3 +408,31 @@ def test_auth_status_doctor_and_completions(tmp_path: Path, monkeypatch: pytest.
         assert "ssot-probe" in generated
         assert "probe-flag" in generated
         assert "alpha" in generated and "beta" in generated
+
+
+def test_doctor_does_not_treat_unrestorable_revision_as_pending_config(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    workspace, state_dir = tmp_path / "ws", tmp_path / "state"
+    _seed_sessions(workspace, state_dir)
+    (workspace / "voidcode.toml").write_text(
+        dumps_toml({"schema_version": 1, "model": {"model": "openai/gpt-4o"}, "plugins": bundled_plugin_config("providers")}),
+        encoding="utf-8",
+    )
+    AuthStore(auth_path()).put("openai", ApiKeyCredential(key="private-fake-key"))
+
+    # A valid desired config and schema cannot make a fabricated recorded
+    # revision usable. The same database is refused by the real core opener.
+    with pytest.raises(FileNotFoundError, match="private configuration snapshot is missing"), open_core(workspace, state_dir=state_dir):
+        pytest.fail("marker-only revision cannot be restored")
+
+    assert cli.main(["-C", str(workspace), "--state-dir", str(state_dir), "doctor"]) == 1
+    captured = capsys.readouterr().out
+    assert "private-fake-key" not in captured
+    report = json.loads(captured)
+    assert report["status"] == "error"
+    checks = {item["name"]: item for item in report["checks"]}
+    assert checks["config"]["status"] == checks["credentials"]["status"] == checks["state"]["status"] == "ok"
+    active = checks["active_config"]
+    assert active["status"] == "error"
+    assert "configuration fingerprint" in active["summary"]
+    assert "fresh --state-dir" in active["hint"]
+    assert "/reload" not in active["hint"]

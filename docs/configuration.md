@@ -413,7 +413,7 @@ Core state lives outside the workspace, at:
 $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 ```
 
-(default `$XDG_STATE_HOME` is `~/.local/state`). It contains:
+(on Unix, an unset, empty, or relative `XDG_STATE_HOME` falls back to `~/.local/state`). It contains:
 
 - `voidcode.db` — sessions, append-only events, checkpoints, revisions, FTS5 search index, and confirmation records (schema v14);
 - `.state-lock` — shared Core and exclusive maintenance leases;
@@ -423,6 +423,10 @@ $XDG_STATE_HOME/voidcode/<sha256-of-the-workspace-path>/
 - `logs/voidcode.log` — rotating standard-library process log (`0600`), configured via `VOIDCODE_LOG_LEVEL`, `VOIDCODE_LOG_FORMAT` (`text` or `json`), and `VOIDCODE_LOG_FILE`.
 
 `--state-dir PATH` overrides the derived directory. The state directory must not be inside the workspace: the core refuses a state directory that the workspace's file tools could write to.
+
+Run `voidcode state list` to map stored workspace paths to their state directories, including missing projects. This reads the existing default hash directories in place; it neither creates an index nor opens private credentials. For a custom directory use `voidcode --state-dir PATH state list`.
+
+After a rename, list, search, show, or export retained sessions with **the original recorded path**, e.g. `voidcode -C /old/project session export latest --format md`. The old directory need not exist. The new workspace does not inherit the old workspace's approvals, configuration, or tools; this recovery is read-only and never merges histories.
 
 Sessions are per-workspace: `voidcode session list` and `voidcode session show` only report sessions whose stored workspace matches, and a session belonging to another workspace is refused.
 `voidcode session list` reads the last committed state directly from SQLite, so it works alongside a running Core or without a usable configuration. A fresh workspace returns an empty list. Pending startup recovery takes effect the next time a command opens the Core.
@@ -435,7 +439,7 @@ Sessions are per-workspace: `voidcode session list` and `voidcode session show` 
 
 `voidcode state usage` reports file counts and logical bytes for the whole state directory. It includes SQLite sidecars, artifacts, process spool, and other files. It skips symbolic links and reports SQLite free-page bytes separately. An absent state directory produces an empty report without creating the directory.
 
-Add `--artifact-references` to check whether filenames of stored CAS blobs appear in persisted SQLite content, including historical plugin state and sessions belonging to any workspace in the database. Artifact sidecars contribute to directory totals. The mention counts cover CAS blobs only. The report samples files separately from the SQLite snapshot, so counts can change while the Core is active. A blob with no observed database mention can still be referenced by another artifact or a write in progress.
+Add `--artifact-references` to check whether filenames of stored CAS blobs appear in persisted SQLite content, including historical plugin state and sessions belonging to any workspace in the database. Artifact sidecars contribute to directory totals. The mention counts cover CAS blobs only. The report samples files separately from the SQLite snapshot. A settled database is inspected without creating WAL/SHM files. A normal live read can recreate SQLite sidecars if the last writer closes during inspection; database file sizes are sampled after the read, and concurrent activity can change the totals. Stop all Cores sharing the directory for a settled, repeatable report. A blob with no observed database mention can still be referenced by another artifact or a write in progress.
 
 `voidcode state compact` runs SQLite VACUUM with an exclusive lease on the entire state directory. Close Core processes for all workspaces sharing that directory before running it. The JSON reports SQLite page bytes before and after compaction and whether SQLite finished checkpointing the WAL. An open read-only snapshot can defer the checkpoint. The command preserves session history and queue order.
 

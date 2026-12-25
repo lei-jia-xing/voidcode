@@ -286,8 +286,8 @@ def encode_tool_result(result: ToolResult | Mapping[str, object]) -> dict[str, o
         payload["steering_context"] = result.steering_context
     if isinstance(result, ToolSuccess) and result.coverage:
         payload["coverage"] = [observation.as_payload() for observation in result.coverage]
-    if result.changes:
-        payload["changes"] = [_encode_change(change) for change in result.changes]
+    if changes := [_encode_change(change) for change in result.changes if not change.scratch]:
+        payload["changes"] = changes
     if result.result_reference is not None:
         payload["result_reference"] = _encode(result.result_reference)
     if result.display is not None:

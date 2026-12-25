@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -316,7 +317,7 @@ def test_hotkeys_omits_dead_ctrl_l_and_reports_unknown_overrides() -> None:
         unknown_overrides=unknown,
     )
     rendered = "\n".join(render_ui_view(view, 90, Styles(None)))
-    assert "Ctrl+L" not in rendered
+    assert not re.search(r"\bCtrl\+L\b", rendered, re.IGNORECASE)
     assert "nonexistent.cmd" in rendered
 
 
@@ -334,7 +335,7 @@ def test_permissions_includes_commandless_catalog_plugins() -> None:
             )
 
     app = _app(_PluginClient())
-    app._present_permissions(())
+    app._present_permissions(app.client.approval_policy_status("s1"))
     assert app.active_overlay is not None
     rendered = "\n".join(app.active_overlay.render_rows(80, Styles(None)))
     assert "files" in rendered

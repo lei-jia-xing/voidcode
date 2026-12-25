@@ -674,6 +674,8 @@ def render_state_usage_human(payload: Mapping[str, object], *, color: bool) -> s
             continue
         rows.append([label, str(_as_int(bucket.get("files")) or 0), format_bytes(_as_int(bucket.get("bytes")))])
     text = render_table(["CATEGORY", "FILES", "SIZE"], rows, right_align=frozenset({1, 2}), color=color)
+    if (state_dir := payload.get("state_dir")) is not None:
+        text = f"State directory: {state_dir!r}\n{text}"
     freelist = _as_int(payload.get("sqlite_freelist_bytes"))
     if freelist:
         text += "\n" + _dim(f"SQLite reclaimable freelist: {format_bytes(freelist)} (run `voidcode state compact`)", color=color)

@@ -61,13 +61,13 @@ def test_todo_editor_holds_fixed_revision_and_rejects_another_writer(client):
     assert update_form.arguments["expected_revision"] == 1
     latest_add = FormViewData.from_payload(client.command_input("s", "todo.add", revision).presentation.data)
     assert _invoke(client, latest_add.action, validate_form_submission(latest_add, {"phase": "Build", "items": "Third"})).status == "ok"
-    stale = _invoke(client, update_form.action, validate_form_submission(update_form, {"op": "done"}))
+    stale = _invoke(client, update_form.action, validate_form_submission(update_form, {**update_form.initial_values, "content": "Stale wording"}))
     assert stale.status == "error" and "changed" in stale.error
     current = _invoke(client, "todo")
     assert current.data["revision"] == 2
     assert current.data["phases"][0]["tasks"][0]["status"] == "in_progress"
     fresh = FormViewData.from_payload(_invoke(client, edit.action, edit.arguments).presentation.data)
-    assert _invoke(client, fresh.action, validate_form_submission(fresh, {"op": "done"})).status == "ok"
+    assert _invoke(client, fresh.action, validate_form_submission(fresh, {**fresh.initial_values, "op": "done"})).status == "ok"
     settled = _invoke(client, "todo")
     assert settled.data["phases"][0]["tasks"][0]["status"] == "completed"
     assert settled.data["phases"][0]["tasks"][1]["status"] == "in_progress"

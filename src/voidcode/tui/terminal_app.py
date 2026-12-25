@@ -15,7 +15,7 @@ from voidcode.sdk._client_common import SessionRow
 from voidcode.sdk._client_frames import HeadHydration
 from voidcode.sdk._client_protocol import SessionClient
 from voidcode.sdk._client_rewind_models import RewindPoint
-from voidcode.sdk._client_run_models import ApprovalPolicyRule
+from voidcode.sdk._client_run_models import ApprovalPolicyListReceipt
 from voidcode.sdk._client_stream import StreamCancellation
 from voidcode.sdk.commands import CommandDescriptor, PrefixEntry
 from voidcode.sdk.tools import ToolResult
@@ -644,8 +644,8 @@ class CoreTuiApp:
     def _revoke_permission(self, rule_id: str) -> None:
         self._sessions.revoke_permission(rule_id)
 
-    def _present_permissions(self, rules: Sequence[ApprovalPolicyRule]) -> None:
-        self._sessions.present_permissions(rules)
+    def _present_permissions(self, policy: ApprovalPolicyListReceipt) -> None:
+        self._sessions.present_permissions(policy)
 
     def _present_sessions(self, sessions: list[SessionRow], *, include_archived: bool = False) -> None:
         self._sessions.present_sessions(sessions, include_archived=include_archived)

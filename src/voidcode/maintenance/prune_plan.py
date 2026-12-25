@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import re
-from contextlib import closing
 from typing import TYPE_CHECKING
 
 from ..core.events import EventType
-from ..core.storage._database import atomic_transaction, open_read_only
+from ..core.storage._database import atomic_transaction, inspect_database
 from ..core.storage.session_queries import read_session
 from ..sdk.maintenance import PruneBlocker, PruneBlockerKind, PrunePlan
 from ._file_references import file_matches
@@ -129,5 +128,5 @@ def inspect_prune_plan(database: Path, *, workspace: str, session_id: str) -> Pr
         database.lstat()
     except FileNotFoundError:
         raise FileNotFoundError(f"database does not exist: {database}") from None
-    with closing(open_read_only(database)) as connection, atomic_transaction(connection, immediate=False):
+    with inspect_database(database) as connection, atomic_transaction(connection, immediate=False):
         return read_prune_plan(connection, directory=database.parent, workspace=workspace, session_id=session_id)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import difflib
 import json
 import os
 import re
@@ -24,7 +23,6 @@ from voidcode.sdk.tools import (
     TextOutput,
     ToolFailure,
     content_part_text,
-    extract_diff_preview,
 )
 from voidcode.sdk.transcript import (
     TranscriptEntry,
@@ -127,6 +125,8 @@ def extract_fenced_code_blocks(markdown_text: str) -> tuple[tuple[str, str], ...
 
 
 def _extract_tool_diff(tool: TranscriptTool) -> tuple[str, str, int, int] | None:
+    if tool.interrupted or isinstance(tool.result, ToolFailure):
+        return None
     body = tool.result.body
     if body is not None:
         payload = body.as_payload()
@@ -136,23 +136,7 @@ def _extract_tool_diff(tool: TranscriptTool) -> tuple[str, str, int, int] | None
         deletions = payload.get("deletions")
         if isinstance(path, str) and path and isinstance(diff_text, str) and diff_text and type(additions) is int and type(deletions) is int:
             return path, diff_text, additions, deletions
-    preview = extract_diff_preview(tool.call.arguments)
-    if preview is None:
-        return None
-    diff_lines = list(
-        difflib.unified_diff(
-            preview.before.splitlines(keepends=True),
-            preview.after.splitlines(keepends=True),
-            fromfile=f"a/{preview.path}",
-            tofile=f"b/{preview.path}",
-        )
-    )
-    if not diff_lines:
-        return None
-    diff_text = "".join(diff_lines)
-    additions = sum(1 for ln in diff_lines if ln.startswith("+") and not ln.startswith("+++"))
-    deletions = sum(1 for ln in diff_lines if ln.startswith("-") and not ln.startswith("---"))
-    return preview.path, diff_text, additions, deletions
+    return None
 
 
 def _tool_plain_output(tool: TranscriptTool) -> str:
@@ -171,8 +155,12 @@ def _tool_plain_output(tool: TranscriptTool) -> str:
             text = content_part_text(part)
             if text:
                 bodies.append(text)
-    if isinstance(result, ToolFailure) and result.error:
+    if isinstance(result, ToolFailure) and result.error and result.error not in bodies:
         bodies.append(result.error)
+    if tool.interrupted or isinstance(result, ToolFailure):
+        paths = [f"{change.operation} {change.path}" for change in result.changes if not change.scratch]
+        if paths:
+            bodies.append("Tool-reported changes: " + ", ".join(paths))
     return "\n\n".join(bodies).strip()
 
 
@@ -534,7 +522,7 @@ def write_transcript_export(
     """Write exported transcript atomically without overwriting existing files."""
     data = content.encode("utf-8")
     if target_path is not None:
-        raw_path = Path(target_path)
+        raw_path = Path(target_path).expanduser()
         dest = raw_path if raw_path.is_absolute() else (base_dir / raw_path)
         try:
             _write_exclusive(dest, data)

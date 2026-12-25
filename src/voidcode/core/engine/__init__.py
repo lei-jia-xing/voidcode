@@ -12,7 +12,7 @@ from typing import Literal
 
 from ...sdk._client_common import SessionRow, SessionSearchHit
 from ...sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
-from ...sdk._client_run_models import ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, ResumeSpec
+from ...sdk._client_run_models import ApprovalPolicyListReceipt, ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, ResumeSpec
 from ...sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from ...sdk.hooks import StopCause
 from ...sdk.invocation import ToolContext
@@ -240,6 +240,13 @@ class Core(
 
     def list_approval_policies(self, session_id: str) -> list[ApprovalPolicyRule]:
         return self._governance.list_approval_policies(session_id)
+
+    def approval_policy_status(self, session_id: str) -> ApprovalPolicyListReceipt:
+        return ApprovalPolicyListReceipt(
+            policies=tuple(self.list_approval_policies(session_id)),
+            approval_mode=self.config.policy.approval_mode,
+            read_only=self.session_read_only(session_id),
+        )
 
     def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
         return self._governance.revoke_approval_policy(session_id, rule_id)

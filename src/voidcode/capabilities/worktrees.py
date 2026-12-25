@@ -7,13 +7,14 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
 import psutil
+
+from .._paths import state_root
 
 _MAX_CONFLICT_FILE_BYTES = 1024 * 1024
 
@@ -152,10 +153,8 @@ def is_owner_alive(owner_pid: int, owner_started_at: str | None) -> bool:
 
 def default_worktree_base(repo_root: Path) -> Path:
     """Return the host state path outside ``repo_root`` where worktree checkouts live."""
-    xdg_state = (os.environ.get("XDG_STATE_HOME") or (os.environ.get("LOCALAPPDATA") if sys.platform == "win32" else None) or "").strip()
-    state_root = Path(xdg_state) if xdg_state else Path.home() / ".local" / "state"
     digest = hashlib.sha256(str(repo_root.resolve()).encode("utf-8")).hexdigest()[:16]
-    return state_root / "voidcode" / "worktrees" / digest
+    return state_root() / "worktrees" / digest
 
 
 def _run_git(

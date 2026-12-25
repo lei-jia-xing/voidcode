@@ -12,7 +12,7 @@ from voidcode.sdk import ui
 from voidcode.sdk._client_common import SessionRow, SessionSearchHit
 from voidcode.sdk._client_protocol import ClientCapability
 from voidcode.sdk._client_rewind_models import RewindPoint
-from voidcode.sdk._client_run_models import ApprovalPolicyRule
+from voidcode.sdk._client_run_models import ApprovalPolicyListReceipt
 from voidcode.sdk.command_help import command_label
 from voidcode.sdk.commands import CommandCatalog, CommandDescriptor
 from voidcode.sdk.trace import SessionTraceReport
@@ -55,6 +55,16 @@ from .views import (
 
 if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
+
+
+def positive_rewind_index(value: str) -> int | None:
+    if not value.isdecimal():
+        return None
+    try:
+        index = int(value)
+    except ValueError:  # Python limits the number of digits accepted by int().
+        return None
+    return index if index > 0 else None
 
 
 def _order_session_tree(sessions: Sequence[SessionRow]) -> tuple[tuple[SessionRow, int], ...]:
@@ -105,6 +115,36 @@ class SessionCoordinator:
 
     def __init__(self, app: CoreTuiApp) -> None:
         self._app = app
+        self._switch_request = 0
+
+    def request_switch(self, target: str) -> None:
+        app = self._app
+        session_id, generation = app.state.session_id, app._generation
+        self._switch_request += 1
+        request = self._switch_request
+        if target == session_id:
+            return
+
+        def check() -> None:
+            try:
+                app.client.get_session(target)
+                error = None
+            except Exception as exc:
+                error = str(exc)
+            app.event_queue.put(
+                events.SessionTargetCheckedEvent(target=target, request=request, error=error, session_id=session_id, generation=generation)
+            )
+
+        app._work.submit("CoreSessionTarget", check)
+
+    def finish_switch(self, frame: events.SessionTargetCheckedEvent, rows: list[str]) -> None:
+        if frame.request != self._switch_request:
+            return
+        app = self._app
+        if frame.error is not None:
+            rows.append(app.styles.fg("error", f"Cannot switch sessions: {_safe(frame.error)}. Use /session to choose an available session."))
+        else:
+            app._switch_session(frame.target)
 
     def switch_session(self, session_id: str) -> None:
         """Rebind the follower to another session.
@@ -126,6 +166,7 @@ class SessionCoordinator:
                 break
         app._streams.close_live_input()
         restored_history = app._session_controller.reset_for_switch(session_id, current_history=app.composer.history)
+        app.composer.reset_local_recovery()
         app.composer.load_history(restored_history)
         app._maybe_welcome()
         app._start_event_stream()
@@ -353,7 +394,8 @@ class SessionCoordinator:
             lambda: app.event_queue.put(operations.revoke_permission(client, rule_id=rule_id, session_id=session_id, generation=generation)),
         )
 
-    def present_permissions(self, rules: Sequence[ApprovalPolicyRule]) -> None:
+    def present_permissions(self, policy: ApprovalPolicyListReceipt) -> None:
+        rules = policy.policies
         app = self._app
         commands = catalog.get(app)
         revision = catalog.displayed_revision(app) or (app.state.upgrade.revision_id if app.state.upgrade is not None else "")
@@ -372,32 +414,38 @@ class SessionCoordinator:
             (
                 owner,
                 str(owner_counts[owner]),
-                ", ".join(sorted(owner_effects[owner])) or ("tools/hooks" if owner_counts[owner] == 0 else "read"),
+                ", ".join(sorted(owner_effects[owner])) or "—",
             )
             for owner in sorted(owner_counts, key=lambda name: "" if name == "core" else name)
         )
         nodes: list[ui.UiNode] = [
             ui.row(
-                ui.badge("strict" if not rules else f"{len(rules)} allowed", highlight="info" if not rules else "warning"),
+                ui.badge(f"Default approval: {policy.approval_mode or 'unknown'}", highlight="warning" if policy.approval_mode == "yolo" else "info"),
                 ui.text(f"Capabilities: {caps}", highlight="dim"),
                 justify="between",
             ),
             ui.kv(
+                ("Read-only restriction", "active" if policy.read_only is True else "inactive" if policy.read_only is False else "unknown"),
                 ("Session", app.state.session_id[:12] or "unknown"),
                 ("Revision", revision[:12] if revision else "unknown"),
                 ("Model", model_label),
             ),
-            ui.divider("Admitted Capabilities"),
-            ui.table(("Owner", "Commands", "Effects"), capability_rows)
-            if capability_rows
-            else ui.text("No catalog commands admitted yet.", highlight="dim"),
-            ui.divider("Session Approval Rules"),
+            ui.text("Individual calls can be allowed, require approval, or be denied by tool policy. Read-only restrictions still apply."),
+            ui.divider(f"Session Approval Rules ({len(rules)})"),
         ]
         if rules:
             rule_rows = tuple((rule.rule_id[:8], rule.tool_name, rule.pattern or "*") for rule in rules)
             nodes.append(ui.table(("Rule", "Tool", "Scope"), rule_rows))
         else:
-            nodes.append(ui.text("No session approval policies granted; mutating tools require confirmation.", highlight="dim"))
+            nodes.append(ui.text("No session-specific approval rules.", highlight="dim"))
+        nodes.extend(
+            (
+                ui.divider("Admitted Commands"),
+                ui.table(("Owner", "Commands", "Command effects"), capability_rows)
+                if capability_rows
+                else ui.text("No catalog commands admitted yet.", highlight="dim"),
+            )
+        )
         actions = tuple(
             ViewAction(
                 label=f"Revoke {rule.tool_name} ({rule.pattern or '*'})",
@@ -492,10 +540,10 @@ class SessionCoordinator:
             return
         turn_index: int | None = None
         if trimmed:
-            if not trimmed.isdigit() or int(trimmed) < 1:
+            turn_index = positive_rewind_index(trimmed)
+            if turn_index is None:
                 app.terminal.commit_rows([app.styles.fg("warning", "Usage: /rewind [turn_index|last] [--summary]")])
                 return
-            turn_index = int(trimmed)
         session_id, generation = app.state.session_id, app._generation
         app.set_loading_status("Loading rewind points...")
         client = app.client

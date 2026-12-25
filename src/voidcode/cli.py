@@ -190,8 +190,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         workspace_option = root_args.workspace if root_args.workspace is not None else getattr(args, "workspace", None)
         state_dir_option = root_args.state_dir if root_args.state_dir is not None else getattr(args, "state_dir", None)
-        workspace = (workspace_option or Path.cwd()).resolve(strict=True)
-        bare_directory = state_dir_option if state_dir_option is not None else state_directory(workspace)
+        if args.command == "state" and args.state_command == "list":
+            from ._cli_commands import _list_state
+
+            return _list_state(state_dir_option, mode=output_mode)
+        read_history = args.command == "session" and args.session_command in ("list", "search", "show", "export")
+        workspace = (workspace_option or Path.cwd()).resolve(strict=not read_history)
+        bare_directory = state_dir_option if state_dir_option is not None else state_directory(workspace, allow_missing=read_history)
         prefs = _tui_prefs(args, workspace=workspace) if args.command is None else None
         if args.command == "rpc" and args.rpc_command == "invoke":
             args.parsed_arguments = _parse_arguments(args.arguments)
@@ -381,6 +386,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if (run_approval_mode is not None or run_bare)
                 else open_core(workspace, state_dir=effective_state_dir)
             )
+            if args.command == "run" and not is_ephemeral and open_core is _ORIGINAL_OPEN_CORE and core.snapshot.admission is not None:
+                from .config_status import compare_workspace_config
+
+                config_status = compare_workspace_config(
+                    workspace, core.revision_id, core.snapshot.admission.revision_payload, approval_mode=run_approval_mode, bare=run_bare
+                )
+                if config_status.hint:
+                    print(f"Warning: {config_status.summary} {config_status.hint}", file=sys.stderr)
             signals = tuple(sig for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)) if sig is not None)
             previous = {number: signal.signal(number, lambda *_: core.cancel("user signal")) for number in signals}
             try:

@@ -14,7 +14,7 @@ from voidcode.sdk.tools import ToolEffect
 from . import limits, text
 from .identity import TASK_ID_PATTERN
 from .mutations import TodoMutationConflict, apply_and_store, clear_and_store
-from .operations import TASK_UPDATE_OPS, TodoOp, _target_tasks, _TodoArgs, parse_args
+from .operations import TodoOp, _target_tasks, _TodoArgs
 from .presentation import (
     duplicate_contents,
     paged_phase_payload,
@@ -127,7 +127,9 @@ class TodoEditCommand(PydanticCommand[_TodoEditArgs]):
                 data={
                     "action": "todo.update",
                     "arguments": {"task_id": task["id"], "expected_revision": state.revision},
+                    "initial_values": {"content": task["content"], "op": TodoOp.EDIT.value},
                     "fields": [
+                        {"name": "content", "label": "Task text", "field_type": "multiline"},
                         {"name": "op", "label": "Operation", "options": task_operations(task)},
                         {"name": "reason", "label": "Block reason (optional)", "field_type": "multiline", "required": False},
                     ],
@@ -138,7 +140,8 @@ class TodoEditCommand(PydanticCommand[_TodoEditArgs]):
 
 class _TodoUpdateArgs(Arguments):
     task_id: str = Field(pattern=TASK_ID_PATTERN.pattern)
-    op: Literal["start", "done", "drop", "block", "unblock", "rm"]
+    op: Literal["edit", "start", "done", "drop", "block", "unblock", "rm"]
+    content: str | None = Field(default=None, max_length=limits.MAX_TODO_TASK_CONTENT_BYTES)
     reason: str | None = Field(default=None, max_length=limits.MAX_TODO_BLOCKER_BYTES)
     expected_revision: int = Field(ge=0)
 
@@ -161,16 +164,9 @@ class TodoUpdateCommand(PydanticCommand[_TodoUpdateArgs]):
 
     def invoke_args(self, args: _TodoUpdateArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = invocation
-        revision = args.expected_revision
+        parsed = _TodoArgs(op=TodoOp(args.op), task_id=args.task_id, content=args.content, reason=args.reason)
         try:
-            op = TodoOp(args.op)
-        except ValueError:
-            op = None
-        if op not in TASK_UPDATE_OPS:
-            return CommandResult(status="error", error="Choose a valid task operation")
-        try:
-            parsed = parse_args(invocation.arguments)
-            change = apply_and_store(parsed, services, expected_revision=revision)
+            change = apply_and_store(parsed, services, expected_revision=args.expected_revision, edited_task_text=args.content)
         except ValueError as exc:
             return CommandResult(status="error", error=str(exc))
         if isinstance(change, TodoMutationConflict):

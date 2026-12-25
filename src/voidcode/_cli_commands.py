@@ -80,9 +80,11 @@ def _resolve_command_name(core: Core, name: str) -> str:
 
 
 def _inspection_directory(workspace: Path, directory: Path) -> Path:
-    if not workspace.is_dir():
-        raise ValueError("workspace must be a directory")
+    from .core.storage import DATABASE_FILENAME
+
     directory = directory.resolve()
+    if not workspace.is_dir() and (workspace.exists() or not (directory / DATABASE_FILENAME).is_file()):
+        raise ValueError(f"workspace is not a directory and no retained history is available at {workspace}")
     if directory.is_relative_to(workspace):
         raise ValueError("state directory must be outside the workspace writable by file tools")
     return directory
@@ -96,9 +98,7 @@ def _resolve_session_ref(
     include_archived: bool = True,
 ) -> str:
     """Resolve ``latest`` or an unambiguous session-ID prefix within ``workspace``."""
-    from contextlib import closing
-
-    from .core.storage import DATABASE_FILENAME, open_read_only
+    from .core.storage import DATABASE_FILENAME, inspect_database
 
     cleaned = ref.strip()
     if not cleaned:
@@ -110,7 +110,7 @@ def _resolve_session_ref(
         return cleaned
 
     ws = str(workspace)
-    with closing(open_read_only(database)) as connection:
+    with inspect_database(database) as connection:
         if cleaned == "latest":
             sql = "SELECT session_id FROM sessions WHERE workspace = ?"
             if not include_archived:
@@ -148,9 +148,7 @@ def _show(
     events: bool,
     mode: CliOutputMode = "json",
 ) -> int:
-    from contextlib import closing
-
-    from .core.storage import DATABASE_FILENAME, open_read_only
+    from .core.storage import DATABASE_FILENAME, inspect_database
     from .core.storage.event_stream import read_session_snapshot
     from .projections.session import session_details
 
@@ -158,7 +156,7 @@ def _show(
     database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
     if not database.is_file():
         raise FileNotFoundError("database does not exist")
-    with closing(open_read_only(database)) as connection:
+    with inspect_database(database) as connection:
         snapshot = read_session_snapshot(connection, target_id, workspace=str(workspace), events=events)
     payload = session_details(snapshot)
     _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_show_human(p, color=c))
@@ -175,9 +173,7 @@ def _session_export(
     mode: CliOutputMode = "json",
     preference: OutputPreference = "auto",
 ) -> int:
-    from contextlib import closing
-
-    from .core.storage import DATABASE_FILENAME, open_read_only
+    from .core.storage import DATABASE_FILENAME, inspect_database
     from .core.storage.event_stream import read_session_snapshot
     from .core.transcript import transcript_entry
     from .tui.output_reuse import export_transcript_jsonl, export_transcript_markdown, write_transcript_export
@@ -186,7 +182,7 @@ def _session_export(
     database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
     if not database.is_file():
         raise FileNotFoundError("database does not exist")
-    with closing(open_read_only(database)) as connection:
+    with inspect_database(database) as connection:
         snapshot = read_session_snapshot(connection, target_id, workspace=str(workspace), events=True)
 
     resolved_fmt: Literal["markdown", "jsonl"]
@@ -261,6 +257,26 @@ def _search_sessions(
     return 0
 
 
+def _list_state(directory: Path | None, *, mode: CliOutputMode) -> int:
+    from ._paths import state_root
+    from .maintenance.state_inventory import inspect_inventory
+
+    entries, errors = inspect_inventory(state_root(), explicit=directory)
+    if mode == "json":
+        emit_json({"workspaces": [asdict(entry) for entry in entries], "errors": errors})
+    else:
+        for entry in entries:
+            label = "present" if entry.present else "missing"
+            print(f"{entry.workspace!r} ({label})  {entry.state_dir!r}")
+        if not entries and not errors:
+            print("No recorded workspaces.")
+        if any(not entry.present for entry in entries):
+            print("Read a missing workspace's history: voidcode -C <original-path> session export latest --format md")
+        for error in errors:
+            print(f"Could not inspect state: {error!r}", file=sys.stderr)
+    return int(bool(errors))
+
+
 def _state_usage(
     workspace: Path,
     directory: Path,
@@ -270,8 +286,9 @@ def _state_usage(
 ) -> int:
     from .maintenance.state_usage import inspect_state_usage
 
-    report = inspect_state_usage(_inspection_directory(workspace, directory), include_artifact_mentions=artifact_references)
-    payload = asdict(report)
+    directory = _inspection_directory(workspace, directory)
+    report = inspect_state_usage(directory, include_artifact_mentions=artifact_references)
+    payload = {**asdict(report), "state_dir": str(directory)}
     _emit_payload(payload, mode=mode, render_text=lambda p, c: render_state_usage_human(p, color=c))
     return 0
 
@@ -374,20 +391,19 @@ def _change_session_archive(
 
 
 def _resolve_run_prompt(raw: str | None) -> str:
-    """Resolve explicit prompt, '-' stdin sentinel, or implicit piped stdin."""
-    if raw == "-":
-        text = sys.stdin.read()
-        if not text.strip():
-            raise ValueError("stdin prompt must not be empty when PROMPT is '-'")
-        return text
-    if raw is None:
-        if sys.stdin.isatty():
-            raise ValueError("PROMPT is required (pass a prompt argument, '-' or pipe UTF-8 text to stdin)")
-        text = sys.stdin.read()
-        if not text.strip():
-            raise ValueError("stdin prompt must not be empty when PROMPT is omitted")
-        return text
-    return raw
+    if raw is not None and raw != "-":
+        if sys.stdin is None or sys.stdin.isatty() or not sys.stdin.readable():
+            return raw
+        context = sys.stdin.read()
+        return f"{raw}\n\n{context}" if context else raw
+
+    if raw is None and sys.stdin.isatty():
+        raise ValueError("PROMPT is required (pass a prompt argument, '-' or pipe UTF-8 text to stdin)")
+    text = sys.stdin.read()
+    if not text.strip():
+        source = "omitted" if raw is None else "'-'"
+        raise ValueError(f"stdin prompt must not be empty when PROMPT is {source}")
+    return text
 
 
 def _load_cli_images(image_paths: Sequence[str]) -> tuple[ImageAttachment, ...]:
@@ -913,7 +929,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
     err_color = should_colorize(sys.stderr, mode=mode)
 
     if args.command == "run":
-        prompt = _resolve_run_prompt(args.prompt)
+        prompt = args.prompt
         images: tuple[ImageAttachment, ...] = tuple(getattr(args, "images_loaded", ()))
         target_session_id: str | None = args.session_id
         if getattr(args, "continue_latest", False):

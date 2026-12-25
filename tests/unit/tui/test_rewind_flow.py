@@ -127,9 +127,10 @@ def test_rewind_shortcuts_and_validation_guards() -> None:
     settle_app(app)
     assert "Turn 9 not found" in plain_rows(terminal.committed)
 
-    terminal.committed.clear()
-    app._dispatch_slash_command("/rewind bogus")
-    assert "Usage: /rewind" in plain_rows(terminal.committed)
+    for invalid in ("bogus", "²", "９" * 5000, "0", "+1", "1_0"):
+        terminal.committed.clear()
+        app._dispatch_slash_command(f"/rewind {invalid}")
+        assert "Usage: /rewind" in plain_rows(terminal.committed)
 
     # Busy guard refuses cleanly while a run is active.
     terminal.committed.clear()
@@ -227,6 +228,7 @@ def test_session_picker_renders_derived_branch_tree_and_selects_current() -> Non
 
     # Selecting another branch switches sessions cleanly.
     app._handle_overlay_action(overlay, OverlayActionSelected(action="tui.switch_session", arguments={"session_id": "fork1111cccc"}))
+    settle_app(app)
     assert app.state.session_id == "fork1111cccc"
 
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
+import pytest
+
 from tests.fixtures.tui_stubs import StubClient, StubTerminal, make_stream_event, plain_rows, strip_ansi
 from voidcode.config import parse_config
 from voidcode.sdk._client_common import HealthModel, HealthStatus
@@ -85,7 +87,7 @@ def test_startup_statusline_suppresses_no_model_until_health_settles() -> None:
     assert "no model" in plain_rows(terminal.frames[-1])
 
 
-def test_model_picker_loading_state_shows_only_loading_and_esc() -> None:
+def test_model_picker_preserves_visible_filter_across_loading() -> None:
     picker = InteractiveModelPicker(revision_id="rev-1")
     loading_text = plain_rows(picker.render_rows(80, Styles(None), max_rows=14))
     assert "Loading model catalog…" in loading_text
@@ -93,16 +95,18 @@ def test_model_picker_loading_state_shows_only_loading_and_esc() -> None:
     assert "Choose an option" not in loading_text
     assert "No options." not in loading_text
 
-    # Stray typing while loading never builds an invisible filter; Esc cancels.
-    assert picker.handle_key(Key("g", "g")) is None
-    assert picker.filter == ""
+    assert picker.handle_key(Key("paste", "modeX")) is None
+    picker.handle_key(Key("backspace"))
+    assert picker.handle_key(Key("enter")) is None
+    assert "Filter: mode" in plain_rows(picker.render_rows(80, Styles(None)))
     assert picker.handle_key(Key("esc")) == OverlayCancelled()
 
-    picker.populate(("openai/gpt-4o",), current="openai/gpt-4o")
+    picker.populate(("provider/unrelated", "provider/model"), current="provider/unrelated")
     loaded_text = plain_rows(picker.render_rows(80, Styles(None), max_rows=14))
     assert "Loading model catalog…" not in loaded_text
-    assert "Choose an option (1/1):" in loaded_text
-    assert "openai/gpt-4o [current]" in loaded_text
+    assert "Choose an option (1/2):" in loaded_text
+    assert "Filter: mode" in loaded_text
+    assert picker.selected_id == "provider/model"
 
 
 def test_model_switch_collapses_duplicate_notice_in_both_orders_and_flags_custom_model(tmp_path: Path) -> None:
@@ -402,3 +406,53 @@ def test_help_command_done_applies_hanging_indent_to_commands_and_tui_controls()
     exp_idx = next(i for i, line in enumerate(lines) if "expansion." in line)
     assert lines[exp_idx].startswith("    "), repr(lines[exp_idx])
     assert "/usage" in plain_rows(terminal.committed)
+
+
+@pytest.mark.parametrize("history", [(), ("older submitted prompt",)])
+def test_idle_clear_up_recovers_folded_draft_without_submitting(history: tuple[str, ...]) -> None:
+    terminal = StubTerminal()
+    app = CoreTuiApp(StubClient(), session_id="s1", terminal=terminal)
+    app.composer.load_history(history)
+    data = ("多行 😀\n" * 14).encode()
+    app._handle_input_bytes(b"\x1b[200~" + data + b"\x1b[201~")
+    assert len(app.composer.paste_blocks) == 1
+    app._handle_input_bytes(b"\x1b[D")
+    before = app.composer.value, app.composer.cursor, app.composer.paste_blocks
+    app._handle_input_bytes(b"\x03")
+    assert not app.composer.value
+    app._render_frame()
+    assert "Up to restore" in plain_rows(terminal.frames[-1])
+    app._handle_input_bytes(b"\x1b[A")
+    assert (app.composer.value, app.composer.cursor, app.composer.paste_blocks) == before
+    assert app.composer.history == history
+    assert app.state.quit_armed_at == float("-inf")
+
+
+def test_real_input_draft_undo_redo_preserves_paste_word_and_caret() -> None:
+    app = CoreTuiApp(StubClient(), session_id="s1", terminal=StubTerminal())
+    app.composer.set_text("first\nimportant second")
+    app._handle_input_bytes(b"\x15")
+    assert app.composer.value == "first\n"
+    app._handle_input_bytes(b"\x1b[45;5u")  # Kitty Ctrl+-
+    assert app.composer.value == "first\nimportant second"
+    app._handle_input_bytes(b"\x19")
+    assert app.composer.value == "first\n"
+    app._handle_input_bytes(b"\x1f")  # legacy Ctrl+_
+    app._handle_input_bytes(b"\x17")
+    assert app.composer.value == "first\nimportant "
+    app._handle_input_bytes(b"\x1f")
+    assert app.composer.value == "first\nimportant second"
+    data = b"one\ntwo\n" * 10
+    app._handle_input_bytes(b"\x1b[200~" + data + b"\x1b[201~")
+    before = app.composer.value, app.composer.cursor, app.composer.paste_blocks
+    assert before[2] and before[2][0][2]
+    app._handle_input_bytes(b"\x1bx")  # Alt+X removes the folded block
+    assert app.composer.value == "first\nimportant second"
+    app._handle_input_bytes(b"\x1f")
+    assert (app.composer.value, app.composer.cursor, app.composer.paste_blocks) == before
+    app._handle_input_bytes(b"hello")
+    app._handle_input_bytes(b"\x1f")
+    assert (app.composer.value, app.composer.cursor, app.composer.paste_blocks) == before
+    app._handle_input_bytes(b"!")
+    app._handle_input_bytes(b"\x19")
+    assert app.composer.value.endswith("!")  # a new edit invalidates redo

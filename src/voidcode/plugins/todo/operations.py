@@ -27,8 +27,6 @@ class TodoOp(StrEnum):
 
 #: Ops that only need a task/phase target and never create text.
 TARGET_OPS: frozenset[TodoOp] = frozenset({TodoOp.START, TodoOp.DONE, TodoOp.DROP, TodoOp.BLOCK, TodoOp.UNBLOCK, TodoOp.EDIT, TodoOp.RM})
-#: Ops exposed as per-task operations in the interactive editor.
-TASK_UPDATE_OPS: tuple[TodoOp, ...] = (TodoOp.START, TodoOp.DONE, TodoOp.DROP, TodoOp.BLOCK, TodoOp.UNBLOCK, TodoOp.RM)
 #: Ops that explicitly replace or remove plan structure, so queued nudges are stale.
 RESETTING_OPS: frozenset[TodoOp] = frozenset({TodoOp.INIT, TodoOp.RM})
 

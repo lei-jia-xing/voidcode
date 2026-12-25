@@ -14,7 +14,7 @@ import stat
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Mapping
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, closing, contextmanager
 from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -119,6 +119,45 @@ def open_read_only(database: Path, *, immutable: bool = False) -> sqlite3.Connec
     return connection
 
 
+class DatabaseChangedError(StorageError):
+    """A writer appeared during a checkpointed, immutable inspection."""
+
+
+@contextmanager
+def inspect_database(database: Path) -> Generator[sqlite3.Connection]:
+    """Read a settled DB without creating sidecars; use SQLite's normal WAL reads otherwise.
+
+    SQLite may recreate WAL/SHM if the last writer closes after the live check.
+    Never remove those files: another writer may have opened them in the meantime.
+    """
+    wal = database.with_name(f"{database.name}-wal")
+    shm = database.with_name(f"{database.name}-shm")
+    journal = database.with_name(f"{database.name}-journal")
+
+    def nonempty(path: Path) -> bool:
+        try:
+            return path.stat().st_size > 0
+        except FileNotFoundError:
+            return False
+
+    before = database.stat()
+    live = wal.exists() and shm.exists()
+    if not live and nonempty(wal):
+        raise StorageError(f"Uncheckpointed WAL without its shared-memory index at {wal}; open the workspace to recover it.")
+    if nonempty(journal):
+        raise StorageError(f"Rollback journal present at {journal}; open the workspace to recover it.")
+    with closing(open_read_only(database, immutable=not live)) as connection:
+        yield connection
+    if not live:
+        after = database.stat()
+        if (
+            (before.st_dev, before.st_ino, before.st_mtime_ns, before.st_size) != (after.st_dev, after.st_ino, after.st_mtime_ns, after.st_size)
+            or nonempty(wal)
+            or nonempty(journal)
+        ):
+            raise DatabaseChangedError(f"Database changed during inspection at {database}; retry the inspection.")
+
+
 def inspect_existing_workspace(database: Path, workspace: str) -> tuple[str | None, Mapping[str, object] | None, int | None]:
     """Read one workspace's adopted revision without creating or changing anything.
 
@@ -129,24 +168,25 @@ def inspect_existing_workspace(database: Path, workspace: str) -> tuple[str | No
     """
     if not database.exists():
         return (None, None, None)
-    probe = open_read_only(database)
-    try:
-        identity = probe.execute("PRAGMA user_version").fetchone()
-        schema = int(identity[0])
-        cursor = probe.execute("SELECT active_revision_id FROM workspace_state WHERE workspace = ?", (workspace,))
-        row = cursor.fetchone()
-        if row is None:
-            return (None, None, schema)
-        revision_id = str(row["active_revision_id"])
-        payload_row = probe.execute("SELECT payload_json FROM revisions WHERE revision_id = ?", (revision_id,)).fetchone()
-        if payload_row is None:
-            raise ForeignDatabaseError(f"database {database} points at missing revision {revision_id}")
-        payload = json.loads(str(payload_row["payload_json"]))
-        if not isinstance(payload, dict):
-            raise ForeignDatabaseError(f"database {database} stores a malformed revision payload")
-        return (revision_id, json_wire_object(payload), schema)
-    finally:
-        probe.close()
+    with closing(open_read_only(database)) as probe:
+        return read_workspace_revision(probe, workspace)
+
+
+def read_workspace_revision(probe: sqlite3.Connection, workspace: str) -> tuple[str | None, Mapping[str, object] | None, int]:
+    identity = probe.execute("PRAGMA user_version").fetchone()
+    schema = int(identity[0])
+    cursor = probe.execute("SELECT active_revision_id FROM workspace_state WHERE workspace = ?", (workspace,))
+    row = cursor.fetchone()
+    if row is None:
+        return (None, None, schema)
+    revision_id = str(row["active_revision_id"])
+    payload_row = probe.execute("SELECT payload_json FROM revisions WHERE revision_id = ?", (revision_id,)).fetchone()
+    if payload_row is None:
+        raise ForeignDatabaseError(f"database points at missing revision {revision_id}")
+    payload = json.loads(str(payload_row["payload_json"]))
+    if not isinstance(payload, dict):
+        raise ForeignDatabaseError("database stores a malformed revision payload")
+    return (revision_id, json_wire_object(payload), schema)
 
 
 @contextmanager

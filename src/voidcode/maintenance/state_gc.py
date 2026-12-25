@@ -16,7 +16,7 @@ from ..core.artifacts import SHA256_PATTERN
 from ..core.local_store import LOCAL_DIRECTORY, collect_orphaned_local_dirs
 from ..core.processes._spool import PROCESS_SPOOL_DIRECTORY
 from ..core.state_lock import STATE_LOCK_FILENAME, state_directory_lease
-from ..core.storage import DATABASE_FILENAME, open_read_only
+from ..core.storage import DATABASE_FILENAME, inspect_database, open_read_only
 from ..sdk.maintenance import ArtifactGarbage, StateGcPlan
 from ._file_references import file_matches
 from ._spool_gc import collect_expired_spool
@@ -147,7 +147,8 @@ def _collect(directory: Path, *, spool_age_days: int | None, apply: bool) -> Sta
         database.lstat()
     except FileNotFoundError:
         raise FileNotFoundError(f"database does not exist: {database}") from None
-    with closing(open_read_only(database)) as connection:
+    read_context = closing(open_read_only(database)) if apply else inspect_database(database)
+    with read_context as connection:
         connection.execute("BEGIN")
         live_sessions = {str(row[0]) for row in connection.execute("SELECT session_id FROM sessions").fetchall()}
         collect_orphaned_local_dirs(directory / LOCAL_DIRECTORY, live_session_ids=live_sessions, apply=apply)

@@ -185,7 +185,7 @@ CLI_SPEC = CliCommand(
         CliCommand(
             name="run",
             help="Run one prompt against the workspace",
-            description="Run one agent turn (reading piped stdin automatically when PROMPT is omitted or '-').",
+            description="Run one agent turn. Piped text follows PROMPT, or supplies the whole prompt when PROMPT is omitted or '-'.",
             epilog=(
                 "Examples:\n"
                 '  voidcode run "read README.md"\n'
@@ -199,7 +199,7 @@ CLI_SPEC = CliCommand(
                     nargs="?",
                     default=None,
                     metavar="PROMPT",
-                    help="Prompt to run (reads UTF-8 stdin when omitted and piped, or with '-')",
+                    help="Instruction to send before any piped text (use '-' to read the prompt from stdin)",
                 ),
             ),
             options=(
@@ -525,9 +525,15 @@ CLI_SPEC = CliCommand(
         CliCommand(
             name="state",
             help="Inspect and maintain the offline state directory",
-            description="Report usage, compact SQLite, garbage-collect unreferenced files, or adopt a build.",
+            description="Locate retained workspace history, report usage, compact SQLite, collect unreferenced files, or adopt a build.",
             subcommand_dest="state_command",
             subcommands=(
+                CliCommand(
+                    name="list",
+                    help="Locate stored workspaces, including missing or renamed projects",
+                    description="List recorded paths under the default state root, or inspect one explicit --state-dir. "
+                    "Use -C <original-path> session list/show/export to read retained history without reopening the workspace.",
+                ),
                 CliCommand(
                     name="usage",
                     help="Report state directory file usage",

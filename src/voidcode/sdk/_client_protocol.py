@@ -11,7 +11,7 @@ from ._client_common import HealthStatus, SessionRow, SessionSearchHit
 from ._client_frames import SessionFrame
 from ._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
 from ._client_run_models import (
-    ApprovalPolicyRule,
+    ApprovalPolicyListReceipt,
     CancelReceipt,
     FollowupListReceipt,
     FollowupWithdrawReceipt,
@@ -134,7 +134,7 @@ class SessionClient(Protocol):
         expected_revision: str,
     ) -> RunResult: ...
 
-    def list_approval_policies(self, session_id: str) -> list[ApprovalPolicyRule]: ...
+    def approval_policy_status(self, session_id: str) -> ApprovalPolicyListReceipt: ...
 
     def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool: ...
 
