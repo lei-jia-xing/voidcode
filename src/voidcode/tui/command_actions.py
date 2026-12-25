@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -17,6 +18,7 @@ from voidcode.sdk._client_protocol import ClientCapability
 from voidcode.sdk._client_run_models import RunSpec
 from voidcode.sdk.command_help import command_label
 from voidcode.sdk.commands import CommandDescriptor, SlashEntry
+from voidcode.sdk.json_values import own_json_object
 from voidcode.sdk.tools import ToolEffect
 from voidcode.sdk.views import ChoiceOption, ChoicesViewData
 from voidcode.tui.gates import approval_gate_from_payload
@@ -29,6 +31,7 @@ from .formatting import (
 from .formatting import (
     format_cost_usd as _format_cost_usd,
 )
+from .formatting import format_help_rows, queue_edit_limit
 from .formatting import (
     format_tokens_per_second as _format_tokens_per_second,
 )
@@ -38,7 +41,6 @@ from .formatting import (
 from .formatting import (
     model_segment as _model_segment,
 )
-from .formatting import queue_edit_limit
 from .formatting import (
     safe as _safe,
 )
@@ -157,9 +159,23 @@ class CommandCoordinator:
         match = routes.resolve(rest)
         if match is not None and match.target is not None:
             if isinstance(match.target, TuiControl):
+                if match.arguments and not match.target.argument_hint:
+                    app.terminal.commit_rows([app.styles.fg("error", f"Usage: /{match.target.usage} (takes no arguments; draft kept)")])
+                    return False
                 self._run_local_control(match.target, match.arguments)
+            elif match.target.owner == "core" and match.target.name == "help" and match.arguments:
+                topic = routes.help_target(match.arguments)
+                if isinstance(topic, TuiControl):
+                    app.terminal.commit_rows(
+                        format_help_rows(
+                            f"/{topic.name}\n  {topic.summary}\n  invocation: /{topic.usage}\n  owner: TUI",
+                            app.terminal.content_width,
+                        )
+                    )
+                else:
+                    return app._dispatch_catalog_command(match.target, topic.name if isinstance(topic, CommandDescriptor) else match.arguments)
             else:
-                app._dispatch_catalog_command(match.target, match.arguments)
+                return app._dispatch_catalog_command(match.target, match.arguments)
             return True
         if not routes.revision:
             catalog.unavailable(app)
@@ -176,9 +192,9 @@ class CommandCoordinator:
         if name == "session":
             verb, _, target = arg_str.partition(" ")
             if verb in ("archive", "unarchive"):
-                sessions.change_session_archive(target.strip() or app.state.session_id, archived=verb == "archive")
+                sessions.change_session_archive(target.strip() or None, archived=verb == "archive")
             elif verb == "prune-plan":
-                sessions.show_prune_plan(target.strip() or app.state.session_id)
+                sessions.show_prune_plan(target.strip() or None)
             elif verb == "search":
                 query = target.strip()
                 if not query:
@@ -194,7 +210,7 @@ class CommandCoordinator:
             elif arg_str == "--include-archived":
                 app._show_sessions(include_archived=True)
             elif arg_str:
-                sessions.request_switch(arg_str)
+                sessions.request_switch(arg_str, resolve_ref=True)
             else:
                 app._show_sessions()
         elif name == "new":
@@ -216,7 +232,17 @@ class CommandCoordinator:
         elif name == "palette":
             sessions.open_palette()
         elif name == "edit":
-            sessions.edit_in_external_editor(arg_str.strip())
+            target = arg_str.strip()
+            if target.startswith(('"', "'")):
+                try:
+                    words = shlex.split(target)
+                except ValueError:
+                    words = []
+                if len(words) != 1:
+                    app.status_line = "Usage: /edit [path] · close the quoted path"
+                    return
+                target = words[0]
+            sessions.edit_in_external_editor(target)
         elif name == "views":
             sessions.show_views(arg_str.strip())
         elif name == "trace":
@@ -610,13 +636,14 @@ class CommandCoordinator:
             return
         app._dispatch_catalog_command(descriptor, "")
 
-    def dispatch_catalog_command(self, cmd_desc: CommandDescriptor, arg_str: str) -> None:
+    def dispatch_catalog_command(self, cmd_desc: CommandDescriptor, arg_str: str) -> bool:
+        """False when local argument parsing failed: the caller can keep the draft."""
         # The revision of the catalog this descriptor was read from.
         app = self._app
         revision = app.catalog_revision
         if not arg_str and cmd_desc.has_input:
             app._prepare_command_input_async(cmd_desc)
-            return
+            return True
         # Core read commands answer through the session client; plugin commands and run/resume
         # already project through durable events. Classify by contract metadata,
         # never by a client-side command name list.
@@ -681,10 +708,10 @@ class CommandCoordinator:
                         title=cmd_desc.description,
                     )
                 )
-                return
+                return True
             path = command_label(cmd_desc)
             app.terminal.commit_rows([app.styles.fg("error", f"{path} requires JSON arguments ({', '.join(required)}).")])
-            return
+            return False
         if not arg_str:
             arguments = {}
         elif isinstance(cmd_desc.entry, SlashEntry) and cmd_desc.entry.argument is not None and not arg_str.lstrip().startswith("{"):
@@ -692,25 +719,45 @@ class CommandCoordinator:
             arg_spec = properties.get(arg_name)
             arg_value: object = arg_str
             stripped = arg_str.strip()
-            if isinstance(arg_spec, Mapping) and arg_spec.get("type") == "integer" and stripped.lstrip("+-").isdigit():
-                arg_value = int(stripped)
+            if isinstance(arg_spec, Mapping) and arg_spec.get("type") == "integer":
+                try:
+                    if not stripped.lstrip("+-").isdecimal():
+                        raise ValueError("expected a decimal integer")
+                    arg_value = int(stripped)
+                except ValueError:
+                    app.terminal.commit_rows(
+                        [app.styles.fg("error", f"Invalid integer for {arg_name}: enter one decimal integer within supported range — draft kept")]
+                    )
+                    return False
             arguments = {arg_name: arg_value}
         else:
             try:
                 parsed = json.loads(arg_str)
-            except json.JSONDecodeError:
+                if isinstance(parsed, dict):
+                    # The SDK snapshot must be representable, even when Python's
+                    # decoder accepts deeper containers or non-finite numbers.
+                    # Keep ordinary JSON wire containers for either client arm.
+                    own_json_object(parsed)
+            except (ValueError, RecursionError) as exc:
                 hint = f" ({', '.join(properties)})" if properties else ""
-                app.terminal.commit_rows([app.styles.fg("error", f"Arguments must be valid JSON{hint}: {_safe(arg_str)}")])
-                return
+                if isinstance(exc, json.JSONDecodeError):
+                    reason = f"{exc.msg} (line {exc.lineno}, column {exc.colno})"
+                elif isinstance(exc, RecursionError):
+                    reason = "nested JSON is too deep"
+                else:
+                    reason = "JSON number is too large or not finite"
+                app.terminal.commit_rows([app.styles.fg("error", f"Arguments must be valid JSON{hint}: {reason} — draft kept")])
+                return False
             else:
                 if not isinstance(parsed, dict):
-                    app.terminal.commit_rows([app.styles.fg("error", f"Arguments must be a JSON object: {_safe(arg_str)}")])
-                    return
+                    app.terminal.commit_rows([app.styles.fg("error", "Arguments must be a JSON object — draft kept")])
+                    return False
                 arguments = parsed
 
         path = command_label(cmd_desc)
         app.status_line = f"Dispatching {path}..."
         app._invoke_async(cmd_desc.name, arguments, revision, surface_result=surface_result, display_name=path.removeprefix("/"))
+        return True
 
     def dispatch_prefix_command(self, match: PrefixMatch) -> None:
         """Invoke the declared field with the complete raw prefix tail."""

@@ -233,6 +233,7 @@ class GateAcceptedEvent(TuiEvent):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class DecisionDoneEvent(TuiEvent):
     request_id: str
+    submitted_status_line: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -73,6 +73,7 @@ class Composer(ComposerCompletion, ComposerEditing, ComposerHistory, ComposerKey
         self.completion_groups: set[str] = set()
         self.completion_path_candidates: frozenset[str] = frozenset()
         self.completion_preview: str = ""
+        self.completion_notice: str = ""
         self.input_label = ""
         self.input_label_slot = "accent"
 

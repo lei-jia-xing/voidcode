@@ -495,12 +495,10 @@ class GoogleGenAIProvider:
             emitted_output = False
             tool_call_ordinal = 0
             parts: list[object] = []
-            raw_stream = self._client(provider_name=provider_name, model_name=model_name).models.generate_content_stream(
-                model=model_name, contents=contents, config=config
-            )
+            client = self._client(provider_name=provider_name, model_name=model_name)
             with closing(
                 iter_stream_with_timeout(
-                    raw_stream,
+                    lambda: client.models.generate_content_stream(model=model_name, contents=contents, config=config),
                     timeout_seconds=self._timeout(),
                     provider_name=provider_name,
                     model_name=model_name,

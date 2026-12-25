@@ -70,6 +70,7 @@ execute concurrently, so a long run never blocks session cancellation.
 | `state.gc_plan` | Optional `spool_age_days` → artifact and process-spool reclamation preview. The offline CLI recomputes the plan before applying it. |
 | `session.create` | Optional `session_id` → session record. |
 | `session.get` | `session_id` → session record. |
+| `session.resolve` | `reference` (exact ID, unique prefix, or `latest`) and optional `include_archived` → session record within this workspace; ambiguous references are rejected. Archived visibility applies to latest/prefix; an exact ID can intentionally select an archived session. |
 | `session.show` | `session_id`, optional `events` → durable state. |
 | `session.run` | `session_id`, `prompt`, optional `max_steps`, `root_action_budget`, `images` → run result. |
 | `session.resume` | `session_id`, optional paired `approval_request_id`/`decision`, `max_steps`, paired `extend_root_actions`/`root_action_grant_id` → run result. |
