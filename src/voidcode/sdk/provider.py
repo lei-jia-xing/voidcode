@@ -206,7 +206,8 @@ class ProviderTurnResult:
     # reasoning part the streaming path aggregates.
     reasoning: str | None = None
     # Explicit terminal response for simple providers; native adapters use
-    # ``unknown`` when the wire omitted its terminal marker.
+    # ``unknown`` when the wire omitted its terminal marker. A terminal
+    # ``tool_calls`` reason requires at least one call.
     done_reason: ProviderDoneReason = "completed"
     finish_reason_reported: bool = False
     metadata: dict[str, object] | None = None
