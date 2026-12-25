@@ -109,7 +109,10 @@ Use /help followed by the public command name (for example /help model or /help 
   inserts a quoted literal; a selected directory keeps the caret inside the
   closing quote so its children can be completed immediately. The same
   literal-path insertion works for `/export` and `/edit`, while shell prefixes
-  retain dialect-specific quoting.
+  retain dialect-specific quoting. Absolute or home-relative literal paths
+  stay as typed; workspace suggestions are not offered for them, and local
+  command targets can still be entered manually. Explicit `@/path` continues
+  to refer to the workspace root.
 - Recursion is explicit: a `**` path segment (`@src/**`, `@src/**/frag`, or
   `@**/frag`) searches up to six directory levels below the named base; no
   marker keeps the existing one-directory prefix behavior. Prefix hits always

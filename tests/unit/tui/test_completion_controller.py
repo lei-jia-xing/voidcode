@@ -250,3 +250,36 @@ def test_empty_and_truncated_path_feedback_is_ephemeral_and_epoch_bound(monkeypa
     apply(events.get_nowait())
     assert not composer.completion_notice
     assert committed == []
+
+
+def test_literal_absolute_path_does_not_issue_workspace_query(monkeypatch: Any) -> None:
+    controller, composer, events = _controller(monkeypatch)
+    for draft in (
+        "/export md /report",
+        '/export md "/space folder',
+        "/export md ~/report",
+        '/edit "/report',
+        "/edit ~someone/path",
+        "inspect /report_folder/le",
+        'inspect "~/report_folder/le',
+    ):
+        composer.set_text(draft)
+        _sync(controller, _catalog_present)
+        assert events.empty() and composer.completion == ()
+        assert composer.completion_notice == "Workspace paths only · type full path"
+        composer.handle_key(Key("tab"))
+        assert composer.value == draft
+    # Explicit @ workspace roots still query, but a reply cannot replace a
+    # newer absolute literal draft.
+    composer.set_text("@/src")
+    _sync(controller, _catalog_present)
+    frame = events.get_nowait()
+    composer.set_text("/export md /literal")
+    _sync(controller, _catalog_present)
+    controller.apply(frame, [], catalog_revision="rev-1", session_id="s1", generation=0)
+    assert composer.completion == () and composer.completion_notice == "Workspace paths only · type full path"
+
+    composer.set_text("/export md src")
+    _sync(controller, _catalog_present)
+    controller.apply(events.get_nowait(), [], catalog_revision="rev-1", session_id="s1", generation=0)
+    assert composer.completion == ("src/a.py", "src/dir/")
