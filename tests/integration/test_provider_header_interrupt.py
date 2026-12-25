@@ -32,7 +32,9 @@ def stalled_provider(tmp_path: Path) -> Iterator[tuple[Path, Path, OpenAILoopbac
         message={
             "role": "assistant",
             "content": "LATE-OUTPUT-MUST-NOT-APPEAR",
-            "tool_calls": [{"id": "late", "type": "function", "function": {"name": "write", "arguments": {"path": "late.txt", "content": "late"}}}],
+            "tool_calls": [
+                {"id": "late", "type": "function", "function": {"name": "write", "arguments": json.dumps({"path": "late.txt", "content": "late"})}}
+            ],
         },
         finish="tool_calls",
     )
@@ -150,3 +152,21 @@ def test_tui_escape_before_headers_can_start_next_turn_in_same_terminal(
             terminal.quit()
         finally:
             release.set()
+
+
+def test_late_response_fixture_would_execute_without_interruption(
+    stalled_provider: tuple[Path, Path, OpenAILoopbackServer, threading.Event, threading.Event],
+) -> None:
+    workspace, state, server, _entered, release = stalled_provider
+    release.set()
+    result = subprocess.run(
+        [sys.executable, "-m", "voidcode", "-C", str(workspace), "--state-dir", str(state), "--json", "run", "CONTROL"],
+        input="",
+        capture_output=True,
+        text=True,
+        timeout=25,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert json.loads(result.stdout)["status"] == "completed"
+    assert (workspace / "late.txt").read_text(encoding="utf-8") == "late"
+    assert len(server.requests) == 2
