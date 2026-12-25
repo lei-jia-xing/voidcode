@@ -368,7 +368,28 @@ class CommandCoordinator:
     def withdraw_last_followup(self) -> None:
         app = self._app
         if not app.state.working.queued_followups:
-            app.status_line = "No queued follow-ups to edit"
+            cancelled = app.state.cancelled_followups.get(app.state.session_id, ())
+            cancelled_target = next(
+                (item for item in reversed(cancelled) if not item.recalled and item.max_steps is None and item.image_count == len(item.images)),
+                None,
+            )
+            if cancelled_target is None:
+                app.status_line = "No queued or cancelled follow-ups to recall"
+                return
+            if app.composer.has_recoverable_draft or len(app.state.pending_images) or app.state.attachment_path is not None:
+                app.status_line = "Current draft kept · submit or finish editing it before recalling a cancelled follow-up"
+                return
+            if app.state.working.followup_withdrawing:
+                return
+            app.state.working.followup_withdrawing = True
+            app.status_line = "Recalling cancelled follow-up…"
+            session_id, generation = app.state.session_id, app._generation
+            app._work.submit(
+                "CoreRecallCancelledFollowup",
+                lambda: app.event_queue.put(
+                    operations.recall_cancelled_followup(app.client, cancelled_target, session_id=session_id, generation=generation)
+                ),
+            )
             return
         if app.composer.value or len(app.state.pending_images) or app.state.attachment_path is not None:
             app.status_line = "Clear or submit the current draft before recalling a queued follow-up"

@@ -24,7 +24,7 @@ _CLIENT_ACTION_LABELS: Mapping[str, str] = {
     "artifacts.open": "Inspect latest tool artifacts",
     "composer.edit": "Edit composer draft in $EDITOR",
     "copy.picker": "Browse and copy code, diff, or reply",
-    "followup.withdraw": "Withdraw last queued follow-up",
+    "followup.withdraw": "Recall last queued or cancelled follow-up",
     "image.attach_path": "Attach image by file path",
     "image.attach_clipboard": "Paste image from clipboard",
     "image.remove_last": "Remove last pending image",

@@ -469,3 +469,54 @@ def test_withdraw_receipt_does_not_erase_cleared_draft_recovery() -> None:
     assert app.composer.value == receipt.prompt
     app._handle_input_bytes(b"\x1b[B")
     assert app.composer.value == "important newer draft"
+
+
+def test_cancelled_recall_reply_keeps_new_draft_and_its_own_images() -> None:
+    app, _, _ = _app()
+    item = events.CancelledFollowup("cid", "cancelled prompt", 0, ())
+    app.state.cancelled_followups["s1"] = (item,)
+    app.composer.set_text("new draft")
+    app.composer.handle_key(Key("left"))
+    caret = app.composer.cursor
+    app.event_queue.put(events.CancelledFollowupRecallEvent(followup=item))
+    app._drain_events()
+    assert app.composer.value == "new draft" and app.composer.cursor == caret
+    assert not app.state.pending_images
+    assert app.state.cancelled_followups["s1"] == (item,)
+    assert "Current draft kept" in app.status_line
+
+
+def test_cancelled_recall_validates_all_artifact_bytes_before_restoring_any(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hashlib
+
+    from voidcode.sdk.services import ArtifactPage, ArtifactReference
+    from voidcode.tui.operations import recall_cancelled_followup
+
+    _, _, client = _app()
+    first = ArtifactReference(hashlib.sha256(_PNG).hexdigest(), len(_PNG), "image/png")
+    second = ArtifactReference(hashlib.sha256(_PNG + b"expected").hexdigest(), len(_PNG) + len(b"expected"), "image/png")
+    item = events.CancelledFollowup("cid", "cancelled prompt", 2, (first, second))
+    calls = []
+
+    def read(sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
+        calls.append(sha256)
+        ref, data = (first, _PNG) if sha256 == first.sha256 else (second, _PNG + b"tampered")
+        return ArtifactPage(ref, offset, data, True)
+
+    monkeypatch.setattr(client, "read_artifact", read)
+    result = recall_cancelled_followup(client, item, session_id="s1", generation=1)
+    assert calls == [first.sha256, second.sha256]
+    assert result.error and "do not match" in result.error
+    assert result.images == ()
+
+
+def test_cancelled_recall_refuses_to_drop_explicit_step_cap() -> None:
+    from voidcode.tui.operations import recall_cancelled_followup
+
+    app, _, client = _app()
+    item = events.CancelledFollowup("cid", "uncapped would be wrong", 0, (), max_steps=7)
+    app.state.cancelled_followups["s1"] = (item,)
+    result = recall_cancelled_followup(client, item, session_id="s1", generation=1)
+    assert result.error and "step cap" in result.error
+    app._handle_input_bytes(b"\x1b[1;3A")
+    assert not app.composer.value and app._work.pending == 0

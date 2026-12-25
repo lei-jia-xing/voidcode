@@ -6,6 +6,7 @@ config operation and build the frame the event pump will apply.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import threading
@@ -22,7 +23,7 @@ from voidcode.capabilities.providers.dispatch import RegisteredProvider, provide
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
 from voidcode.config import CONFIG_FILE_NAME, ModelField, load_config, resolve_providers, update_model_section, update_tui_section
 from voidcode.sdk._client_protocol import SessionClient
-from voidcode.sdk.provider import ProviderExecutionError, ProviderTurnResult
+from voidcode.sdk.provider import ImageAttachment, ProviderExecutionError, ProviderTurnResult
 from voidcode.sdk.resources import (
     ResourceCompletionResult,
     ResourceContractError,
@@ -30,12 +31,15 @@ from voidcode.sdk.resources import (
     ResourceUnavailable,
     ResourceUnsupported,
 )
-from voidcode.sdk.services import QueryContractError, QueryUnavailable
+from voidcode.sdk.services import QueryContractError, QueryUnavailable, read_artifact_bytes
 from voidcode.sdk.transcript import TranscriptEntry
 from voidcode.sdk.views import PluginViewDescriptor
 
+from .attachments import MAX_IMAGE_BYTES, MAX_PENDING_IMAGES, MAX_TOTAL_IMAGE_BYTES, PendingAttachments, PendingImage
 from .events import (
     AbortToken,
+    CancelledFollowup,
+    CancelledFollowupRecallEvent,
     CommandInputReadyEvent,
     CompletionEvent,
     CompletionFailure,
@@ -498,6 +502,33 @@ def export_transcript(
         session_id=session_id,
         generation=generation,
     )
+
+
+def recall_cancelled_followup(
+    client: SessionClient, followup: CancelledFollowup, *, session_id: str, generation: int
+) -> CancelledFollowupRecallEvent:
+    """Prepare the entire recalled prompt and its original immutable images, or none."""
+    try:
+        if followup.max_steps is not None:
+            raise ValueError("Original follow-up used an explicit step cap; resend with that cap")
+        if len(followup.images) != followup.image_count:
+            raise ValueError("Original attachments unavailable; reattach them before resending the text")
+        if (
+            len(followup.images) > MAX_PENDING_IMAGES
+            or any(not 0 < ref.bytes <= MAX_IMAGE_BYTES for ref in followup.images)
+            or sum(ref.bytes for ref in followup.images) > MAX_TOTAL_IMAGE_BYTES
+        ):
+            raise ValueError("Original attachments exceed the composer limits")
+        pending = PendingAttachments()
+        for ref in followup.images:
+            raw = read_artifact_bytes(client, ref.sha256, max_bytes=ref.bytes)
+            if len(raw) != ref.bytes or hashlib.sha256(raw).hexdigest() != ref.sha256:
+                raise ValueError("Original attachment bytes do not match the retained reference")
+            attachment = ImageAttachment(ref.media_type, base64.b64encode(raw).decode("ascii"), ref.sha256)
+            pending.add(PendingImage.from_attachment(attachment))
+        return CancelledFollowupRecallEvent(followup=followup, images=pending.items, session_id=session_id, generation=generation)
+    except Exception as exc:
+        return CancelledFollowupRecallEvent(followup=followup, error=str(exc), session_id=session_id, generation=generation)
 
 
 def load_followups(client: SessionClient, *, session_id: str, generation: int) -> FollowupsLoadedEvent | FollowupsLoadFailedEvent:

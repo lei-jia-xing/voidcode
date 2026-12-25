@@ -222,5 +222,6 @@ class TuiState:
     suppressed_reload_revision: str | None = None
     session_cursors: dict[str, int] = field(default_factory=dict)
     session_histories: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    cancelled_followups: dict[str, tuple[events.CancelledFollowup, ...]] = field(default_factory=dict)
     welcomed_sessions: set[str] = field(default_factory=set)
     in_flight: set[str] = field(default_factory=set)

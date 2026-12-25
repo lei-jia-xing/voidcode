@@ -35,7 +35,7 @@ from voidcode.sdk.commands import (
 )
 from voidcode.sdk.provider import ImageAttachment
 from voidcode.sdk.resources import ResourceCompletionResult, ResourcePreview
-from voidcode.sdk.services import ArtifactPage
+from voidcode.sdk.services import ArtifactPage, ArtifactReference
 from voidcode.sdk.trace import SessionTraceReport
 from voidcode.sdk.views import PluginViewDescriptor
 
@@ -296,6 +296,25 @@ class RunStatusEvent(TuiEvent):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CancelDoneEvent(TuiEvent):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class CancelledFollowup:
+    """A durable cancelled submission, with references rather than image bytes."""
+
+    continuation_id: str
+    prompt: str
+    image_count: int
+    images: tuple[ArtifactReference, ...]
+    max_steps: int | None = None
+    recalled: bool = False
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CancelledFollowupRecallEvent(TuiEvent):
+    followup: CancelledFollowup
+    images: tuple[PendingImage, ...] = ()
+    error: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -604,6 +623,7 @@ type TuiFrame = (
     | RunStatusEvent
     | CancelDoneEvent
     | FollowupQueuedEvent
+    | CancelledFollowupRecallEvent
     | FollowupFailedEvent
     | ClipboardImageEvent
     | FollowupsLoadedEvent
