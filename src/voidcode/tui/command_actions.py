@@ -16,7 +16,7 @@ from voidcode.config import CONFIG_FILE_NAME
 from voidcode.sdk._client_common import CoreClientError
 from voidcode.sdk._client_protocol import ClientCapability
 from voidcode.sdk._client_run_models import RunSpec
-from voidcode.sdk.command_help import command_label
+from voidcode.sdk.command_help import command_label, command_usage
 from voidcode.sdk.commands import CommandDescriptor, SlashEntry
 from voidcode.sdk.json_values import own_json_object
 from voidcode.sdk.tools import ToolEffect
@@ -710,7 +710,17 @@ class CommandCoordinator:
                 )
                 return True
             path = command_label(cmd_desc)
-            app.terminal.commit_rows([app.styles.fg("error", f"{path} requires JSON arguments ({', '.join(required)}).")])
+            guidance = (
+                f"Usage: {command_usage(cmd_desc)}"
+                if isinstance(cmd_desc.entry, SlashEntry) and cmd_desc.entry.hint
+                else f"See /help {cmd_desc.name} for usage."
+            )
+            app.terminal.commit_rows(
+                [
+                    app.styles.fg("error", f"{path} requires JSON arguments ({', '.join(required)})."),
+                    app.styles.fg("dim", _safe(guidance)),
+                ]
+            )
             return False
         if not arg_str:
             arguments = {}
