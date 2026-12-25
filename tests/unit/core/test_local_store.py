@@ -95,8 +95,13 @@ def test_local_store_containment_copy_delete_and_gc(tmp_path: Path) -> None:
             collect_orphaned_local_dirs(local_root, live_session_ids={"sess-1"}, apply=True)
         assert dst_dir.is_dir()
 
-    delete_session_local_dir(local_root, "sess-1")
-    assert not src_dir.exists()
+    if local_store._local_gc_fd_supported():
+        delete_session_local_dir(local_root, "sess-1")
+        assert not src_dir.exists()
+    else:
+        with pytest.raises(OSError, match="Cannot safely remove"):
+            delete_session_local_dir(local_root, "sess-1")
+        assert src_dir.is_dir()
 
 
 class _Runtime(PluginRuntime):

@@ -127,7 +127,17 @@ def test_session_slash_controls_archive_browse_and_restore() -> None:
 
         def session_prune_plan(self, session_id: str) -> PrunePlan:
             assert session_id == self.row.session_id
-            return PrunePlan(session_id, 100, 1, 3, 320, (PruneBlocker(PruneBlockerKind.REWIND_SOURCE, "forked", session_id),))
+            return PrunePlan(
+                session_id,
+                100,
+                1,
+                3,
+                320,
+                (
+                    PruneBlocker(PruneBlockerKind.REWIND_SOURCE, "forked", session_id),
+                    PruneBlocker(PruneBlockerKind.UNSAFE_LOCAL_SCRATCH, None, None, "local", "linked root"),
+                ),
+            )
 
         def state_gc_plan(self, *, spool_age_days: int | None = None) -> StateGcPlan:
             return StateGcPlan((ArtifactGarbage("a" * 64, 2, 360),))
@@ -144,6 +154,8 @@ def test_session_slash_controls_archive_browse_and_restore() -> None:
     _settle(app)
     assert "Prune plan for s1" in _plain(terminal.committed)
     assert "rewind source · forked · s1" in _plain(terminal.committed)
+    assert "unsafe local scratch · local · linked root" in _plain(terminal.committed)
+    assert "Ready for the offline prune command." not in _plain(terminal.committed)
     assert app._dispatch_slash_command("/session unarchive s1")
     _settle(app)
     assert "Restored session branch s1" in _plain(terminal.committed)

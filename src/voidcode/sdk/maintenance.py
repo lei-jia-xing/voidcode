@@ -19,6 +19,7 @@ class PruneBlockerKind(StrEnum):
     CHILD_SESSION = "child_session"
     PERSISTED_REFERENCE = "persisted_reference"
     STATE_FILE_REFERENCE = "state_file_reference"
+    UNSAFE_LOCAL_SCRATCH = "unsafe_local_scratch"
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +28,7 @@ class PruneBlocker:
     session_id: str | None
     reference_id: str | None
     state_file: str | None = None
+    detail: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

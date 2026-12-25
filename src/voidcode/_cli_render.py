@@ -602,7 +602,9 @@ def render_session_mutation_human(action: str, payload: Mapping[str, object], *,
                 continue
             b_sess = _as_str(blocker.get("session_id")) or "—"
             b_ref = _as_str(blocker.get("reference_id")) or _as_str(blocker.get("state_file")) or "—"
-            lines.append(f"  - {_as_str(blocker.get('kind'))}: session={b_sess} ref={b_ref}")
+            detail = _as_str(blocker.get("detail"))
+            suffix = f" · {detail!r}" if detail else ""
+            lines.append(f"  - {_as_str(blocker.get('kind'))}: session={b_sess} ref={b_ref}{suffix}")
         return "\n".join(lines)
 
     sid = _as_str(payload.get("session_id") or payload.get("forked_session_id") or payload.get("source_session_id"))
@@ -662,7 +664,10 @@ def render_session_mutation_human(action: str, payload: Mapping[str, object], *,
         return "\n".join(lines)
 
     label = {"new": "Created", "archive": "Archived", "unarchive": "Restored", "prune": "Pruned"}.get(action, action.capitalize())
-    return f"{_badge('ok' if status != 'failed' else 'failed', color=color, label=label)} session {_cyan(sid, color=color)}"
+    text = f"{_badge('ok' if status != 'failed' else 'failed', color=color, label=label)} session {_cyan(sid, color=color)}"
+    if action == "prune" and (warning := _as_str(payload.get("scratch_cleanup_warning"))):
+        text += f"\n  {_badge('warn', color=color, label='Warning')} {warning}"
+    return text
 
 
 def render_state_usage_human(payload: Mapping[str, object], *, color: bool) -> str:

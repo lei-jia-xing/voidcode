@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 import shutil
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
@@ -55,9 +57,8 @@ def copy_session_local_dir(local_root: Path, source_session_id: str, target_sess
 
 def delete_session_local_dir(local_root: Path, session_id: str) -> None:
     """Remove a pruned or orphaned session's ``local/`` directory when present."""
-    target = session_local_dir(local_root, session_id, create=False)
-    if target.is_dir() and not target.is_symlink():
-        shutil.rmtree(target)
+    with prepare_session_local_cleanup(local_root, {session_id}) as cleanup:
+        cleanup.collect(apply=True)
 
 
 def _local_gc_fd_supported() -> bool:
@@ -65,6 +66,14 @@ def _local_gc_fd_supported() -> bool:
     return bool(
         getattr(os, "O_DIRECTORY", 0) and getattr(os, "O_NOFOLLOW", 0) and os.scandir in os.supports_fd and shutil.rmtree.avoids_symlink_attacks
     )
+
+
+def _local_gc_open_flags() -> int:
+    directory_flag = getattr(os, "O_DIRECTORY", 0)
+    nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+    if not directory_flag or not nofollow_flag:
+        raise OSError("Cannot safely remove local scratch without nonfollowing directory flags.")
+    return os.O_RDONLY | directory_flag | nofollow_flag
 
 
 def _same_directory(left: os.stat_result, right: os.stat_result) -> bool:
@@ -113,39 +122,104 @@ def _scratch_garbage(local_root: Path, name: str, *, descriptor: int | None = No
     return LocalScratchGarbage(name, files, size)
 
 
-def collect_orphaned_local_dirs(local_root: Path, *, live_session_ids: set[str], apply: bool) -> tuple[LocalScratchGarbage, ...]:
-    """Find or safely remove orphan scratch dirs; never follow linked roots or children."""
+@dataclass(frozen=True, slots=True)
+class LocalScratchCleanup:
+    """A snapshot of selected directory identities, valid while its context holds the fds."""
+
+    local_root: Path
+    parent_info: os.stat_result | None
+    root_info: os.stat_result | None
+    descriptor: int | None
+    candidates: tuple[tuple[str, os.stat_result], ...]
+
+    def _check_root(self) -> None:
+        if (
+            self.parent_info is None
+            or self.root_info is None
+            or not _same_directory(self.parent_info, self.local_root.parent.lstat())
+            or not _same_directory(self.root_info, self.local_root.lstat())
+        ):
+            raise OSError(f"local scratch root changed during garbage collection: {self.local_root}")
+
+    def collect(self, *, apply: bool) -> tuple[LocalScratchGarbage, ...]:
+        if not self.candidates:
+            return ()
+        self._check_root()
+        if self.descriptor is None:
+            # Preview is useful without a no-follow directory handle, but
+            # recursive removal must not rely on a check-then-follow path.
+            if apply:
+                raise OSError("Cannot safely remove orphan local scratch directories on this platform; no scratch files removed.")
+            garbage = tuple(_scratch_garbage(self.local_root, name) for name, _ in self.candidates)
+            self._check_root()
+            return garbage
+
+        flags = _local_gc_open_flags()
+        garbage: list[LocalScratchGarbage] = []
+        for name, scanned in self.candidates:
+            self._check_root()
+            child_fd = os.open(name, flags, dir_fd=self.descriptor)
+            try:
+                if not _same_directory(scanned, os.fstat(child_fd)) or not _same_directory(
+                    scanned, os.stat(name, dir_fd=self.descriptor, follow_symlinks=False)
+                ):
+                    raise OSError(f"orphan scratch directory changed during garbage collection: {name!r}")
+                item = _scratch_garbage(self.local_root, name, descriptor=child_fd)
+                self._check_root()
+                if not _same_directory(scanned, os.stat(name, dir_fd=self.descriptor, follow_symlinks=False)):
+                    raise OSError(f"orphan scratch directory changed during garbage collection: {name!r}")
+                if apply:
+                    # Count and clear only the same pinned original. Never
+                    # recursively delete a new object at the orphan name.
+                    _clear_orphan_contents(child_fd)
+                    if not _same_directory(scanned, os.stat(name, dir_fd=self.descriptor, follow_symlinks=False)):
+                        raise OSError(f"orphan scratch directory changed during garbage collection: {name!r}")
+                    os.rmdir(name, dir_fd=self.descriptor)
+                garbage.append(item)
+            finally:
+                os.close(child_fd)
+        return tuple(garbage)
+
+
+@contextmanager
+def _plan_local_cleanup(local_root: Path, *, selected: Callable[[str], bool], require_owned: bool) -> Generator[LocalScratchCleanup]:
+    """Select only the requested directories, pinning the workspace state root."""
+    empty = LocalScratchCleanup(local_root, None, None, None, ())
     try:
         parent_info = local_root.parent.lstat()
     except FileNotFoundError:
-        return ()
+        yield empty
+        return
     if not stat.S_ISDIR(parent_info.st_mode) or local_root.parent.is_junction():
         raise OSError(f"local scratch parent must be a regular directory: {local_root.parent}")
     try:
         root_info = local_root.lstat()
     except FileNotFoundError:
-        return ()
+        yield empty
+        return
     if not stat.S_ISDIR(root_info.st_mode) or local_root.is_junction():
         raise OSError(f"local scratch root must be a regular directory: {local_root}")
 
-    if not _local_gc_fd_supported():
-        # Preview is still useful without a no-follow directory handle, but
-        # recursive removal must not depend on a check-then-follow path.
-        orphaned = tuple(
-            entry.name
-            for entry in sorted(local_root.iterdir())
-            if entry.name not in live_session_ids and not entry.is_symlink() and not entry.is_junction() and entry.is_dir()
-        )
-        if not _same_directory(parent_info, local_root.parent.lstat()) or not _same_directory(root_info, local_root.lstat()):
-            raise OSError(f"local scratch root changed during garbage collection: {local_root}")
-        if apply and orphaned:
-            raise OSError("Cannot safely remove orphan local scratch directories on this platform; no scratch files removed.")
-        garbage = tuple(_scratch_garbage(local_root, name) for name in orphaned)
-        if not _same_directory(parent_info, local_root.parent.lstat()) or not _same_directory(root_info, local_root.lstat()):
-            raise OSError(f"local scratch root changed during garbage collection: {local_root}")
-        return garbage
+    def check_entry(name: str, info: os.stat_result, *, junction: bool = False) -> bool:
+        if stat.S_ISDIR(info.st_mode) and not junction:
+            return True
+        if require_owned:
+            raise OSError(f"local scratch entry must be a regular directory: {name!r}")
+        return False
 
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    if not _local_gc_fd_supported():
+        found: list[tuple[str, os.stat_result]] = []
+        for entry in sorted(local_root.iterdir()):
+            if selected(entry.name):
+                info = entry.lstat()
+                if check_entry(entry.name, info, junction=entry.is_junction()):
+                    found.append((entry.name, info))
+        if require_owned and found:
+            raise OSError("Cannot safely remove selected local scratch directories on this platform.")
+        yield LocalScratchCleanup(local_root, parent_info, root_info, None, tuple(found))
+        return
+
+    flags = _local_gc_open_flags()
     parent_fd = os.open(local_root.parent, flags)
     try:
         if not _same_directory(parent_info, os.fstat(parent_fd)):
@@ -155,38 +229,29 @@ def collect_orphaned_local_dirs(local_root: Path, *, live_session_ids: set[str],
             if not _same_directory(root_info, os.fstat(descriptor)):
                 raise OSError(f"local scratch root changed during garbage collection: {local_root}")
             with os.scandir(descriptor) as entries:
-                orphaned = sorted(
-                    (entry.name, info)
-                    for entry in entries
-                    if entry.name not in live_session_ids and stat.S_ISDIR((info := entry.stat(follow_symlinks=False)).st_mode)
+                candidates = tuple(
+                    sorted(
+                        (entry.name, info)
+                        for entry in entries
+                        if selected(entry.name) and check_entry(entry.name, (info := entry.stat(follow_symlinks=False)))
+                    )
                 )
-            garbage: list[LocalScratchGarbage] = []
-            for name, scanned in orphaned:
-                if not _same_directory(parent_info, local_root.parent.lstat()) or not _same_directory(root_info, local_root.lstat()):
-                    raise OSError(f"local scratch root changed during garbage collection: {local_root}")
-                child_fd = os.open(name, flags, dir_fd=descriptor)
-                try:
-                    if not _same_directory(scanned, os.fstat(child_fd)) or not _same_directory(
-                        scanned, os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-                    ):
-                        raise OSError(f"orphan scratch directory changed during garbage collection: {name}")
-                    item = _scratch_garbage(local_root, name, descriptor=child_fd)
-                    if not _same_directory(parent_info, local_root.parent.lstat()) or not _same_directory(root_info, local_root.lstat()):
-                        raise OSError(f"local scratch root changed during garbage collection: {local_root}")
-                    if not _same_directory(scanned, os.stat(name, dir_fd=descriptor, follow_symlinks=False)):
-                        raise OSError(f"orphan scratch directory changed during garbage collection: {name}")
-                    if apply:
-                        # Count and clear only the same pinned original. Never
-                        # recursively delete a new object at the orphan name.
-                        _clear_orphan_contents(child_fd)
-                        if not _same_directory(scanned, os.stat(name, dir_fd=descriptor, follow_symlinks=False)):
-                            raise OSError(f"orphan scratch directory changed during garbage collection: {name}")
-                        os.rmdir(name, dir_fd=descriptor)
-                    garbage.append(item)
-                finally:
-                    os.close(child_fd)
-            return tuple(garbage)
+            yield LocalScratchCleanup(local_root, parent_info, root_info, descriptor, candidates)
         finally:
             os.close(descriptor)
     finally:
         os.close(parent_fd)
+
+
+def collect_orphaned_local_dirs(local_root: Path, *, live_session_ids: set[str], apply: bool) -> tuple[LocalScratchGarbage, ...]:
+    """Find or safely remove orphan scratch dirs; never follow linked roots or children."""
+    with _plan_local_cleanup(local_root, selected=lambda name: name not in live_session_ids, require_owned=False) as cleanup:
+        return cleanup.collect(apply=apply)
+
+
+@contextmanager
+def prepare_session_local_cleanup(local_root: Path, session_ids: set[str]) -> Generator[LocalScratchCleanup]:
+    """Prepare cleanup for exact session IDs; refuse unsafe targeted entries before history mutation."""
+    selected = {validated_session_id(session_id) for session_id in session_ids}
+    with _plan_local_cleanup(local_root, selected=selected.__contains__, require_owned=True) as cleanup:
+        yield cleanup
