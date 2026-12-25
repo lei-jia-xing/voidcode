@@ -374,20 +374,19 @@ def _change_session_archive(
 
 
 def _resolve_run_prompt(raw: str | None) -> str:
-    """Resolve explicit prompt, '-' stdin sentinel, or implicit piped stdin."""
-    if raw == "-":
-        text = sys.stdin.read()
-        if not text.strip():
-            raise ValueError("stdin prompt must not be empty when PROMPT is '-'")
-        return text
-    if raw is None:
-        if sys.stdin.isatty():
-            raise ValueError("PROMPT is required (pass a prompt argument, '-' or pipe UTF-8 text to stdin)")
-        text = sys.stdin.read()
-        if not text.strip():
-            raise ValueError("stdin prompt must not be empty when PROMPT is omitted")
-        return text
-    return raw
+    if raw is not None and raw != "-":
+        if sys.stdin is None or sys.stdin.isatty() or not sys.stdin.readable():
+            return raw
+        context = sys.stdin.read()
+        return f"{raw}\n\n{context}" if context else raw
+
+    if raw is None and sys.stdin.isatty():
+        raise ValueError("PROMPT is required (pass a prompt argument, '-' or pipe UTF-8 text to stdin)")
+    text = sys.stdin.read()
+    if not text.strip():
+        source = "omitted" if raw is None else "'-'"
+        raise ValueError(f"stdin prompt must not be empty when PROMPT is {source}")
+    return text
 
 
 def _load_cli_images(image_paths: Sequence[str]) -> tuple[ImageAttachment, ...]:
@@ -913,7 +912,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
     err_color = should_colorize(sys.stderr, mode=mode)
 
     if args.command == "run":
-        prompt = _resolve_run_prompt(args.prompt)
+        prompt = args.prompt
         images: tuple[ImageAttachment, ...] = tuple(getattr(args, "images_loaded", ()))
         target_session_id: str | None = args.session_id
         if getattr(args, "continue_latest", False):

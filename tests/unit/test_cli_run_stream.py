@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from io import StringIO
 from pathlib import Path
@@ -72,6 +73,34 @@ def test_run_dash_reads_utf8_prompt_from_stdin(tmp_path: Path, monkeypatch: pyte
     assert payload["status"] == "completed"
     assert payload["output"] == "stdin ok"
     assert seen_prompts == ["first line\n你好 voidcode\n"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "stdin", "expected"),
+    [
+        (["review this diff"], "  代码\n+changed\n", "review this diff\n\n  代码\n+changed\n"),
+        (["instruction only"], "", "instruction only"),
+        (["-"], "-", "-"),
+        ([], "  unchanged\n", "  unchanged\n"),
+    ],
+)
+def test_run_sends_argument_and_redirected_input_to_provider(tmp_path: Path, arguments: list[str], stdin: str, expected: str) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with loopback_server([openai_response(message={"role": "assistant", "content": "OK"}, finish="stop")]) as server:
+        _write_loopback_config(workspace, server.server_port)
+        result = subprocess.run(
+            [sys.executable, "-m", "voidcode", "-C", str(workspace), "--state-dir", str(tmp_path / "state"), "run", *arguments],
+            input=stdin,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+        )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    [request] = server.requests
+    messages = request["messages"]
+    assert isinstance(messages, list)
+    assert [message["content"] for message in messages if message["role"] == "user"] == [expected]
 
 
 def test_run_stream_jsonl_streams_events_and_continues_without_replaying_old_events(
