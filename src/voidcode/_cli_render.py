@@ -8,9 +8,10 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Literal, TextIO
+from typing import TYPE_CHECKING, Literal, TextIO
 
-from voidcode.sdk._ask_models import AskMultiSelect, AskRequest
+if TYPE_CHECKING:
+    from voidcode.sdk._ask_models import AskRequest
 
 type OutputPreference = Literal["auto", "text", "json"]
 type CliOutputMode = Literal["text", "json"]
@@ -251,6 +252,8 @@ def _ask_request(envelope: Mapping[str, object]) -> AskRequest | None:
     request = _as_mapping(envelope.get("request"))
     if request is None:
         return None
+    from voidcode.sdk._ask_models import AskRequest
+
     try:
         return AskRequest.from_payload(request)
     except TypeError, ValueError:
@@ -258,6 +261,8 @@ def _ask_request(envelope: Mapping[str, object]) -> AskRequest | None:
 
 
 def _ask_question_lines(request: AskRequest) -> list[str]:
+    from voidcode.sdk._ask_models import AskMultiSelect
+
     lines = [f"Question: {_ask_text(request.title)}"]
     if request.timeout_ms is not None:
         lines.append(f"  Time limit: {request.timeout_ms} ms from request")
