@@ -294,7 +294,9 @@ def _handle_model_choices_loaded(app: CoreTuiApp, frame: ModelChoicesLoadedEvent
         return
     if frame.error is None and frame.models:
         current = model_segment(app.state.upgrade.model if app.state.upgrade is not None else None)
-        frame.picker.populate(frame.models, current=current)
+        frame.picker.populate(frame.models, current=current, partial=frame.warning is not None)
+        if frame.warning:
+            rows.extend(prefixed_rows("Model catalog incomplete:", frame.warning, app.styles, slot="warning"))
         return
     if frame.error is not None:
         rows.extend(prefixed_rows("Cannot load model catalog:", frame.error, app.styles, slot="error"))

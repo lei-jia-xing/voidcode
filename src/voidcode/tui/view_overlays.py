@@ -452,9 +452,9 @@ class InteractiveModelPicker(InteractiveChoices):
         self.is_loading = True
         super().__init__(ChoicesViewData(options=(), action="tui.select_model"), revision_id=revision_id, title="Choose a model")
 
-    def populate(self, models: tuple[str, ...], *, current: str) -> None:
+    def populate(self, models: tuple[str, ...], *, current: str, partial: bool = False) -> None:
         self.is_loading = False
-        self.title = "Choose a model"
+        self.title = "Choose a model · partial catalog" if partial else "Choose a model"
         options = tuple(ChoiceOption(id=model, label=f"{model} [current]" if model == current else model) for model in models)
         self.update_view(replace(self.view, options=options))
         if not self.filter and current in models:
