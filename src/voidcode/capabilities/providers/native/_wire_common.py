@@ -21,7 +21,7 @@ from typing import Literal, Protocol
 from voidcode.sdk.provider import ProviderDoneReason, ProviderExecutionError, ProviderStreamEvent, ProviderTokenUsage, ProviderTurnRequest
 
 type ProviderErrorSource = Literal["api", "stream", "model_listing"]
-type _StreamPumpKind = Literal["item", "done", "error"]
+type _StreamPumpKind = Literal["opened", "item", "done", "error"]
 
 # A declared request header may name the conversation with ``{session_id}``. The
 # transport -- and therefore its SDK client -- is cached across turns, so a value
@@ -173,7 +173,7 @@ def abort_signal_cancelled(request: object) -> bool:
 
 
 def iter_stream_with_timeout(
-    stream: Iterator[object],
+    open_stream: Callable[[], Iterator[object]],
     *,
     timeout_seconds: float,
     provider_name: str,
@@ -181,11 +181,14 @@ def iter_stream_with_timeout(
     first_event_timeout_seconds: float | None = None,
     aborted: Callable[[], bool] | None = None,
 ) -> Generator[object]:
-    """Pull ``stream`` on a worker thread, failing when a chunk stalls.
+    """Acquire and pull the SDK stream on one worker, failing when it stalls.
 
-    The SDK stream is consumed off-thread so a chunk that never arrives cannot
-    block the caller. The queue enforces the deadline while polling cancellation
-    every 50ms when an abort callback is supplied.
+    Waiting for response headers is also blocking I/O. The SDK stream must be
+    acquired off-thread, not just iterated there, so neither can block the
+    caller. The queue polls cancellation every 50ms even before headers
+    arrive. The acquisition deadline remains owned by the SDK; the existing
+    first-event timer starts once the stream is acquired, so opening does not
+    trigger an extra retry while an SDK request is still in flight.
     ``first_event_timeout_seconds`` bounds the wait for the *first* chunk
     separately from the idle timeout between chunks (OMP arms both at 300s,
     ``utils/idle-iterator.ts``); it defaults to ``timeout_seconds`` and is
@@ -211,6 +214,8 @@ def iter_stream_with_timeout(
     first_event_budget = max(first_event_timeout_seconds or 0.0, timeout_seconds)
     queue: Queue[tuple[_StreamPumpKind, object]] = Queue(maxsize=1)
     stop_event = Event()
+    stream_lock = Lock()
+    stream: Iterator[object] | None = None
 
     def enqueue(kind: _StreamPumpKind, value: object) -> None:
         while not stop_event.is_set():
@@ -220,34 +225,56 @@ def iter_stream_with_timeout(
             except Full:
                 continue
 
+    def close_stream() -> None:
+        nonlocal stream
+        with stream_lock:
+            if stream is None:
+                return
+            closer = getattr(stream, "close", None)
+            if callable(closer):
+                try:
+                    closer()
+                except Exception:
+                    # A generator may still be executing on the worker. Its
+                    # finally will retry once that read unwinds.
+                    return
+            stream = None
+
     def pull() -> None:
+        nonlocal stream
         try:
-            for item in stream:
+            if stop_event.is_set() or (aborted is not None and aborted()):
+                return
+            opened = open_stream()
+            with stream_lock:
+                stream = opened
+            # If the caller stopped waiting while the SDK was opening, close
+            # the eventual response without consuming even its first event.
+            if stop_event.is_set():
+                return
+            enqueue("opened", None)
+            if stop_event.is_set():
+                return
+            for item in opened:
                 if stop_event.is_set():
                     return
                 enqueue("item", item)
             enqueue("done", None)
         except BaseException as exc:
             enqueue("error", exc)
-
-    def close_stream() -> None:
-        closer = getattr(stream, "close", None)
-        if not callable(closer):
-            return
-        try:
-            closer()
-        except Exception:
-            return
+        finally:
+            close_stream()
 
     thread = Thread(target=pull, name=f"voidcode-{provider_name}-stream", daemon=True)
     thread.start()
     seen_first_event = False
-    deadline = monotonic() + first_event_budget
+    deadline: float | None = None
     try:
         while True:
-            remaining = max(0.0, deadline - monotonic())
+            remaining = None if deadline is None else max(0.0, deadline - monotonic())
+            wait = remaining if aborted is None else min(remaining, 0.05) if remaining is not None else 0.05
             try:
-                kind, value = queue.get(timeout=min(remaining, 0.05) if aborted is not None else remaining)
+                kind, value = queue.get(timeout=wait)
             except Empty as exc:
                 if aborted is not None and aborted():
                     raise ProviderExecutionError(
@@ -257,7 +284,7 @@ def iter_stream_with_timeout(
                         message="provider stream cancelled while waiting for a chunk",
                         retryable=False,
                     ) from exc
-                if monotonic() < deadline:
+                if deadline is None or monotonic() < deadline:
                     continue
                 raise ProviderExecutionError(
                     kind="transient_failure",
@@ -266,19 +293,22 @@ def iter_stream_with_timeout(
                     message=("provider stream first-event timeout exceeded" if not seen_first_event else "provider stream chunk timeout exceeded"),
                     retryable=True,
                 ) from exc
+            # Caller intent also wins when a chunk or terminal result arrived
+            # at the same time as cancellation.
+            if aborted is not None and aborted():
+                raise ProviderExecutionError(
+                    kind="cancelled",
+                    provider_name=provider_name,
+                    model_name=model_name,
+                    message="provider stream cancelled while waiting for a chunk",
+                    retryable=False,
+                )
+            if kind == "opened":
+                deadline = monotonic() + first_event_budget
+                continue
             if kind == "done":
                 return
             if kind == "error":
-                # The HTTP transport can time out before our queue does. The
-                # same caller intent must win regardless of which clock fires.
-                if isinstance(value, Exception) and aborted is not None and aborted():
-                    raise ProviderExecutionError(
-                        kind="cancelled",
-                        provider_name=provider_name,
-                        model_name=model_name,
-                        message="provider stream cancelled while waiting for a chunk",
-                        retryable=False,
-                    ) from value
                 if isinstance(value, BaseException):
                     raise value
                 raise RuntimeError(f"provider stream error: {value!r}")

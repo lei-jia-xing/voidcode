@@ -214,11 +214,13 @@ class ComposerRendering:
 
     def completion_rows(self: Composer, *, max_rows: int = 6) -> Sequence[str]:
         """Aligned borderless popup rows above the composer (chrome only, never committed)."""
+        notice = escape_terminal_controls(self.completion_notice).strip()
         if not self._completion:
-            return []
+            return [clamp_row(self._styles.fg("dim", notice), self._width)] if notice and max_rows > 0 else []
         preview_text = escape_terminal_controls(self.completion_preview).strip()
-        show_preview = bool(preview_text) and max_rows >= 2
-        candidate_limit = max(1, max_rows - (1 if show_preview else 0))
+        show_notice = bool(notice) and max_rows >= 2
+        show_preview = bool(preview_text) and max_rows >= 2 + show_notice
+        candidate_limit = max(1, max_rows - show_notice - show_preview)
         rows: list[str] = []
         start = max(0, self._completion_index - candidate_limit + 1)
         end = min(len(self._completion), start + candidate_limit)
@@ -244,6 +246,8 @@ class ComposerRendering:
                 prefix = "    "
                 body = self._styles.fg("text", label) + (self._styles.fg("dim", gap + description) if description else "")
                 rows.append(prefix + body)
+        if show_notice:
+            rows.append(self._styles.fg("dim", notice))
         if show_preview:
             rows.append(self._styles.fg("dim", "  " + preview_text))
         return [clamp_row(row, self._width) for row in rows]

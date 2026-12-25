@@ -204,18 +204,20 @@ def search_sessions(
     )
 
 
-def change_session_archive(client: SessionClient, target: str, *, archived: bool, session_id: str, generation: int) -> NoticeEvent:
+def change_session_archive(client: SessionClient, target: str | None, *, archived: bool, session_id: str, generation: int) -> NoticeEvent:
     try:
-        row = client.set_session_archived(target, archived=archived)
+        target_id = client.resolve_session(target).session_id if target is not None else session_id
+        row = client.set_session_archived(target_id, archived=archived)
     except Exception as exc:
         return NoticeEvent(text=str(exc), tone="error", session_id=session_id, generation=generation)
     verb = "Archived" if row.archived_at is not None else "Restored"
     return NoticeEvent(text=f"{verb} session branch {row.session_id}", session_id=session_id, generation=generation)
 
 
-def inspect_session_prune(client: SessionClient, target: str, *, session_id: str, generation: int) -> tuple[NoticeEvent, ...]:
+def inspect_session_prune(client: SessionClient, target: str | None, *, session_id: str, generation: int) -> tuple[NoticeEvent, ...]:
     try:
-        plan = client.session_prune_plan(target)
+        target_id = client.resolve_session(target).session_id if target is not None else session_id
+        plan = client.session_prune_plan(target_id)
     except Exception as exc:
         return (NoticeEvent(text=str(exc), tone="error", session_id=session_id, generation=generation),)
     summary = f"Prune plan for {plan.session_id}: {plan.session_count} session(s), {plan.event_count} event(s)"
