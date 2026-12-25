@@ -56,6 +56,7 @@ PROVIDER_NAME = "__PROVIDER_NAME__"
 
 
 class _FixtureProvider:
+    configuration_mode = "workspace"
     name = PROVIDER_NAME
 
     def __init__(self, config: Mapping[str, object]) -> None:

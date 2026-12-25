@@ -112,6 +112,7 @@ def test_non_streamable_provider_falls_back_to_propose_turn(tmp_path: Path, done
         "from voidcode.sdk.plugin import Plugin\n"
         "from voidcode.sdk.provider import ProviderTurnResult\n"
         "class PlainProvider:\n"
+        "    configuration_mode = 'workspace'\n"
         "    name = 'plain'\n"
         "    def propose_turn(self, request):\n"
         f"        return ProviderTurnResult(output='plain answer', tool_calls=(), done_reason={done_reason!r})\n"
@@ -165,13 +166,15 @@ def test_non_streamable_provider_stream_is_unsupported_feature(tmp_path: Path) -
     source = tmp_path / "plugin"
     source.mkdir(parents=True, exist_ok=True)
     (source / "__init__.py").write_text(
-        "from voidcode.sdk.plugin import Plugin\n"
-        "class PlainProvider:\n"
-        "    name = 'plain'\n"
-        "    def propose_turn(self, request):\n"
-        "        raise AssertionError('unreachable')\n"
-        "def create_plugin(config=None):\n"
-        "    return Plugin(providers=(PlainProvider(),))\n",
+        """from voidcode.sdk.plugin import Plugin
+class PlainProvider:
+    configuration_mode = "workspace"
+    name = 'plain'
+    def propose_turn(self, request):
+        raise AssertionError('unreachable')
+def create_plugin(config=None):
+    return Plugin(providers=(PlainProvider(),))
+""",
         encoding="utf-8",
     )
     workspace = tmp_path / "workspace"

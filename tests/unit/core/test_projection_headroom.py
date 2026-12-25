@@ -68,6 +68,7 @@ def _read_json(path):
 
 
 class _PlainProvider:
+    configuration_mode = "workspace"
     name = "headroom"
 
     def __init__(self, evidence, script):

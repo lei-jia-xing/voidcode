@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import sys
 from pathlib import Path
+from typing import ClassVar
 
 from tests.fixtures.core_factory import open_core_for_test
 from voidcode.bootstrap import open_core
@@ -16,11 +17,13 @@ from voidcode.sdk import (
     ProviderTurnResult,
     ToolCall,
 )
-from voidcode.sdk.provider import TurnProvider
+from voidcode.sdk.provider import ProviderConfigurationMode, TurnProvider
 
 
 class _RecordingProvider(TurnProvider):
     """In-process provider recording every dispatched ProviderTurnRequest for prefix-stability checks."""
+
+    configuration_mode: ClassVar[ProviderConfigurationMode] = "workspace"
 
     def __init__(self, script: list[ProviderTurnResult]) -> None:
         self._script = list(script)
@@ -55,14 +58,14 @@ def _write_recording_plugin(root: Path, plugin_id: str = "mock_provider") -> Pat
     pkg = root / plugin_id
     pkg.mkdir(parents=True, exist_ok=True)
     (pkg / "__init__.py").write_text(
-        """\
-from voidcode.sdk import Plugin, ProviderTurnRequest, ProviderTurnResult, ToolCall
+        """from voidcode.sdk import Plugin, ProviderTurnRequest, ProviderTurnResult, ToolCall
 
 REQUESTS: list[ProviderTurnRequest] = []
 RESPONSES: list[ProviderTurnResult] = []
 
 
 class _Provider:
+    configuration_mode = "workspace"
     name = "mock"
 
     def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult:

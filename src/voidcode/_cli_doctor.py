@@ -66,6 +66,7 @@ def _check_config(workspace: Path) -> tuple[Config | None, dict[str, object]]:
 
 def _check_credentials(workspace: Path, cfg: Config | None) -> dict[str, object]:
     from ._cli_commands import _auth_store, _inspect_provider_credential
+    from .bootstrap import bundled_sources, discover_plugin_entries, merged_entries
     from .capabilities.providers.native.credentials import AuthStoreError
     from .capabilities.providers.registry import PROVIDER_TABLE_BY_ID
     from .config import resolve_providers
@@ -81,6 +82,7 @@ def _check_credentials(workspace: Path, cfg: Config | None) -> dict[str, object]
             hint="Fix or remove the corrupted credential store entry before authenticating.",
         )
 
+    native_enabled = False
     if cfg is not None:
         try:
             resolve_providers(cfg, use_environment=True, discover=True, stored_credentials=stored_map)
@@ -96,14 +98,33 @@ def _check_credentials(workspace: Path, cfg: Config | None) -> dict[str, object]
             targets.append(("model.model", cfg.model.model))
         for role, role_target in cfg.model.roles.as_mapping().items():
             targets.append((f"model.roles.{role}", role_target))
+        try:
+            discovered = discover_plugin_entries(workspace)
+        except OSError, ValueError:
+            # A separate doctor check describes invalid source discovery.
+            discovered = {}
+        entries = merged_entries(cfg, bundled_sources(), discovered)
+        native_entry = entries.get("providers")
+        native_enabled = native_entry is not None and native_entry.enabled and native_entry.path is None
+        external_plugins = any(entry.enabled and entry.path is not None for entry in entries.values())
+        if not external_plugins:
+            unregistered = sorted(name for name in cfg.providers if not (native_enabled and name in PROVIDER_TABLE_BY_ID))
+            if unregistered:
+                return _check_entry(
+                    "credentials",
+                    "error",
+                    f"configured provider {unregistered[0]!r} has no known registration",
+                    hint="Enable a plugin that registers this provider, or remove its configuration.",
+                )
         for field_name, target in targets:
             target_provider = target.partition("/")[0]
-            if target_provider not in PROVIDER_TABLE_BY_ID and target_provider not in cfg.providers:
+            builtin = native_enabled and target_provider in PROVIDER_TABLE_BY_ID
+            if not builtin and target_provider not in cfg.providers and not external_plugins:
                 return _check_entry(
                     "credentials",
                     "error",
                     f"{field_name} references unknown provider {target_provider!r}",
-                    hint=f"Use a built-in provider id or define [providers.{target_provider}] with base_url in voidcode.toml.",
+                    hint="Use a built-in provider id or configure a plugin that registers the custom provider.",
                 )
 
     stored_count = len(stored_map)
@@ -117,6 +138,13 @@ def _check_credentials(workspace: Path, cfg: Config | None) -> dict[str, object]
         )
 
     provider_id = configured_model.partition("/")[0]
+    if not native_enabled or provider_id not in PROVIDER_TABLE_BY_ID:
+        return _check_entry(
+            "credentials",
+            "warn",
+            f"custom provider {provider_id!r} readiness is not verified offline",
+            hint="Provider registration and its declared configuration requirements are checked at actual admission.",
+        )
     code, payload = _inspect_provider_credential(
         workspace,
         provider_id,

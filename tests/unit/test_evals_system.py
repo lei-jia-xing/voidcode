@@ -198,8 +198,7 @@ def _write_audit_provider_plugin(root: Path) -> Path:
     pkg = root / "eval_audit_provider"
     pkg.mkdir(parents=True, exist_ok=True)
     (pkg / "__init__.py").write_text(
-        """\
-from pathlib import Path
+        """from pathlib import Path
 
 from voidcode.sdk import Plugin, ProviderTokenUsage, ProviderTurnRequest, ProviderTurnResult, ToolCall
 
@@ -207,6 +206,7 @@ _DRIFT_DONE = False
 
 
 class _AuditProvider:
+    configuration_mode = "workspace"
     name = "eval_audit"
 
     def __init__(self) -> None:

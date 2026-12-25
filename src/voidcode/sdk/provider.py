@@ -11,10 +11,10 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
-from typing import Literal, Protocol, runtime_checkable
+from typing import ClassVar, Literal, Protocol, runtime_checkable
 
 from .json_values import decode_payload, own_json_object
 from .services.common import (
@@ -31,9 +31,14 @@ from .services.common import (
 )
 from .tools import ToolCall, ToolDefinition
 
-type ProviderStreamEventKind = Literal["delta", "tool_call_start", "tool_call_delta", "tool_call_end", "error", "done"]
-type ProviderStreamChannel = Literal["text", "tool", "reasoning", "error"]
+type ProviderDeltaChannel = Literal["text", "reasoning"]
 type ProviderCacheRetention = Literal["none", "short", "long"]
+type ProviderConfigurationMode = Literal["workspace", "independent"]
+"""Whether an admitted provider needs a root providers entry or manages itself.
+
+Independent providers still implement any actual authentication needed by their
+own adapter. This does not waive the Core's tool policy, or native credentials.
+"""
 # Provider-native finish reasons are preserved at the adapter boundary.
 # ``unknown`` means the upstream omitted or used an unrecognized reason.
 type ProviderDoneReason = Literal[
@@ -48,6 +53,9 @@ type ProviderDoneReason = Literal[
     "unknown",
     "completed",
 ]
+_DONE_REASONS = frozenset(
+    {"stop", "tool_calls", "length", "content_filter", "function_call", "pause_turn", "cancelled", "error", "unknown", "completed"}
+)
 type ProviderErrorKind = Literal[
     "missing_auth",
     "invalid_model",
@@ -210,7 +218,27 @@ class ProviderTurnResult:
     # ``tool_calls`` reason requires at least one call.
     done_reason: ProviderDoneReason = "completed"
     finish_reason_reported: bool = False
-    metadata: dict[str, object] | None = None
+    metadata: Mapping[str, object] | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tool_calls, tuple):
+            object.__setattr__(self, "tool_calls", tuple(self.tool_calls))
+        if any(not isinstance(call, ToolCall) for call in self.tool_calls):
+            raise ValueError("provider result tool_calls must contain ToolCall values")
+        for call in self.tool_calls:
+            if not isinstance(call.tool_name, str):
+                raise ValueError("provider result tool call name must be text")
+            if call.tool_call_id is not None and not isinstance(call.tool_call_id, str):
+                raise ValueError("provider result tool call id must be text or None")
+        if self.output is not None and not isinstance(self.output, str):
+            raise ValueError("provider result output must be text or None")
+        if self.reasoning is not None and not isinstance(self.reasoning, str):
+            raise ValueError("provider result reasoning must be text or None")
+        if self.usage is not None and not isinstance(self.usage, ProviderTokenUsage):
+            raise ValueError("provider result usage must be ProviderTokenUsage or None")
+        _validate_done(self.done_reason, self.finish_reason_reported)
+        if self.metadata is not None:
+            object.__setattr__(self, "metadata", _owned_metadata(self.metadata))
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,26 +389,121 @@ def subscribe_abort(signal: ProviderAbortSignal | None, callback: Callable[[], N
     return lambda: None
 
 
+def _owned_metadata(metadata: Mapping[str, object]) -> Mapping[str, object]:
+    if not isinstance(metadata, Mapping):
+        raise ValueError("provider metadata must be a JSON object")
+    return own_json_object(metadata)
+
+
+def _validate_done(reason: ProviderDoneReason, reported: bool) -> None:
+    if not isinstance(reason, str) or reason not in _DONE_REASONS:
+        raise ValueError("provider done_reason is not a recognized terminal reason")
+    if type(reported) is not bool:
+        raise ValueError("provider finish_reason_reported must be a boolean")
+
+
+def _validate_tool_event(ordinal: int, *, tool_call_id: str | None = None, tool_name: str | None = None) -> None:
+    if type(ordinal) is not int or ordinal < 0:
+        raise ValueError("provider stream requires a non-negative tool call ordinal")
+    if tool_call_id is not None and (not isinstance(tool_call_id, str) or not tool_call_id):
+        raise ValueError("provider stream tool call id was malformed")
+    if tool_name is not None and (not isinstance(tool_name, str) or not tool_name):
+        raise ValueError("provider stream tool call name was malformed")
+
+
 @dataclass(frozen=True, slots=True)
-class ProviderStreamEvent:
-    kind: ProviderStreamEventKind
-    channel: ProviderStreamChannel = "text"
-    text: str | None = None
-    metadata: dict[str, object] | None = None
-    error: str | None = None
-    error_kind: ProviderErrorKind | None = None
-    done_reason: ProviderDoneReason | None = None
-    usage: ProviderTokenUsage | None = None
-    # Every call has a stable ordinal. Only tool_call_end supplies the complete
-    # name, identity and parsed arguments used for execution.
+class ProviderDelta:
+    """An observational text or reasoning fragment, never executable work."""
+
+    kind: ClassVar[Literal["delta"]] = "delta"
+    text: str
+    channel: ProviderDeltaChannel = "text"
+    metadata: Mapping[str, object] | None = None
+
+    def __post_init__(self) -> None:
+        if self.channel not in ("text", "reasoning") or not isinstance(self.text, str):
+            raise ValueError("provider stream delta requires text on the text or reasoning channel")
+        if self.metadata is not None:
+            object.__setattr__(self, "metadata", _owned_metadata(self.metadata))
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderToolCallStarted:
+    """An in-flight tool call; native identity/name may not have arrived yet."""
+
+    kind: ClassVar[Literal["tool_call_start"]] = "tool_call_start"
+    ordinal: int
     tool_call_id: str | None = None
     tool_name: str | None = None
-    arguments_delta: str | None = None
-    tool_call_ordinal: int | None = None
+
+    def __post_init__(self) -> None:
+        _validate_tool_event(self.ordinal, tool_call_id=self.tool_call_id, tool_name=self.tool_name)
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderToolCallDelta:
+    """An observational argument fragment; only the completed call can execute."""
+
+    kind: ClassVar[Literal["tool_call_delta"]] = "tool_call_delta"
+    ordinal: int
+    arguments_delta: str
     fragment_ordinal: int | None = None
-    parsed_arguments: dict[str, object] | None = None
-    retryable: bool | None = None
-    retry_after: float | None = None
+    tool_call_id: str | None = None
+    tool_name: str | None = None
+
+    def __post_init__(self) -> None:
+        _validate_tool_event(self.ordinal, tool_call_id=self.tool_call_id, tool_name=self.tool_name)
+        if not isinstance(self.arguments_delta, str):
+            raise ValueError("provider stream tool call arguments fragment must be text")
+        if self.fragment_ordinal is not None and (type(self.fragment_ordinal) is not int or self.fragment_ordinal < 0):
+            raise ValueError("provider stream tool call fragment ordinal must be a non-negative integer")
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderToolCallCompleted:
+    """The authoritative parsed native call, identified by a stable ordinal."""
+
+    kind: ClassVar[Literal["tool_call_end"]] = "tool_call_end"
+    ordinal: int
+    call: ToolCall
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.call, ToolCall) or not self.call.tool_name or not self.call.tool_call_id:
+            raise ValueError("provider stream ended with an incomplete tool call")
+        _validate_tool_event(self.ordinal, tool_call_id=self.call.tool_call_id, tool_name=self.call.tool_name)
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderDone:
+    """The single terminal stream receipt, separate from observational deltas.
+
+    A stream failure is raised as ProviderExecutionError, never another done event.
+    """
+
+    kind: ClassVar[Literal["done"]] = "done"
+    done_reason: ProviderDoneReason = "completed"
+    usage: ProviderTokenUsage | None = None
+    finish_reason_reported: bool = False
+    metadata: Mapping[str, object] | None = None
+
+    def __post_init__(self) -> None:
+        _validate_done(self.done_reason, self.finish_reason_reported)
+        if self.usage is not None and not isinstance(self.usage, ProviderTokenUsage):
+            raise ValueError("provider stream usage must be ProviderTokenUsage or None")
+        if self.metadata is not None:
+            object.__setattr__(self, "metadata", _owned_metadata(self.metadata))
+
+
+type ProviderStreamEvent = ProviderDelta | ProviderToolCallStarted | ProviderToolCallDelta | ProviderToolCallCompleted | ProviderDone
+
+
+def provider_event_has_output(event: ProviderStreamEvent) -> bool:
+    """The first-byte boundary shared by observers and retry policy."""
+    if isinstance(event, ProviderDelta):
+        return bool(event.text)
+    if isinstance(event, ProviderToolCallDelta):
+        return bool(event.arguments_delta)
+    return isinstance(event, ProviderToolCallCompleted)
 
 
 @dataclass(slots=True, eq=False)
@@ -408,10 +531,93 @@ class ProviderExecutionError(ValueError):
         return f"{prefix}: {self.message}" if self.message else prefix
 
 
+def provider_result_issue(result: ProviderTurnResult) -> str | None:
+    """Check settlement invariants without changing durable historical decoding.
+
+    A structurally valid but contradictory model turn can still be retained as
+    failed-turn evidence by the Core. A standalone provider author can call
+    the same pure check before returning a result.
+    """
+    if any(not call.tool_name for call in result.tool_calls):
+        return "provider returned a tool call with no name"
+    ids = [call.tool_call_id for call in result.tool_calls]
+    if any(not identity for identity in ids) or len(ids) != len(set(ids)):
+        return "provider returned missing/duplicate native call identities"
+    if result.done_reason not in {"stop", "tool_calls", "completed", "pause_turn"}:
+        return f"provider did not complete its turn: {result.done_reason}"
+    if result.done_reason == "tool_calls" and not result.tool_calls:
+        return "provider indicated tool calls but returned none"
+    return None
+
+
+def collect_provider_stream(
+    events: Iterable[ProviderStreamEvent],
+    *,
+    provider_name: str,
+    model_name: str,
+    on_output: Callable[[ProviderStreamEvent], None] | None = None,
+) -> ProviderTurnResult:
+    """Collect one stream into a neutral result; no state, retry, or tool execution.
+
+    Only complete calls are collected. A producer must supply exactly one
+    terminal receipt, or raise ProviderExecutionError. Call provider_result_issue
+    to check semantic terminal consistency before settlement.
+    """
+
+    def malformed(message: str, *, retryable: bool = False) -> ProviderExecutionError:
+        return ProviderExecutionError(kind="provider_error", provider_name=provider_name, model_name=model_name, message=message, retryable=retryable)
+
+    text_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    calls: dict[int, ToolCall] = {}
+    pending: set[int] = set()
+    terminal: ProviderDone | None = None
+    bytes_flowed = False
+    for event in events:
+        if terminal is not None:
+            raise malformed("provider stream continued after its terminal event")
+        if isinstance(event, ProviderDelta):
+            parts = reasoning_parts if event.channel == "reasoning" else text_parts
+            parts.append(event.text)
+        elif isinstance(event, (ProviderToolCallStarted, ProviderToolCallDelta)):
+            if event.ordinal in calls:
+                raise malformed("provider stream continued a completed tool call")
+            pending.add(event.ordinal)
+        elif isinstance(event, ProviderToolCallCompleted):
+            if event.ordinal in calls:
+                raise malformed("provider stream continued a completed tool call")
+            calls[event.ordinal] = event.call
+            pending.discard(event.ordinal)
+        elif isinstance(event, ProviderDone):
+            terminal = event
+        else:
+            raise malformed("unknown provider stream event")
+        if provider_event_has_output(event):
+            bytes_flowed = True
+            if on_output is not None:
+                on_output(event)
+    if terminal is None:
+        raise malformed("provider stream ended without a terminal event", retryable=not bytes_flowed)
+    if pending:
+        raise malformed("provider stream ended with an incomplete tool call")
+    return ProviderTurnResult(
+        tool_calls=tuple(calls[index] for index in sorted(calls)),
+        output="".join(text_parts),
+        reasoning="".join(reasoning_parts) or None,
+        usage=terminal.usage,
+        done_reason=terminal.done_reason,
+        finish_reason_reported=terminal.finish_reason_reported,
+        metadata=terminal.metadata,
+    )
+
+
 @runtime_checkable
 class TurnProvider(Protocol):
     @property
     def name(self) -> str: ...
+
+    @property
+    def configuration_mode(self) -> ProviderConfigurationMode: ...
 
     def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult: ...
 

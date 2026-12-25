@@ -37,12 +37,12 @@ def _parse_model_roles(config: Mapping[str, object] | None) -> dict[ModelRoleNam
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     # Deferred: importing dispatch pulls every native wire + vendor SDK (~2.6s);
     # config-only callers (resolve_providers, catalog reads) must not pay it.
-    from .dispatch import build_registered_providers
+    from .dispatch import build_registered_providers, native_provider_inputs
     from .panels import ModelView, ProviderFacts, ProvidersView, create_model_command, create_providers_command
     from .retry import RetryingTurnProvider
 
     config = strict_plugin_config(config, "providers", keep_injected=("providers", "model_roles", "oauth_refresh"))
-    registered = build_registered_providers(dict(config or {}))
+    registered = build_registered_providers(native_provider_inputs(dict(config or {})))
     providers = tuple(RetryingTurnProvider(provider, policy_for=provider.retry_policy_for) for provider in registered)
     facts = ProviderFacts.from_config(config)
     roles = _parse_model_roles(config)

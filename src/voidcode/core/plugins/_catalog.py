@@ -29,6 +29,7 @@ from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.provider import (
     ModelContextLimits,
     ModelLimitsProvider,
+    ProviderConfigurationMode,
     StreamableTurnProvider,
 )
 from voidcode.sdk.result_schema import schema_validator
@@ -279,10 +280,14 @@ class PluginCatalog(PluginState):
         seen_providers: set[str] = set()
         for provider in plugin_instance.providers:
             name = provider.name
+            mode = getattr(provider, "configuration_mode", None)
+            if mode not in ("workspace", "independent"):
+                raise ValueError(f"Plugin {plugin_id} provider {name!r} must explicitly declare configuration_mode")
             if name in seen_providers or name in self._providers:
                 raise ValueError(f"Plugin {plugin_id} registers duplicate provider name: {name}")
             seen_providers.add(name)
             self._providers[name] = (provider, plugin_id)
+            self._provider_modes[name] = mode
 
         seen_views: set[str] = set()
         for view in plugin_instance.views:
@@ -431,6 +436,10 @@ class PluginCatalog(PluginState):
     @property
     def providers(self) -> tuple[str, ...]:
         return self._provider_names
+
+    @property
+    def provider_configuration_modes(self) -> Mapping[str, ProviderConfigurationMode]:
+        return MappingProxyType(self._provider_modes)
 
     def query_names(self) -> tuple[str, ...]:
         return tuple(self._queries)

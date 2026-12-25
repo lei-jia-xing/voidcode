@@ -12,7 +12,15 @@ from voidcode.core.engine.turn_execution import CoreResult, TurnDriver
 from voidcode.core.events import EventType
 from voidcode.core.execution import _Cursor, _Execution, pending_tool_call
 from voidcode.core.storage.store import SessionRecord, SessionStatus, StoredEvent
-from voidcode.sdk.provider import ProviderExecutionError, ProviderStreamEvent, ProviderTurnRequest
+from voidcode.sdk.provider import (
+    ProviderDone,
+    ProviderExecutionError,
+    ProviderStreamEvent,
+    ProviderToolCallCompleted,
+    ProviderToolCallDelta,
+    ProviderToolCallStarted,
+    ProviderTurnRequest,
+)
 from voidcode.sdk.services import BudgetExhaustion, PluginBudget, SessionUsageReport
 from voidcode.sdk.tools import ToolCall
 
@@ -63,7 +71,7 @@ def test_core_result_dataclass_and_payload() -> None:
 
 def _stream_calls(*events: ProviderStreamEvent) -> tuple[ToolCall, ...]:
     snapshot = MagicMock()
-    snapshot.plugin_runtime.stream_turn.return_value = iter((*events, ProviderStreamEvent(kind="done", done_reason="tool_calls")))
+    snapshot.plugin_runtime.stream_turn.return_value = iter((*events, ProviderDone(done_reason="tool_calls")))
     turn = TurnDriver(MagicMock()).stream_provider_turn(
         snapshot, MagicMock(), ProviderTurnRequest(messages=(), model_name="m"), provider_name="p", dispatch_id="d", dispatch_sequence=1
     )
@@ -72,11 +80,9 @@ def _stream_calls(*events: ProviderStreamEvent) -> tuple[ToolCall, ...]:
 
 def test_streamed_calls_follow_provider_ordinals_even_when_completion_order_differs() -> None:
     calls = _stream_calls(
-        ProviderStreamEvent(kind="tool_call_start", channel="tool", tool_call_ordinal=1),
-        ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_call_ordinal=4, tool_name="second", tool_call_id="b", parsed_arguments={}),
-        ProviderStreamEvent(
-            kind="tool_call_end", channel="tool", tool_call_ordinal=1, tool_name="first", tool_call_id="a", parsed_arguments={"x": 1}
-        ),
+        ProviderToolCallStarted(ordinal=1),
+        ProviderToolCallCompleted(ordinal=4, call=ToolCall(tool_name="second", arguments={}, tool_call_id="b")),
+        ProviderToolCallCompleted(ordinal=1, call=ToolCall(tool_name="first", arguments={"x": 1}, tool_call_id="a")),
     )
     assert calls == (ToolCall("first", {"x": 1}, "a"), ToolCall("second", {}, "b"))
 
@@ -84,23 +90,33 @@ def test_streamed_calls_follow_provider_ordinals_even_when_completion_order_diff
 @pytest.mark.parametrize(
     "event",
     [
-        ProviderStreamEvent(kind="tool_call_start", channel="tool", tool_call_ordinal=0, tool_name="read", tool_call_id="a"),
-        ProviderStreamEvent(kind="tool_call_delta", channel="tool", tool_call_ordinal=0, arguments_delta="{"),
-        ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_call_ordinal=0, tool_name="read", tool_call_id="a"),
-        ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_call_ordinal=0, tool_name="", parsed_arguments={}),
-        ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_call_ordinal=0, tool_name="read", tool_call_id="", parsed_arguments={}),
-        ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_name="read", tool_call_id="a", parsed_arguments={}),
-        ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_call_ordinal=-1, tool_name="read", tool_call_id="a", parsed_arguments={}),
+        ProviderToolCallStarted(0, tool_name="read", tool_call_id="a"),
+        ProviderToolCallDelta(0, "{"),
     ],
 )
-def test_malformed_tool_stream_fails_without_inventing_a_call(event: ProviderStreamEvent) -> None:
+def test_incomplete_tool_stream_fails_without_inventing_a_call(event: ProviderStreamEvent) -> None:
     with pytest.raises(ProviderExecutionError, match="tool call") as error:
         _stream_calls(event)
     assert (error.value.provider_name, error.value.model_name, error.value.retryable) == ("p", "m", False)
 
 
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: ProviderToolCallCompleted(0, ToolCall("read", {}, None)),
+        lambda: ProviderToolCallCompleted(0, ToolCall("", {}, "a")),
+        lambda: ProviderToolCallCompleted(0, ToolCall("read", {}, "")),
+        lambda: ProviderToolCallCompleted(-1, ToolCall("read", {}, "a")),
+        lambda: ProviderToolCallCompleted(0, None),
+    ],
+)
+def test_malformed_tool_event_cannot_be_constructed(build) -> None:
+    with pytest.raises(ValueError, match="tool call"):
+        build()
+
+
 def test_duplicate_streamed_call_cannot_overwrite_a_completed_call() -> None:
-    event = ProviderStreamEvent(kind="tool_call_end", channel="tool", tool_call_ordinal=1, tool_name="read", tool_call_id="a", parsed_arguments={})
+    event = ProviderToolCallCompleted(ordinal=1, call=ToolCall(tool_name="read", arguments={}, tool_call_id="a"))
     with pytest.raises(ProviderExecutionError, match="completed tool call"):
         _stream_calls(event, event)
 

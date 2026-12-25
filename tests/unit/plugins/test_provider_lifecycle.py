@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 
@@ -13,12 +14,14 @@ from voidcode.capabilities.providers.native.config import ProviderConfigs
 from voidcode.capabilities.providers.native.google_native import GoogleGenAIProvider
 from voidcode.capabilities.providers.native.model_routing import RoutedTurnProvider, WireRouting
 from voidcode.capabilities.providers.native.openai_native import OpenAIChatCompletionsProvider, OpenAIChatCompletionsTransport
-from voidcode.sdk.provider import ProviderStreamEvent, ProviderTurnRequest, ProviderTurnResult
+from voidcode.sdk.provider import ProviderConfigurationMode, ProviderStreamEvent, ProviderTurnRequest, ProviderTurnResult
 
 
 @dataclass(frozen=True, slots=True)
 class _CloseableProvider:
     """Cached-provider fake: only ``close`` is exercised; turns are never served."""
+
+    configuration_mode: ClassVar[ProviderConfigurationMode] = "workspace"
 
     on_close: Callable[[], None]
     name: str = "fake"

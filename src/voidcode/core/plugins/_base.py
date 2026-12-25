@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     )
     from voidcode.sdk.invocation import ToolContext
     from voidcode.sdk.plugin import Plugin, PluginQueryCaller
-    from voidcode.sdk.provider import ProviderAbortSignal, TurnProvider
+    from voidcode.sdk.provider import ProviderAbortSignal, ProviderConfigurationMode, TurnProvider
     from voidcode.sdk.resources import ResourceReader
     from voidcode.sdk.services import (
         CancelSubtreeReceipt,
@@ -144,6 +144,7 @@ class PluginRuntimeState:
     _tools: dict[str, EffectiveTool]
     _tool_sources: dict[str, ToolSource]
     _providers: dict[str, tuple[TurnProvider, str]]
+    _provider_modes: dict[str, ProviderConfigurationMode]
     _commands: dict[str, tuple[Command, str]]
     _views: dict[str, tuple[PluginView, str]]
     _context_callbacks: dict[str, Callable[[ToolContext, PluginServices], ContextContribution | Sequence[ContextContribution] | None]]

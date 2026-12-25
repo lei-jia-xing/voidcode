@@ -23,14 +23,14 @@ def _write_scripted_plugin(root: Path) -> Path:
     pkg = root / "search_rewind_provider"
     pkg.mkdir(parents=True, exist_ok=True)
     (pkg / "__init__.py").write_text(
-        """\
-from voidcode.sdk import Plugin, ProviderTurnRequest, ProviderTurnResult, ToolCall
+        """from voidcode.sdk import Plugin, ProviderTurnRequest, ProviderTurnResult, ToolCall
 
 REQUESTS: list[ProviderTurnRequest] = []
 SCRIPT: list[ProviderTurnResult] = []
 
 
 class _Provider:
+    configuration_mode = "workspace"
     name = "srp"
 
     def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult:

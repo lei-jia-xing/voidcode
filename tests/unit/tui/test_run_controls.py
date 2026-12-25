@@ -25,6 +25,7 @@ from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.provider import ProviderExecutionError, ProviderTurnResult
 
 class Slow:
+    configuration_mode = "workspace"
     name = "slow"
     def __init__(self, mode):
         self.mode = mode

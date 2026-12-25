@@ -153,7 +153,7 @@ def test_bootstrap_fixes_readonly_sandbox_missing_plugin_credentials_and_empty_a
 
     openai_cfg = parse_config({"schema_version": 1, "model": {"model": "openai/gpt-6-luna"}})
     with pytest.raises(ValueError) as cred_err:
-        validate_providers(openai_cfg, ("openai",), providers={})
+        validate_providers(openai_cfg, {"openai": "workspace"}, providers={})
     assert "OPENAI_API_KEY" in str(cred_err.value)
     assert "voidcode auth login openai" in str(cred_err.value)
 

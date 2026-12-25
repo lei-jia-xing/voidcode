@@ -518,7 +518,7 @@ class CoreLifecycle:
         if provider_name not in active.plugin_runtime.providers:
             raise ValueError("model must name a configured provider/model")
         admission = active.admission
-        if admission is not None:
+        if admission is not None and active.plugin_runtime.provider_configuration_modes[provider_name] == "workspace":
             configured = admission.private_snapshot.get("providers")
             if isinstance(configured, Mapping) and provider_name not in configured:
                 raise ValueError("model must name a configured provider/model")

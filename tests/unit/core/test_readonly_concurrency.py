@@ -85,7 +85,7 @@ def test_stream_provider_turn_retries_before_first_byte(tmp_path: Path) -> None:
 
     from voidcode.capabilities.providers.retry import stream_with_retry
     from voidcode.core.engine.turn_execution import TurnDriver
-    from voidcode.sdk.provider import ProviderStreamEvent, ProviderTurnRequest
+    from voidcode.sdk.provider import ProviderDelta, ProviderDone, ProviderExecutionError, ProviderTurnRequest
 
     host = MagicMock()
     manager = TurnDriver(host)
@@ -95,16 +95,12 @@ def test_stream_provider_turn_retries_before_first_byte(tmp_path: Path) -> None:
     def raw_stream_attempt(attempt: int):
         attempts_seen.append(attempt)
         if attempt == 1:
-            yield ProviderStreamEvent(
-                kind="error",
-                error="rate limit (429)",
-                error_kind="rate_limit",
-                retryable=True,
-                retry_after=0.01,
+            raise ProviderExecutionError(
+                retryable=True, retry_after=0.01, kind="rate_limit", message="rate limit (429)", provider_name="endpoint", model_name="model"
             )
         else:
-            yield ProviderStreamEvent(kind="delta", channel="text", text="hello from retry")
-            yield ProviderStreamEvent(kind="done", done_reason="stop")
+            yield ProviderDelta(channel="text", text="hello from retry")
+            yield ProviderDone(done_reason="stop")
 
     snapshot = MagicMock()
     snapshot.plugin_runtime.stream_turn = lambda req, provider: stream_with_retry(raw_stream_attempt, req, provider=provider)
@@ -143,7 +139,11 @@ def test_stream_provider_turn_does_not_retry_after_bytes_flowed(tmp_path: Path) 
 
     from voidcode.capabilities.providers.retry import stream_with_retry
     from voidcode.core.engine.turn_execution import TurnDriver
-    from voidcode.sdk.provider import ProviderExecutionError, ProviderStreamEvent, ProviderTurnRequest
+    from voidcode.sdk.provider import (
+        ProviderDelta,
+        ProviderExecutionError,
+        ProviderTurnRequest,
+    )
 
     host = MagicMock()
     manager = TurnDriver(host)
@@ -152,13 +152,9 @@ def test_stream_provider_turn_does_not_retry_after_bytes_flowed(tmp_path: Path) 
 
     def raw_stream_attempt(attempt: int):
         attempts_seen.append(attempt)
-        yield ProviderStreamEvent(kind="delta", channel="text", text="partial data")
-        yield ProviderStreamEvent(
-            kind="error",
-            error="connection dropped",
-            error_kind="transient_failure",
-            retryable=True,
-            retry_after=0.01,
+        yield ProviderDelta(channel="text", text="partial data")
+        raise ProviderExecutionError(
+            retryable=True, retry_after=0.01, kind="transient_failure", message="connection dropped", provider_name="endpoint", model_name="model"
         )
 
     snapshot = MagicMock()
@@ -199,7 +195,14 @@ def test_stream_provider_turn_retries_after_bare_tool_call_start_but_stops_on_to
 
     from voidcode.capabilities.providers.retry import stream_with_retry
     from voidcode.core.engine.turn_execution import TurnDriver
-    from voidcode.sdk.provider import ProviderExecutionError, ProviderStreamEvent, ProviderTurnRequest
+    from voidcode.sdk.provider import (
+        ProviderDelta,
+        ProviderDone,
+        ProviderExecutionError,
+        ProviderToolCallDelta,
+        ProviderToolCallStarted,
+        ProviderTurnRequest,
+    )
 
     host = MagicMock()
     manager = TurnDriver(host)
@@ -208,17 +211,18 @@ def test_stream_provider_turn_retries_after_bare_tool_call_start_but_stops_on_to
     def raw_stream_retryable(attempt: int):
         attempts_seen.append(attempt)
         if attempt == 1:
-            yield ProviderStreamEvent(kind="tool_call_start", channel="tool", tool_call_id="c1", tool_name="read", tool_call_ordinal=0)
-            yield ProviderStreamEvent(
-                kind="error",
-                error="stream dropped before argument bytes",
-                error_kind="transient_failure",
+            yield ProviderToolCallStarted(tool_call_id="c1", tool_name="read", ordinal=0)
+            raise ProviderExecutionError(
                 retryable=True,
                 retry_after=0.0,
+                kind="transient_failure",
+                message="stream dropped before argument bytes",
+                provider_name="endpoint",
+                model_name="model",
             )
         else:
-            yield ProviderStreamEvent(kind="delta", channel="text", text="ok")
-            yield ProviderStreamEvent(kind="done", done_reason="stop")
+            yield ProviderDelta(channel="text", text="ok")
+            yield ProviderDone(done_reason="stop")
 
     snapshot = MagicMock()
     snapshot.plugin_runtime.stream_turn = lambda req, provider: stream_with_retry(raw_stream_retryable, req, provider=provider)
@@ -235,14 +239,15 @@ def test_stream_provider_turn_retries_after_bare_tool_call_start_but_stops_on_to
 
     def raw_stream_delta_flowed(attempt: int):
         attempts_seen.append(attempt)
-        yield ProviderStreamEvent(kind="tool_call_start", channel="tool", tool_call_id="c1", tool_name="read", tool_call_ordinal=0)
-        yield ProviderStreamEvent(kind="tool_call_delta", channel="tool", tool_call_id="c1", arguments_delta='{"path":', tool_call_ordinal=0)
-        yield ProviderStreamEvent(
-            kind="error",
-            error="stream dropped mid-arguments",
-            error_kind="transient_failure",
+        yield ProviderToolCallStarted(tool_call_id="c1", tool_name="read", ordinal=0)
+        yield ProviderToolCallDelta(tool_call_id="c1", arguments_delta='{"path":', ordinal=0)
+        raise ProviderExecutionError(
             retryable=True,
             retry_after=0.0,
+            kind="transient_failure",
+            message="stream dropped mid-arguments",
+            provider_name="endpoint",
+            model_name="model",
         )
 
     snapshot.plugin_runtime.stream_turn = lambda req, provider: stream_with_retry(raw_stream_delta_flowed, req, provider=provider)

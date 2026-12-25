@@ -81,14 +81,17 @@ def test_provider_retry_emits_event_and_projects_into_trace_and_tui(tmp_path: Pa
     plugin_dir = _write_plugin(
         tmp_path / "ext",
         "flaky_provider",
-        """\
-from collections.abc import Iterator
+        """from collections.abc import Iterator
 from voidcode.capabilities.providers.retry import RetryingTurnProvider
-from voidcode.sdk import Plugin, ProviderExecutionError, ProviderStreamEvent, ProviderTokenUsage, ProviderTurnRequest, ProviderTurnResult
+from voidcode.sdk import (
+    Plugin, ProviderDelta, ProviderDone, ProviderExecutionError, ProviderStreamEvent,
+    ProviderTokenUsage, ProviderTurnRequest, ProviderTurnResult,
+)
 from voidcode.sdk.provider import StreamableTurnProvider
 
 
 class _FlakyStreamProvider(StreamableTurnProvider):
+    configuration_mode = "workspace"
     name = "flaky"
 
     def __init__(self) -> None:
@@ -108,9 +111,8 @@ class _FlakyStreamProvider(StreamableTurnProvider):
                 message="temporary 429",
                 retry_after=0.0,
             )
-        yield ProviderStreamEvent(kind="delta", channel="text", text="recovered")
-        yield ProviderStreamEvent(
-            kind="done",
+        yield ProviderDelta("recovered")
+        yield ProviderDone(
             done_reason="stop",
             usage=ProviderTokenUsage(input_tokens=10, output_tokens=5),
         )
@@ -157,13 +159,13 @@ def test_context_limit_without_overflow_plugin_fails_visibly_with_no_fallback(tm
     plugin_dir = _write_plugin(
         tmp_path / "ext",
         "no_ovf_provider",
-        """\
-from voidcode.sdk import Plugin, ProviderExecutionError, ProviderTurnRequest, ProviderTurnResult
+        """from voidcode.sdk import Plugin, ProviderExecutionError, ProviderTurnRequest, ProviderTurnResult
 
 CALLS = 0
 
 
 class _OverflowingProvider:
+    configuration_mode = "workspace"
     name = "overflow"
 
     def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult:
@@ -207,8 +209,7 @@ def test_context_limit_triggers_overflow_hook_once_and_caps_retries(tmp_path: Pa
     plugin_dir = _write_plugin(
         tmp_path / "ext",
         "custom_ovf_plugin",
-        """\
-from voidcode.sdk import ContextOverflowContext, Plugin, ProviderExecutionError, ProviderTurnRequest, ProviderTurnResult
+        """from voidcode.sdk import ContextOverflowContext, Plugin, ProviderExecutionError, ProviderTurnRequest, ProviderTurnResult
 
 CALLS = 0
 OVERFLOW_SEEN: list[str] = []
@@ -216,6 +217,7 @@ ALWAYS_OVERFLOW = False
 
 
 class _RecoverableProvider:
+    configuration_mode = "workspace"
     name = "rec"
 
     def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult:
@@ -290,13 +292,13 @@ def test_compaction_plugin_recovers_live_context_limit_end_to_end(tmp_path: Path
     plugin_dir = _write_plugin(
         tmp_path / "ext",
         "overflow_provider",
-        """\
-from voidcode.sdk import Plugin, ProviderExecutionError, ProviderTurnRequest, ProviderTurnResult, ToolCall
+        """from voidcode.sdk import Plugin, ProviderExecutionError, ProviderTurnRequest, ProviderTurnResult, ToolCall
 
 CALLS: list[int] = []
 
 
 class _Provider:
+    configuration_mode = "workspace"
     name = "ovf"
 
     def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult:

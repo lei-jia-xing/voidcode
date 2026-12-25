@@ -198,6 +198,7 @@ def write_tool(args, *, context, services):
 
 
 class LoopbackProvider:
+    configuration_mode = "workspace"
     name = "endpoint"
 
     def propose_turn(self, request):

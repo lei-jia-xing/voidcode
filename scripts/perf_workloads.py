@@ -30,7 +30,7 @@ def _read_workspace(root: Path, *, turns: int, report_usage: bool = False) -> tu
     provider = ws / ".voidcode" / "plugins" / "perf"
     provider.mkdir(parents=True)
     shutil.copyfile(Path(__file__).with_name("perf_provider.py"), provider / "__init__.py")
-    config = 'schema_version = 1\n[model]\nmodel = "perf/offline"\n[providers.perf]\napi_key = "fixture"\nbase_url = "http://127.0.0.1:1"\n'
+    config = 'schema_version = 1\n[model]\nmodel = "perf/offline"\n'
     if report_usage:
         config += f'[plugins.perf]\npath = "{provider.relative_to(ws).as_posix()}"\n[plugins.perf.config]\nreport_usage = true\n'
     (ws / "voidcode.toml").write_text(config, encoding="utf-8")
