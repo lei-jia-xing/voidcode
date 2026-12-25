@@ -87,7 +87,7 @@ def test_startup_statusline_suppresses_no_model_until_health_settles() -> None:
     assert "no model" in plain_rows(terminal.frames[-1])
 
 
-def test_model_picker_loading_state_shows_only_loading_and_esc() -> None:
+def test_model_picker_preserves_visible_filter_across_loading() -> None:
     picker = InteractiveModelPicker(revision_id="rev-1")
     loading_text = plain_rows(picker.render_rows(80, Styles(None), max_rows=14))
     assert "Loading model catalog…" in loading_text
@@ -95,16 +95,18 @@ def test_model_picker_loading_state_shows_only_loading_and_esc() -> None:
     assert "Choose an option" not in loading_text
     assert "No options." not in loading_text
 
-    # Stray typing while loading never builds an invisible filter; Esc cancels.
-    assert picker.handle_key(Key("g", "g")) is None
-    assert picker.filter == ""
+    assert picker.handle_key(Key("paste", "modeX")) is None
+    picker.handle_key(Key("backspace"))
+    assert picker.handle_key(Key("enter")) is None
+    assert "Filter: mode" in plain_rows(picker.render_rows(80, Styles(None)))
     assert picker.handle_key(Key("esc")) == OverlayCancelled()
 
-    picker.populate(("openai/gpt-4o",), current="openai/gpt-4o")
+    picker.populate(("provider/unrelated", "provider/model"), current="provider/unrelated")
     loaded_text = plain_rows(picker.render_rows(80, Styles(None), max_rows=14))
     assert "Loading model catalog…" not in loaded_text
-    assert "Choose an option (1/1):" in loaded_text
-    assert "openai/gpt-4o [current]" in loaded_text
+    assert "Choose an option (1/2):" in loaded_text
+    assert "Filter: mode" in loaded_text
+    assert picker.selected_id == "provider/model"
 
 
 def test_model_switch_collapses_duplicate_notice_in_both_orders_and_flags_custom_model(tmp_path: Path) -> None:

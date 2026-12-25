@@ -450,8 +450,8 @@ class InteractiveModelPicker(InteractiveChoices):
             self.selected_index = models.index(current)
 
     def handle_key(self, key: Key) -> OverlayCancelled | OverlayActionSelected | None:
-        if self.is_loading:
-            return OverlayCancelled() if key.name == "esc" else None
+        if self.is_loading and key.name == "esc":
+            return OverlayCancelled()
         return super().handle_key(key)
 
     def render_rows(
@@ -466,7 +466,9 @@ class InteractiveModelPicker(InteractiveChoices):
             return super().render_rows(width, styles, max_rows=max_rows, panel_box=panel_box)
         resolved = _styles_arg(styles)
         text = Text("Loading model catalog…\n", style=resolved.style("accent", bold=True))
-        text.append("Esc cancel", style=resolved.style("dim"))
+        if self.filter:
+            text.append(f"Filter: {escape_terminal_controls(self.filter)}\n", style=resolved.style("dim"))
+        text.append("Type to filter · Esc cancel", style=resolved.style("dim"))
         return frame_overlay_panel(
             text,
             title=self.title,
