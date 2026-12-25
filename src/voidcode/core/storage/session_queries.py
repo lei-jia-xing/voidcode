@@ -35,6 +35,7 @@ _SESSION_ROWS = f"""
     FROM sessions s
 """
 _ROW_EVENTS = (EventType.USER_MESSAGE, EventType.SESSION_REWOUND)
+_RECENT_SESSION_ORDER = " ORDER BY updated_at DESC, rowid DESC"
 
 
 def read_session(connection: sqlite3.Connection, session_id: str) -> SessionRecord:
@@ -137,7 +138,7 @@ def _sessions(connection: sqlite3.Connection, workspace: str | None, limit: int 
         params = (workspace,)
     if not include_archived:
         sql += " AND archived_at IS NULL"
-    sql += " ORDER BY updated_at DESC"
+    sql += _RECENT_SESSION_ORDER
     if limit is not None:
         sql += " LIMIT ?"
         params = (*params, _validate_limit(limit))
@@ -150,7 +151,7 @@ def _session_rows(connection: sqlite3.Connection, workspace: str, *, limit: int,
     sql = _SESSION_ROWS + " WHERE workspace = ?"
     if not include_archived:
         sql += " AND archived_at IS NULL"
-    sql += " ORDER BY updated_at DESC LIMIT ?"
+    sql += _RECENT_SESSION_ORDER + " LIMIT ?"
     return tuple(_decode_session_row(row) for row in connection.execute(sql, (*_ROW_EVENTS, workspace, limit)))
 
 
@@ -249,22 +250,32 @@ def inspect_session_search(
 
 
 def _resolve_session_reference(connection: sqlite3.Connection | None, workspace: str, reference: str, *, include_archived: bool) -> str:
-    """Resolve exact IDs, unique prefixes, and latest within one workspace."""
+    """Resolve exact IDs, unique prefixes, and the latest root conversation within one workspace."""
     cleaned = reference.strip()
     if not cleaned:
         raise ValueError("session identifier must not be empty")
     if connection is None:
         if cleaned == "latest":
-            raise ValueError("no session found in this workspace")
+            raise ValueError(
+                "no session found in this workspace (root conversations only)"
+                if include_archived
+                else "no active session found in this workspace (root conversations only)"
+            )
         return cleaned
     if cleaned == "latest":
-        sql = "SELECT session_id FROM sessions WHERE workspace = ?"
+        # Delegated children cannot start independent root actions. Explicit IDs
+        # and prefixes remain addressable for inspection and monitor navigation.
+        sql = "SELECT session_id FROM sessions WHERE workspace = ? AND parent_session_id IS NULL"
         if not include_archived:
             sql += " AND archived_at IS NULL"
-        sql += " ORDER BY updated_at DESC, rowid DESC LIMIT 1"
+        sql += _RECENT_SESSION_ORDER + " LIMIT 1"
         row = connection.execute(sql, (workspace,)).fetchone()
         if row is None:
-            raise ValueError("no session found in this workspace" if include_archived else "no active session found in this workspace")
+            raise ValueError(
+                "no session found in this workspace (root conversations only)"
+                if include_archived
+                else "no active session found in this workspace (root conversations only)"
+            )
         return str(row[0])
 
     # A literal full ID takes precedence over prefixes, even when it is foreign or archived.
@@ -279,7 +290,7 @@ def _resolve_session_reference(connection: sqlite3.Connection | None, workspace:
     sql = "SELECT session_id FROM sessions WHERE workspace = ? AND session_id LIKE ? ESCAPE '\\'"
     if not include_archived:
         sql += " AND archived_at IS NULL"
-    sql += " ORDER BY updated_at DESC LIMIT 6"
+    sql += _RECENT_SESSION_ORDER + " LIMIT 6"
     matches = [str(row[0]) for row in connection.execute(sql, (workspace, f"{escaped}%")).fetchall()]
     if len(matches) == 1:
         return matches[0]
