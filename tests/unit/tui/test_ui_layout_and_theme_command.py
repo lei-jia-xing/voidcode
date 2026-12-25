@@ -281,7 +281,8 @@ def test_permissions_command_shows_capabilities_and_revokes_rules() -> None:
     assert isinstance(app.active_overlay, InteractiveUiOverlay)
     app._render_frame()
     strict_text = _plain(terminal.frames[-1])
-    assert "Approval: yolo" in strict_text
+    assert "Default approval: yolo" in strict_text
+    assert "require approval" in strict_text and "denied by tool policy" in strict_text
     assert "No session-specific approval rules" in strict_text
     app._handle_overlay_key(Key("esc"))
     assert app.active_overlay is None

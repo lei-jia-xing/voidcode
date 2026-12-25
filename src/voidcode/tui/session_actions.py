@@ -379,7 +379,7 @@ class SessionCoordinator:
         )
         nodes: list[ui.UiNode] = [
             ui.row(
-                ui.badge(f"Approval: {policy.approval_mode or 'unknown'}", highlight="warning" if policy.approval_mode == "yolo" else "info"),
+                ui.badge(f"Default approval: {policy.approval_mode or 'unknown'}", highlight="warning" if policy.approval_mode == "yolo" else "info"),
                 ui.text(f"Capabilities: {caps}", highlight="dim"),
                 justify="between",
             ),
@@ -389,13 +389,7 @@ class SessionCoordinator:
                 ("Revision", revision[:12] if revision else "unknown"),
                 ("Model", model_label),
             ),
-            ui.text(
-                {
-                    "ask": "Ask before external mutations unless a rule allows them.",
-                    "write": "File writes do not require approval; other external mutations may.",
-                    "yolo": "External mutations do not prompt for approval.",
-                }.get(policy.approval_mode or "", "Effective approval mode unavailable."),
-            ),
+            ui.text("Individual calls can be allowed, require approval, or be denied by tool policy. Read-only restrictions still apply."),
             ui.divider(f"Session Approval Rules ({len(rules)})"),
         ]
         if rules:
