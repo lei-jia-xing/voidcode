@@ -1287,19 +1287,29 @@ def test_approval_keys_decide_without_truncation_path() -> None:
     assert approval.handle_key(Key("a")) is None
     assert approval.handle_key(Key("enter")) is None
     approval.handle_key(Key("tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) == ApprovalDecided(request_id="r1", decision="allow")
     approval.handle_key(Key("tab"))
     approval.handle_key(Key("tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) is None
     assert "Grant session-wide allow" in "\n".join(approval.render_rows(100))
     assert approval.handle_key(Key("esc")) is None
     assert approval.handle_key(Key("enter")) is None
     approval.handle_key(Key("tab"))
     approval.handle_key(Key("tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) is None
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) == ApprovalDecided(request_id="r1", decision="allow", grant_session_policy=True)
     # Grapheme backspace removes a combining character cluster in one step and long input shows overflow marker.
     approval.handle_key(Key("shift+tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     approval.handle_key(Key("enter"))
     approval.reason_input = "ok " + "e\u0301"
     approval.handle_key(Key("backspace"))
@@ -1310,6 +1320,8 @@ def test_approval_keys_decide_without_truncation_path() -> None:
     approval.handle_key(Key("esc"))
     approval.handle_key(Key("shift+tab"))
     approval.handle_key(Key("shift+tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) == ApprovalDecided(request_id="r1", decision="deny")
     assert approval.handle_key(Key("esc")) == ApprovalDecided(request_id="r1", decision="deny")
     assert approval.handle_key(Key("down")) is None

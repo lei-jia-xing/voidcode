@@ -126,8 +126,12 @@ def test_tui_interactive_approval_suggests_scoped_prefix_and_confirms_selection(
     assert approval.handle_key(Key("enter")) is None
     approval.handle_key(Key("tab"))
     approval.handle_key(Key("tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) is None
     assert "Grant remembered allow for cmd:git status" in "\n".join(approval.render_rows(100))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) == ApprovalDecided(
         request_id="r-cmd",
         decision="allow",

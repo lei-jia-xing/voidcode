@@ -592,6 +592,8 @@ class InteractiveApproval:
         self._page_step = 10
         self._selected_decision: int | None = None
         self._confirm_grant: Literal["scope", "session"] | None = None
+        self._intent_visible = False
+        self._intent_painted = False
         self.reason_mode: bool = False
         self.reason_input: str = ""
 
@@ -599,11 +601,18 @@ class InteractiveApproval:
         scope: tuple[_ApprovalChoice, ...] = ("scope",) if self.scoped_pattern is not None else ()
         return ("once", *scope, "session", "deny", "reason")
 
+    def acknowledge_painted(self) -> None:
+        """The app painted the selected action or remembered-grant prompt."""
+        self._intent_painted = self._intent_painted or self._intent_visible
+
     def handle_key(self, key: Key) -> ApprovalDecided | None:
         # Only navigation may select a permission. A bare Enter or printable
         # text (including a pasted slash command) cannot arm a decision.
         if self._confirm_grant is not None:
             if key.name in ("enter", "return"):
+                if not self._intent_painted:
+                    return None
+                self._intent_painted = False
                 pattern = self.scoped_pattern if self._confirm_grant == "scope" else None
                 self._confirm_grant = None
                 self._selected_decision = None
@@ -615,6 +624,7 @@ class InteractiveApproval:
             # text must not accidentally grant a remembered permission.
             self._confirm_grant = None
             self._selected_decision = None
+            self._intent_painted = False
             return None
 
         if self.reason_mode:
@@ -645,11 +655,19 @@ class InteractiveApproval:
             if selected is None:
                 selected = -1 if direction == 1 else 0
             self._selected_decision = (selected + direction) % len(choices)
+            self._intent_painted = False
             return None
         if key.name in ("esc", "escape"):
             self._selected_decision = None
+            self._intent_painted = False
             return ApprovalDecided(request_id=self.request_id, decision="deny")
         if key.name in ("enter", "return") and self._selected_decision is not None:
+            # A single terminal read may contain Tab and Enter (or multiple
+            # Enters). Never settle a permission before its distinct decision
+            # frame was painted. The next deliberate Enter can confirm it.
+            if not self._intent_painted:
+                return None
+            self._intent_painted = False
             choice = choices[self._selected_decision]
             self._selected_decision = None
             if choice == "once":
@@ -665,6 +683,7 @@ class InteractiveApproval:
                 self.reason_input = ""
                 return None
         self._selected_decision = None
+        self._intent_painted = False
         return None
 
     def _preview_scroll(self, key: Key) -> int | None:
@@ -789,8 +808,10 @@ class InteractiveApproval:
                 color_system=resolved.color_system,
             )
 
+        self._intent_visible = False
         if max_rows is None:
             visible_body = body_rows[self.scroll :] if self.scroll < len(body_rows) else []
+            self._intent_visible = self._selected_decision is not None or (self._confirm_grant is not None and self.scroll == 0)
             return [*header_rows, *visible_body, *action_rows]
 
         base_budget = max(1, max_rows - len(header_rows) - len(action_rows))
@@ -800,8 +821,14 @@ class InteractiveApproval:
         max_scroll = max(0, len(body_rows) - body_budget)
         self.scroll = min(max(0, self.scroll), max_scroll)
         visible_body = body_rows[self.scroll : self.scroll + body_budget]
+        indicator_rows = []
         if overflows:
             end_row = min(self.scroll + body_budget, len(body_rows))
-            indicator = resolved.fg("dim", f"  Lines {self.scroll + 1}–{end_row}/{len(body_rows)}")
-            return [*header_rows, *visible_body, indicator, *action_rows]
-        return [*header_rows, *visible_body, *action_rows]
+            indicator_rows.append(resolved.fg("dim", f"  Lines {self.scroll + 1}–{end_row}/{len(body_rows)}"))
+        rows = [*header_rows, *visible_body, *indicator_rows, *action_rows]
+        # The physical painter retains the tail when a frame is too tall.
+        # Do not acknowledge a decision whose identifying context was clipped.
+        self._intent_visible = len(rows) <= max_rows and (
+            self._selected_decision is not None or (self._confirm_grant is not None and self.scroll == 0)
+        )
+        return rows

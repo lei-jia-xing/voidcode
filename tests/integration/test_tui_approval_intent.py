@@ -72,6 +72,23 @@ def test_native_approval_requires_intent_before_a_file_or_rule_changes(tmp_path:
             still_parked()
             terminal.send(b"\x1bj\r")  # A remapped composer chord does not act as permission input.
             still_parked()
+
+            # The tty may deliver several keys in one unbracketed read. None
+            # can approve before the corresponding decision frame was painted.
+            terminal.send(b"\t\r")
+            terminal.until("Selected 1/5: allow once")
+            still_parked()
+            terminal.send(b"/help\r")
+            terminal.until("Choose: allow once")
+            terminal.send(b"\t\t\r\r")
+            terminal.until("Selected 2/5: allow scope")
+            still_parked()
+            terminal.send(b"\r\r")
+            terminal.until("Grant remembered allow for")
+            still_parked()
+            terminal.send(b"/help\r")
+            terminal.until("Choose: allow once")
+            still_parked()
             terminal.send(b"\t")
             terminal.until("Selected 1/5: allow once")
             terminal.send(b"oops\r")  # Typing disarms the already-selected allow.
@@ -95,13 +112,17 @@ def test_native_approval_requires_intent_before_a_file_or_rule_changes(tmp_path:
             elif decision in ("scope", "session"):
                 tabs = 2 if decision == "scope" else 3
                 marker = "Grant remembered allow for" if decision == "scope" else "Grant session-wide allow for"
-                terminal.send(b"\t" * tabs + b"\r")
+                terminal.send(b"\t" * tabs)
+                terminal.until(f"Selected {tabs}/5: allow {decision}")
+                terminal.send(b"\r")
                 terminal.until(marker)
                 still_parked()
                 terminal.send(b"/help\r")  # A staged remembered grant is disarmed as well.
                 terminal.until("Choose: allow once")
                 still_parked()
-                terminal.send(b"\t" * tabs + b"\r")
+                terminal.send(b"\t" * tabs)
+                terminal.until(f"Selected {tabs}/5: allow {decision}")
+                terminal.send(b"\r")
                 terminal.until(marker)
                 if decision == "scope":
                     # Inspect the full scope on the first confirmation page;
@@ -111,7 +132,9 @@ def test_native_approval_requires_intent_before_a_file_or_rule_changes(tmp_path:
                 still_parked()
                 terminal.send(b"\r")
             elif decision == "reason":
-                terminal.send(b"\x1b[Z\r")
+                terminal.send(b"\x1b[Z")
+                terminal.until("Selected 5/5: deny with reason")
+                terminal.send(b"\r")
                 terminal.until("Denial reason:")
                 terminal.send(b"LOCAL-DENIAL\r")
             else:

@@ -312,11 +312,15 @@ def test_approval_omits_uuid_noise_and_requires_explicit_decision() -> None:
     assert approval.handle_key(Key("n")) is None
     assert approval.handle_key(Key("enter")) is None
     approval.handle_key(Key("tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) == ApprovalDecided(request_id=req_id, decision="allow")
 
     # Session grant confirmation disarms on arbitrary text and trailing Enter.
     for _ in range(3):
         approval.handle_key(Key("tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) is None
     assert "Grant session-wide allow" in plain_rows(approval.render_rows(90, Styles(None)))
     assert approval.handle_key(Key("y")) is None
@@ -324,6 +328,8 @@ def test_approval_omits_uuid_noise_and_requires_explicit_decision() -> None:
 
     # Inside deliberately selected reason mode, y/n are ordinary text.
     approval.handle_key(Key("shift+tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) is None
     assert approval.handle_key(Key("y", "y")) is None
     assert approval.handle_key(Key("n", "n")) is None
