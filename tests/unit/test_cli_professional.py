@@ -11,7 +11,6 @@ import pytest
 
 from tests.fixtures.cli import run_cli
 from tests.fixtures.core_factory import bundled_plugin_config, loopback_server
-from tests.fixtures.tui_stubs import StubClient, StubTerminal
 from tests.provider_loopback import openai_response
 from voidcode import cli
 from voidcode.auth_store import AuthStore, auth_path
@@ -20,7 +19,6 @@ from voidcode.capabilities.providers.native.credentials import ApiKeyCredential
 from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore
-from voidcode.tui.terminal_app import CoreTuiApp
 
 # Valid 1x1 transparent PNG
 _MINI_PNG = (
@@ -102,7 +100,7 @@ def test_tty_auto_mode_switches_to_human_text_and_respects_json_override(
     assert len(json.loads(forced_json)["sessions"]) == 2
 
 
-def test_conflicting_output_flags_and_bare_new_session_flags(tmp_path: Path) -> None:
+def test_conflicting_output_flags_and_interactive_restore_flags(tmp_path: Path) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()
     with pytest.raises(SystemExit) as exc1:
@@ -110,11 +108,11 @@ def test_conflicting_output_flags_and_bare_new_session_flags(tmp_path: Path) -> 
     assert exc1.value.code == 2
 
     with pytest.raises(SystemExit) as exc2:
-        cli.main(["-C", str(workspace), "--session", "abc", "--new-session"])
+        cli.main(["-C", str(workspace), "--session", "abc", "--continue"])
     assert exc2.value.code == 2
 
     with pytest.raises(SystemExit) as exc3:
-        cli.main(["-C", str(workspace), "--new-session", "session", "list"])
+        cli.main(["-C", str(workspace), "--continue", "session", "list"])
     assert exc3.value.code == 2
 
     with pytest.raises(SystemExit) as exc4:
@@ -261,60 +259,43 @@ def test_run_continue_piped_stdin_images_and_text_progress(tmp_path: Path, monke
         assert err2 == ""
 
 
-def test_bare_client_new_session_passes_flag_and_creates_fresh_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ([], (None, False, None)),
+        (["explain README"], (None, False, "explain README")),
+        (["-c", "next prompt"], (None, True, "next prompt")),
+        (["--session", "run", "next prompt"], ("run", False, "next prompt")),
+        (["--session=doctor"], ("doctor", False, None)),
+        (["--", "run"], (None, False, "run")),
+        (["--", "--version"], (None, False, "--version")),
+        (["next prompt", "-c"], (None, True, "next prompt")),
+    ],
+)
+def test_interactive_launch_arguments_dispatch_without_subcommand_confusion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str], expected: tuple[object, ...]
+) -> None:
     workspace = tmp_path / "ws"
     workspace.mkdir()
-    seen: dict[str, object] = {}
+    seen: list[object] = []
 
     def fake_embedded(
         ws: Path,
         directory: Path,
         *,
         session_id: str | None,
-        new_session: bool = False,
+        continue_latest: bool = False,
+        initial_prompt: str | None = None,
         **_kwargs: object,
     ) -> int:
-        seen["ws"] = ws
-        seen["session_id"] = session_id
-        seen["new_session"] = new_session
+        seen.extend((session_id, continue_latest, initial_prompt))
         return 0
 
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(cli, "_embedded_tui", fake_embedded)
-    assert cli.main(["-C", str(workspace), "--new-session"]) == 0
-    assert seen["session_id"] is None
-    assert seen["new_session"] is True
-
-    # Verify RuntimeDriver.init_session creates a new session rather than picking existing[0]
-    from voidcode.sdk._client_common import SessionRow
-
-    created: list[str] = []
-
-    class _Client(StubClient):
-        def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
-            del limit, include_archived
-            return [
-                SessionRow(
-                    session_id="existing-1",
-                    workspace=str(workspace),
-                    status="idle",
-                    active_revision_id="rev-1",
-                    run_id=None,
-                    turn=1,
-                    last_event_sequence=2,
-                )
-            ]
-
-        def create_session(self, session_id: str | None = None) -> SessionRow:
-            sid = session_id or "fresh-session-1"
-            created.append(sid)
-            return SessionRow(
-                session_id=sid, workspace=str(workspace), status="idle", active_revision_id="rev-1", run_id=None, turn=0, last_event_sequence=0
-            )
-
-    app = CoreTuiApp(_Client(), new_session=True, terminal=StubTerminal())
-    app._init_session()
-    assert app.state.session_id == "fresh-session-1"
-    assert created == ["fresh-session-1"]
+    assert cli.main(["-C", str(workspace), "--state-dir", str(tmp_path / "state"), *arguments]) == 0
+    assert tuple(seen) == expected
 
 
 def test_auth_status_doctor_and_completions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

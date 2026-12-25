@@ -3,7 +3,7 @@
 ``run/resume`` drive work, ``session`` manages durable sessions and reports,
 ``state`` inspects and maintains the offline state directory, ``doctor`` runs
 offline diagnostics, ``completions`` emits shell completions, ``rpc`` exposes the
-low-level Core RPC surface, bare ``voidcode`` attaches the terminal client, and
+low-level Core RPC surface, bare ``voidcode [PROMPT]`` starts the terminal client, and
 ``serve`` runs the WebSocket/HTTP RPC API.
 """
 
@@ -45,6 +45,7 @@ from ._cli_parser import (  # noqa: F401
     _root_parser,
     _tui_prefs,
     build_cli_parser,
+    select_cli_parser,
 )
 from ._cli_render import (
     OutputPreference,
@@ -85,7 +86,8 @@ def _embedded_tui(
     directory: Path,
     *,
     session_id: str | None,
-    new_session: bool = False,
+    continue_latest: bool = False,
+    initial_prompt: str | None = None,
     banner: BannerConfig | None,
     border: TuiBorderName = "lines",
     footer: Literal["full", "compact", "off"] = "full",
@@ -102,7 +104,8 @@ def _embedded_tui(
         workspace,
         directory,
         session_id=session_id,
-        new_session=new_session,
+        continue_latest=continue_latest,
+        initial_prompt=initial_prompt,
         border=border,
         footer=footer,
         show_session=show_session,
@@ -150,7 +153,7 @@ def _format_cli_error(exc: Exception, *, command: str | None) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     root_args, remaining = _root_parser().parse_known_args(argv if argv is not None else sys.argv[1:])
-    parser = build_cli_parser()
+    parser = select_cli_parser(remaining)
     args = parser.parse_args(remaining)
 
     want_json = bool(root_args.json or getattr(args, "json", False))
@@ -163,12 +166,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     args._output_preference = preference
     args._quiet = bool(root_args.quiet or getattr(args, "quiet", False))
 
-    tui_new_session = bool(getattr(args, "tui_new_session", False))
-    bare_client = args.server is not None or args.token is not None or args.tui_session_id is not None or tui_new_session
+    tui_continue_latest = bool(getattr(args, "tui_continue_latest", False))
+    bare_client = args.server is not None or args.token is not None or args.tui_session_id is not None or tui_continue_latest
     if args.command is not None and bare_client:
-        parser.error("--server/--token/--session/--new-session are bare-client options, not subcommand flags")
-    if args.command is None and args.tui_session_id is not None and tui_new_session:
-        parser.error("--session and --new-session cannot be used together")
+        parser.error("--server/--token/--session/--continue before a command are interactive options, not subcommand flags")
+    if args.command is None:
+        if args.tui_session_id is not None and tui_continue_latest:
+            parser.error("--session and --continue cannot be used together")
+        if args.token is not None and args.server is None:
+            parser.error("--token requires --server")
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            parser.error("interactive launch requires a terminal; use 'voidcode run PROMPT' for non-interactive work")
+        if args.initial_prompt is not None and not args.initial_prompt.strip():
+            parser.error("PROMPT must not be empty")
     is_ephemeral = args.command == "run" and bool(getattr(args, "ephemeral", False))
     run_approval_mode: ApprovalMode | None = getattr(args, "approval_mode", None) if args.command == "run" else None
     run_bare = args.command == "run" and bool(getattr(args, "bare", False))
@@ -258,7 +268,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     args.server,
                     token=token,
                     session_id=args.tui_session_id,
-                    new_session=tui_new_session,
+                    continue_latest=tui_continue_latest,
+                    initial_prompt=args.initial_prompt,
                     border=prefs.border,
                     footer=prefs.footer,
                     show_session=prefs.show_session,
@@ -272,7 +283,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 workspace,
                 bare_directory,
                 session_id=args.tui_session_id,
-                new_session=tui_new_session,
+                continue_latest=tui_continue_latest,
+                initial_prompt=args.initial_prompt,
                 border=prefs.border,
                 footer=prefs.footer,
                 show_session=prefs.show_session,
