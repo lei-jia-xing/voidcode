@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from typing import Literal
 from uuid import uuid4
 
+from ...sdk._client_common import validated_session_id
 from ...sdk._client_run_models import (
     CLIENT_PROMPT_MAX_BYTES,
     ResumeSpec,
@@ -136,12 +137,12 @@ class RunCoordinator:
             raise ValueError("inherited root action id must be nonempty text without NUL")
         if _root_id is not None and root_action_budget is not None:
             raise ValueError("a child cannot assign a new root action budget")
-        if session_id is not None and (not isinstance(session_id, str) or not session_id or len(session_id) > 128 or "\0" in session_id):
-            raise ValueError("session_id must be nonempty text within 128 characters without NUL")
         if session_id is not None:
+            validated_session_id(session_id)
             try:
                 active_sess = self._host.store.session(session_id)
                 if active_sess.status in (SessionStatus.RUNNING, SessionStatus.WAITING):
+                    self._host.check_session(active_sess)
                     if root_action_budget is not None:
                         raise ValueError("a queued follow-up cannot assign a new root action budget; resume with an explicit extension")
                     return self._host.queue_followup(active_sess, prompt, max_steps, images=images)
@@ -161,11 +162,11 @@ class RunCoordinator:
                     session = self._host.store.session(effective_session_id)
                 except KeyError:
                     session = self._host.create_session(effective_session_id)
+                self._host.check_session(session)
                 if session.status in (SessionStatus.RUNNING, SessionStatus.WAITING):
                     if root_action_budget is not None:
                         raise ValueError("a queued follow-up cannot assign a new root action budget; resume with an explicit extension")
                     return self._host.queue_followup(session, prompt, max_steps, images=images)
-                self._host.check_session(session)
                 if not self._host.admits_fresh_work(session):
                     raise ValueError("unfinished session requires explicit resume")
                 root_id, initial_root_budget, birth_model = self._resolve_root_authorization(

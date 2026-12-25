@@ -435,7 +435,8 @@ def _execute_run_streaming(
         target_session_id = session_id
         try:
             cursor = core.session(target_session_id).last_event_sequence
-        except UnknownSession:
+        except KeyError, UnknownSession:
+            # Core.run admits a fresh named session; absence before its first commit is expected.
             cursor = 0
     result_box: list[CoreResult] = []
     error_box: list[BaseException] = []
@@ -464,7 +465,7 @@ def _execute_run_streaming(
         while True:
             try:
                 batch = core.events_after(target_session_id, after_sequence=cursor, limit=100)
-            except UnknownSession:
+            except KeyError, UnknownSession:
                 return
             if not batch:
                 return

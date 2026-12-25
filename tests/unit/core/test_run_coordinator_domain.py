@@ -302,3 +302,33 @@ def test_idle_long_session_reloads_immediately_after_restart(tmp_path: Path) -> 
         assert result.status == "ok", result.error
         assert result.data is not None
         assert result.data["activated"] is True
+
+
+@pytest.mark.parametrize("becomes_busy_after_lock", [False, True])
+def test_run_coordinator_checks_admission_before_either_busy_queue_path(becomes_busy_after_lock: bool) -> None:
+    host = MagicMock()
+    host.default_abort = Cancellation()
+    sess = SessionRecord(
+        session_id="s1",
+        workspace="/tmp/foreign",
+        status=SessionStatus.WAITING,
+        active_revision_id="rev-1",
+        run_id="r1",
+        turn=1,
+        last_event_sequence=2,
+    )
+    host.check_session.side_effect = ValueError("session workspace or revision mismatch")
+
+    @contextmanager
+    def mock_lock(sid: str) -> Generator[None]:
+        yield
+
+    host.session_lock.side_effect = mock_lock
+    if becomes_busy_after_lock:
+        host.store.session.side_effect = [KeyError("not present"), sess]
+    else:
+        host.store.session.return_value = sess
+    with pytest.raises(ValueError, match="workspace or revision mismatch"):
+        RunCoordinator(host).run("never enqueue", session_id="s1")
+    host.check_session.assert_called_once_with(sess)
+    host.queue_followup.assert_not_called()
