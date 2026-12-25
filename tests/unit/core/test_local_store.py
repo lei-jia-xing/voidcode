@@ -324,3 +324,65 @@ def test_gc_does_not_follow_replaced_state_parent(tmp_path: Path, monkeypatch: p
         collect_orphaned_local_dirs(root, live_session_ids=set(), apply=True)
     assert sentinel.read_text() == "KEEP"
     assert (original / "local" / "orphan").is_dir()
+
+
+@pytest.mark.parametrize("linked_root", [False, True])
+def test_session_local_dir_rejects_links_before_read_create_or_copy(tmp_path: Path, linked_root: bool) -> None:
+    root = tmp_path / "local"
+    if linked_root:
+        target = tmp_path / "external"
+        (target / "s1").mkdir(parents=True)
+        sentinel = target / "s1" / "keep"
+        link = root
+    else:
+        target = root / "s2"
+        target.mkdir(parents=True)
+        sentinel = target / "keep"
+        link = root / "s1"
+    sentinel.write_text("KEEP")
+    _linked_directory(link, target)
+    for create in (False, True):
+        with pytest.raises(OSError, match="must be a regular directory"):
+            session_local_dir(root, "s1", create=create)
+    with pytest.raises(OSError, match="must be a regular directory"):
+        copy_session_local_dir(root, "s1", "new")
+    assert sentinel.read_text() == "KEEP"
+    assert not (root / "new").exists()
+
+
+def test_scratch_creation_rechecks_directory_after_mkdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "local"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep"
+    sentinel.write_text("KEEP")
+    original_mode = outside.stat().st_mode
+    real_mkdir = Path.mkdir
+
+    def replace_created(path: Path, *args: Any, **kwargs: Any) -> None:
+        real_mkdir(path, *args, **kwargs)
+        if path == root / "s1":
+            path.rmdir()
+            _linked_directory(path, outside)
+
+    monkeypatch.setattr(Path, "mkdir", replace_created)
+    with pytest.raises(OSError, match="session scratch directory must be a regular directory"):
+        session_local_dir(root, "s1", create=True)
+    assert sentinel.read_text() == "KEEP" and outside.stat().st_mode == original_mode
+
+
+def test_scratch_missing_read_and_nondirectory_refusal(tmp_path: Path) -> None:
+    root = tmp_path / "local"
+    assert session_local_dir(root, "missing") == root / "missing"
+    assert not root.exists()
+    root.write_text("NOT DIRECTORY")
+    with pytest.raises(OSError, match="local scratch root must be a regular directory"):
+        session_local_dir(root, "missing", create=True)
+    assert root.read_text() == "NOT DIRECTORY"
+    root.unlink()
+    root.mkdir()
+    (root / "missing").write_text("NOT DIRECTORY")
+    with pytest.raises(OSError, match="session scratch directory must be a regular directory"):
+        session_local_dir(root, "missing", create=False)
+    assert (root / "missing").read_text() == "NOT DIRECTORY"
