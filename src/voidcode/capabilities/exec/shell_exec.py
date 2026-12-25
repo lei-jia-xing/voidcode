@@ -212,7 +212,7 @@ def build_shell_exec_display(body: ShellExecResultBody, preview: str = "") -> Ui
     if meta_parts:
         spans.append(ui.span(" · " + " · ".join(meta_parts), highlight="dim"))
     status = ui.text(*spans)
-    return UiViewData(root=ui.col(status, ui.text(preview)) if preview else status)
+    return UiViewData(root=ui.col(status, ui.text(preview, wrap="ellipsis")) if preview else status)
 
 
 class _ShellExecServices(ProcessServices, StateServices, ArtifactServices, Protocol):

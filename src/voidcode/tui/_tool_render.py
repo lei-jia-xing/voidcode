@@ -405,7 +405,8 @@ def render_tool_result(
         if diff_rows:
             rows.extend(diff_rows)
     if artifact_available:
-        hint = f"Full output: /output {sequence}" if sequence is not None and bounds.reference is not None else "Artifacts: Ctrl+O"
+        label = "Captured output" if bounds.partial or bounds.truncated else "Full output"
+        hint = f"{label}: /output {sequence}" if sequence is not None and bounds.reference is not None else "Artifacts: Ctrl+O"
         rows.append(resolved.fg("dim", hint))
     if suffix:
         rows.append(resolved.fg("dim", suffix))
