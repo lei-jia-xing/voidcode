@@ -706,17 +706,20 @@ def render_state_compact_human(payload: Mapping[str, object], *, color: bool) ->
 def render_state_gc_human(payload: Mapping[str, object], *, color: bool) -> str:
     artifacts = _as_seq(payload.get("artifacts"))
     spool = _as_seq(payload.get("process_spool"))
+    scratch = _as_seq(payload.get("local_scratch"))
     applied = bool(payload.get("applied", False))
-    total_bytes = sum(_as_int(m.get("bytes")) or 0 for x in (*artifacts, *spool) if (m := _as_mapping(x)) is not None)
-    if not artifacts and not spool:
-        return _dim("No unreferenced artifacts or expired process spool files found.", color=color)
+    total_bytes = sum(_as_int(m.get("bytes")) or 0 for x in (*artifacts, *scratch, *spool) if (m := _as_mapping(x)) is not None)
+    if not artifacts and not scratch and not spool:
+        return _dim("No unreferenced artifacts, orphan scratch directories, or expired process spool files found.", color=color)
     mode_label = "Reclaimed" if applied else "Dry-run"
     lines = [
         f"{_badge('ok' if applied else 'warn', color=color, label=mode_label)} · "
-        f"{len(artifacts)} artifact(s), {len(spool)} spool group(s) · {format_bytes(total_bytes)}"
+        f"{len(artifacts)} artifact(s), {len(scratch)} scratch dir(s), {len(spool)} spool group(s) · {format_bytes(total_bytes)} (file sizes)"
     ]
     if not applied:
-        lines.append(_dim("Run `voidcode state gc --confirm` after stopping running sessions to delete these files.", color=color))
+        lines.append(
+            _dim("Re-run this command with --confirm after stopping all Cores; the plan is recomputed and busy log groups are skipped.", color=color)
+        )
     return "\n".join(lines)
 
 

@@ -81,10 +81,14 @@ def test_local_store_containment_copy_delete_and_gc(tmp_path: Path) -> None:
     assert (dst_dir / "plan.md").read_text(encoding="utf-8") == "# Plan\n"
     assert (dst_dir / "web" / "page.md").read_text(encoding="utf-8") == "hello"
 
-    assert collect_orphaned_local_dirs(local_root, live_session_ids={"sess-1"}, apply=False) == ("sess-2",)
+    assert [
+        (item.session_id, item.files, item.bytes) for item in collect_orphaned_local_dirs(local_root, live_session_ids={"sess-1"}, apply=False)
+    ] == [("sess-2", 2, len("# Plan\nhello"))]
     assert dst_dir.is_dir()
     if local_store._local_gc_fd_supported():
-        assert collect_orphaned_local_dirs(local_root, live_session_ids={"sess-1"}, apply=True) == ("sess-2",)
+        assert [
+            (item.session_id, item.files, item.bytes) for item in collect_orphaned_local_dirs(local_root, live_session_ids={"sess-1"}, apply=True)
+        ] == [("sess-2", 2, len("# Plan\nhello"))]
         assert not dst_dir.exists()
     else:
         with pytest.raises(OSError, match="Cannot safely remove"):
@@ -193,9 +197,9 @@ def test_gc_skips_child_links_and_requires_safe_recursive_backend(tmp_path: Path
     outside.mkdir()
     (outside / "keep.txt").write_text("KEEP")
     _linked_directory(root / "linked", outside)
-    assert collect_orphaned_local_dirs(root, live_session_ids=set(), apply=False) == ("orphan",)
+    assert [item.session_id for item in collect_orphaned_local_dirs(root, live_session_ids=set(), apply=False)] == ["orphan"]
     if local_store._local_gc_fd_supported():
-        assert collect_orphaned_local_dirs(root, live_session_ids=set(), apply=True) == ("orphan",)
+        assert [item.session_id for item in collect_orphaned_local_dirs(root, live_session_ids=set(), apply=True)] == ["orphan"]
         assert not (root / "orphan").exists() and (root / "linked").is_symlink()
         (root / "orphan").mkdir()
     monkeypatch.setattr(local_store, "_local_gc_fd_supported", lambda: False)

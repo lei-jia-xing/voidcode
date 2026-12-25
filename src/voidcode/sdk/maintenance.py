@@ -61,10 +61,18 @@ class SpoolGarbage:
 
 
 @dataclass(frozen=True, slots=True)
+class LocalScratchGarbage:
+    session_id: str
+    files: int
+    bytes: int
+
+
+@dataclass(frozen=True, slots=True)
 class StateGcPlan:
     artifacts: tuple[ArtifactGarbage, ...] = ()
     applied: bool = False
     process_spool: tuple[SpoolGarbage, ...] = ()
+    local_scratch: tuple[LocalScratchGarbage, ...] = ()
 
     def as_payload(self) -> dict[str, object]:
         return asdict(self)

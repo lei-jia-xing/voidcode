@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
 from ..sdk._client_common import validated_session_id
+from ..sdk.maintenance import LocalScratchGarbage
 
 LOCAL_DIRECTORY: Final = "local"
 
@@ -80,7 +82,38 @@ def _clear_orphan_contents(descriptor: int) -> None:
             os.unlink(name, dir_fd=descriptor)
 
 
-def collect_orphaned_local_dirs(local_root: Path, *, live_session_ids: set[str], apply: bool) -> tuple[str, ...]:
+def _raise_walk_error(error: OSError) -> None:
+    raise error
+
+
+def _scratch_file_sizes(path: Path, *, descriptor: int | None) -> Iterator[int]:
+    """Count logical regular-file sizes without following links."""
+    if descriptor is not None:
+        # Walk the pinned orphan directory, not its mutable name.
+        for _, _, files, directory_fd in os.fwalk(".", onerror=_raise_walk_error, follow_symlinks=False, dir_fd=descriptor):
+            for file in files:
+                info = os.stat(file, dir_fd=directory_fd, follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode):
+                    yield info.st_size
+        return
+    # Preview only on platforms without fd-safe removal.
+    for directory, children, files in path.walk(on_error=_raise_walk_error):
+        children[:] = [child for child in children if not (directory / child).is_junction()]
+        for file in files:
+            info = (directory / file).lstat()
+            if stat.S_ISREG(info.st_mode):
+                yield info.st_size
+
+
+def _scratch_garbage(local_root: Path, name: str, *, descriptor: int | None = None) -> LocalScratchGarbage:
+    files = size = 0
+    for length in _scratch_file_sizes(local_root / name, descriptor=descriptor):
+        files += 1
+        size += length
+    return LocalScratchGarbage(name, files, size)
+
+
+def collect_orphaned_local_dirs(local_root: Path, *, live_session_ids: set[str], apply: bool) -> tuple[LocalScratchGarbage, ...]:
     """Find or safely remove orphan scratch dirs; never follow linked roots or children."""
     try:
         parent_info = local_root.parent.lstat()
@@ -107,7 +140,10 @@ def collect_orphaned_local_dirs(local_root: Path, *, live_session_ids: set[str],
             raise OSError(f"local scratch root changed during garbage collection: {local_root}")
         if apply and orphaned:
             raise OSError("Cannot safely remove orphan local scratch directories on this platform; no scratch files removed.")
-        return orphaned
+        garbage = tuple(_scratch_garbage(local_root, name) for name in orphaned)
+        if not _same_directory(parent_info, local_root.parent.lstat()) or not _same_directory(root_info, local_root.lstat()):
+            raise OSError(f"local scratch root changed during garbage collection: {local_root}")
+        return garbage
 
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     parent_fd = os.open(local_root.parent, flags)
@@ -124,26 +160,32 @@ def collect_orphaned_local_dirs(local_root: Path, *, live_session_ids: set[str],
                     for entry in entries
                     if entry.name not in live_session_ids and stat.S_ISDIR((info := entry.stat(follow_symlinks=False)).st_mode)
                 )
-            if apply:
-                for name, scanned in orphaned:
+            garbage: list[LocalScratchGarbage] = []
+            for name, scanned in orphaned:
+                if not _same_directory(parent_info, local_root.parent.lstat()) or not _same_directory(root_info, local_root.lstat()):
+                    raise OSError(f"local scratch root changed during garbage collection: {local_root}")
+                child_fd = os.open(name, flags, dir_fd=descriptor)
+                try:
+                    if not _same_directory(scanned, os.fstat(child_fd)) or not _same_directory(
+                        scanned, os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+                    ):
+                        raise OSError(f"orphan scratch directory changed during garbage collection: {name}")
+                    item = _scratch_garbage(local_root, name, descriptor=child_fd)
                     if not _same_directory(parent_info, local_root.parent.lstat()) or not _same_directory(root_info, local_root.lstat()):
                         raise OSError(f"local scratch root changed during garbage collection: {local_root}")
-                    child_fd = os.open(name, flags, dir_fd=descriptor)
-                    try:
-                        if not _same_directory(scanned, os.fstat(child_fd)) or not _same_directory(
-                            scanned, os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-                        ):
-                            raise OSError(f"orphan scratch directory changed during garbage collection: {name}")
-                        # A name can be replaced even by a real directory
-                        # after our scan. Clear only the pinned original,
-                        # never recursively delete a new object at that name.
+                    if not _same_directory(scanned, os.stat(name, dir_fd=descriptor, follow_symlinks=False)):
+                        raise OSError(f"orphan scratch directory changed during garbage collection: {name}")
+                    if apply:
+                        # Count and clear only the same pinned original. Never
+                        # recursively delete a new object at the orphan name.
                         _clear_orphan_contents(child_fd)
                         if not _same_directory(scanned, os.stat(name, dir_fd=descriptor, follow_symlinks=False)):
                             raise OSError(f"orphan scratch directory changed during garbage collection: {name}")
                         os.rmdir(name, dir_fd=descriptor)
-                    finally:
-                        os.close(child_fd)
-            return tuple(name for name, _ in orphaned)
+                    garbage.append(item)
+                finally:
+                    os.close(child_fd)
+            return tuple(garbage)
         finally:
             os.close(descriptor)
     finally:
