@@ -86,6 +86,7 @@ def todo_presentation(state: TodoState, *, offset: int = 0, limit: int = 10) -> 
 
 
 _TASK_OP_LABELS: Mapping[TodoOp, str] = {
+    TodoOp.EDIT: "Keep current status",
     TodoOp.START: "Start task",
     TodoOp.DONE: "Mark completed",
     TodoOp.DROP: "Abandon task",
@@ -106,4 +107,4 @@ def task_operations(task: TodoTask) -> list[dict[str, str]]:
         ops = (TodoOp.BLOCK, *ops)
         if task["status"] != "in_progress":
             ops = (TodoOp.START, *ops)
-    return [{"id": op.value, "label": _TASK_OP_LABELS[op]} for op in ops]
+    return [{"id": op.value, "label": _TASK_OP_LABELS[op]} for op in (TodoOp.EDIT, *ops)]
