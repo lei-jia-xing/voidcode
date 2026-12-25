@@ -7,6 +7,7 @@ import socket
 import threading
 import time
 from collections.abc import AsyncGenerator, Iterator
+from contextlib import aclosing
 from pathlib import Path
 
 import pytest
@@ -189,3 +190,115 @@ def test_local_stream_cancel_wakes_commit_wait_immediately(tmp_path: Path) -> No
         elapsed, gen_before, gen_after = asyncio.run(_exercise())
         assert elapsed < 1.0, f"local stream cancel stalled waiting on commit timeout: {elapsed:.2f}s"
         assert gen_after > gen_before, "cancel did not wake commit waiters via notify_commit()"
+
+
+@pytest.mark.parametrize("arm", ["local", "remote"])
+def test_sdk_stream_close_never_cancels_the_consumer_task(remote, arm: str) -> None:
+    base, core, _heads, closed = remote
+    client = CoreLocalClient(core, workspace=core.workspace) if arm == "local" else CoreRpcClient(base)
+
+    async def exercise() -> None:
+        preclosed = StreamCancellation()
+        preclosed.close()
+        assert [frame async for frame in client.events_stream("s1", follow=False, cancel=preclosed)] == []
+        # This await used to receive a delayed task.cancel() in the RPC arm.
+        await asyncio.sleep(0)
+
+        handle = StreamCancellation()
+        async with aclosing(client.events_stream("s1", follow=True, cancel=handle)) as stream:
+            assert isinstance(await anext(stream), HeadFrame)
+            # Closing from another thread while application code owns the
+            # yielded frame must not cancel that unrelated application work.
+            await asyncio.to_thread(handle.close)
+            await asyncio.sleep(0)
+            with pytest.raises(StopAsyncIteration):
+                await anext(stream)
+
+        # Sequential reuse of an unclosed handle (as in TUI reconnect) is
+        # permitted, but a second live iterator cannot steal its stop signal.
+        reusable = StreamCancellation()
+        for _ in range(2):
+            assert [type(frame) async for frame in client.events_stream("s1", follow=False, cancel=reusable)] == [HeadFrame]
+        async with aclosing(client.events_stream("s1", follow=True, cancel=reusable)) as first:
+            assert isinstance(await anext(first), HeadFrame)
+            async with aclosing(client.events_stream("s2", follow=True, cancel=reusable)) as second:
+                with pytest.raises(RuntimeError, match="already attached"):
+                    await anext(second)
+            reusable.close()
+            with pytest.raises(StopAsyncIteration):
+                await anext(first)
+
+    try:
+        asyncio.run(exercise())
+        if arm == "remote":
+            assert closed["s1"].wait(5), "server subscription survived iterator stop"
+        assert client.get_session("s1").session_id == "s1"
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("arm", ["local", "remote"])
+@pytest.mark.parametrize("with_handle", [False, True])
+def test_sdk_stream_external_timeout_propagates_and_unsubscribes(remote, arm: str, with_handle: bool) -> None:
+    base, core, _heads, closed = remote
+    client = CoreLocalClient(core, workspace=core.workspace) if arm == "local" else CoreRpcClient(base)
+
+    async def exercise() -> None:
+        cancel = StreamCancellation() if with_handle else None
+        async with aclosing(client.events_stream("s1", follow=True, cancel=cancel)) as stream:
+            assert isinstance(await anext(stream), HeadFrame)
+            with pytest.raises(TimeoutError):
+                async with asyncio.timeout(0.15):
+                    await anext(stream)
+        # A caller-owned timeout must not turn a reusable handle into closed.
+        if cancel is not None:
+            assert not cancel.is_closed
+        assert client.get_session("s1").session_id == "s1"
+
+    try:
+        asyncio.run(exercise())
+        if arm == "remote":
+            assert closed["s1"].wait(5), "server subscription survived external timeout"
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("arm", ["local", "remote"])
+def test_sdk_stream_stop_during_initial_read_is_prompt(remote, arm: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    base, core, heads, _closed = remote
+    client = CoreLocalClient(core, workspace=core.workspace) if arm == "local" else CoreRpcClient(base)
+    started = threading.Event()
+    release = threading.Event()
+    original = core.session_row
+
+    def delayed(session_id: str):
+        started.set()
+        if not release.wait(10):
+            raise TimeoutError("test never released initial row read")
+        return original(session_id)
+
+    monkeypatch.setattr(core, "session_row", delayed)
+
+    async def exercise() -> None:
+        cancel = StreamCancellation()
+
+        async def consume() -> list[SessionFrame]:
+            return [frame async for frame in client.events_stream("s1", follow=True, cancel=cancel)]
+
+        task = asyncio.create_task(consume())
+        try:
+            assert await asyncio.to_thread(started.wait, 5), "initial read did not start"
+            cancel.close()
+            assert await asyncio.wait_for(task, timeout=2) == []
+        finally:
+            release.set()
+
+    try:
+        asyncio.run(exercise())
+        # A canceled startup must not create a late server subscription.
+        if arm == "remote":
+            assert not heads["s1"].is_set()
+        assert client.get_session("s1").session_id == "s1"
+    finally:
+        release.set()
+        client.close()

@@ -52,7 +52,7 @@ from voidcode.sdk._client_run_models import (
     RunResult,
     RunSpec,
 )
-from voidcode.sdk._client_stream import StreamCancellation
+from voidcode.sdk._client_stream import StreamCancellation, StreamStopped, wait_stream_operation
 from voidcode.sdk.arguments import validation_error_message
 from voidcode.sdk.commands import (
     CommandCatalog,
@@ -574,10 +574,7 @@ class CoreRpcClient(SessionClient):
     ) -> AsyncGenerator[SessionFrame]:
         identity = uuid4().hex
         sink: queue.Queue[_StreamQueueItem] = queue.Queue(maxsize=RPC_QUEUE_MESSAGES)
-        if cancel is not None:
-            task = asyncio.current_task()
-            if task is not None:
-                cancel.attach(asyncio.get_running_loop(), task)
+        stopped = cancel.attach(asyncio.get_running_loop()) if cancel is not None else None
         subscribed = False
         try:
             if cancel is not None and cancel.is_closed:
@@ -593,17 +590,21 @@ class CoreRpcClient(SessionClient):
             }
             if tail_limit is not None:
                 subscribe_params["tail_limit"] = tail_limit
-            await asyncio.to_thread(self._call, "session.subscribe", subscribe_params)
-            while True:
+            await wait_stream_operation(asyncio.to_thread(self._call, "session.subscribe", subscribe_params), stopped)
+            while cancel is None or not cancel.is_closed:
                 try:
-                    frame = await asyncio.to_thread(sink.get, True, 0.2)
+                    frame = await wait_stream_operation(asyncio.to_thread(sink.get, True, 0.2), stopped)
                 except queue.Empty:
                     continue
                 if isinstance(frame, _StreamEnd):
                     return
                 if isinstance(frame, Exception):
                     raise frame
+                if cancel is not None and cancel.is_closed:
+                    return
                 yield frame
+                if cancel is not None and cancel.is_closed:
+                    return
                 default_head_cursor = (
                     frame.hydration.through_sequence if isinstance(frame, HeadFrame) and frame.hydration is not None else after_sequence
                 )
@@ -635,16 +636,16 @@ class CoreRpcClient(SessionClient):
                                 pass
                 if isinstance(frame, ErrorFrame):
                     return
-        except asyncio.CancelledError:
+        except StreamStopped:
             return
         finally:
+            if cancel is not None and stopped is not None:
+                cancel.detach(stopped)
             with self._lock:
                 self._streams.pop(identity, None)
                 connected = self._socket is not None
             if subscribed and connected and not self._closed:
                 try:
                     await asyncio.to_thread(self._call, "session.unsubscribe", {"subscription_id": identity}, timeout=5)
-                except CoreClientError, asyncio.CancelledError:
+                except CoreClientError:
                     pass
-            if cancel is not None:
-                cancel.detach()

@@ -1,26 +1,43 @@
-"""Thread-safe cancellation handle for one owned event-stream connection."""
+"""Thread-safe cancellation handle for one owned event-stream iterator."""
 
 from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Awaitable, Callable
+
+
+class StreamStopped(Exception):
+    """The stream's own cancellation handle was closed."""
+
+
+async def wait_stream_operation[T](operation: Awaitable[T], stopped: asyncio.Future[None] | None) -> T:
+    """Race an owned stream operation against its stop signal, never cancel its caller."""
+    if stopped is None:
+        return await operation
+    work = asyncio.ensure_future(operation)
+    try:
+        done, _ = await asyncio.wait((work, stopped), return_when=asyncio.FIRST_COMPLETED)
+        if stopped in done:
+            raise StreamStopped
+        return work.result()
+    except BaseException:
+        work.cancel()
+        await asyncio.gather(work, return_exceptions=True)
+        raise
 
 
 class StreamCancellation:
-    """Cancels one owned event-stream connection from another thread.
+    """One-shot stop signal for an owned event-stream iterator, safe to close from any thread.
 
-    Neutral stdlib-only handle: the owning stream attaches its running loop +
-    task structurally, and any thread (or a newer generation replacing it) may
-    close it. No transport or client dependency.
+    Closing the handle does not cancel the consumer's task. A closed handle stays
+    closed; callers must use a new handle for a new stream.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._closed = False
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._task: asyncio.Task[Any] | None = None
+        self._stopped: asyncio.Future[None] | None = None
         self._on_close: Callable[[], None] | None = None
 
     @property
@@ -31,41 +48,45 @@ class StreamCancellation:
     def close(self) -> None:
         with self._lock:
             self._closed = True
-            loop = self._loop
-            task = self._task
-            on_close = self._on_close
-            self._loop = None
-            self._task = None
-            self._on_close = None
-        if loop is not None and task is not None and not task.done() and not loop.is_closed():
-            loop.call_soon_threadsafe(task.cancel)
+            stopped, self._stopped = self._stopped, None
+            on_close, self._on_close = self._on_close, None
+        if stopped is not None:
+            loop = stopped.get_loop()
+
+            def wake() -> None:
+                if not stopped.done():
+                    stopped.set_result(None)
+
+            if not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(wake)
+                except RuntimeError:
+                    # The loop can finish between the check and scheduling.
+                    if not loop.is_closed():
+                        raise
         if on_close is not None:
             on_close()
 
     def attach(
         self,
         loop: asyncio.AbstractEventLoop,
-        task: asyncio.Task[Any],
         *,
         on_close: Callable[[], None] | None = None,
-    ) -> None:
-        """Bind the running stream; a pre-closed handle cancels it at once."""
+    ) -> asyncio.Future[None]:
+        """Bind exactly one live stream and return its stop signal."""
+        stopped = loop.create_future()
         with self._lock:
             if self._closed:
-                should_cancel = True
+                stopped.set_result(None)
+            elif self._stopped is not None:
+                raise RuntimeError("stream cancellation handle is already attached")
             else:
-                should_cancel = False
-                self._loop = loop
-                self._task = task
+                self._stopped = stopped
                 self._on_close = on_close
-        if should_cancel:
-            if not loop.is_closed():
-                loop.call_soon_threadsafe(task.cancel)
-            if on_close is not None:
-                on_close()
+        return stopped
 
-    def detach(self) -> None:
+    def detach(self, stopped: asyncio.Future[None]) -> None:
         with self._lock:
-            self._loop = None
-            self._task = None
-            self._on_close = None
+            if self._stopped is stopped:
+                self._stopped = None
+                self._on_close = None
