@@ -529,6 +529,16 @@ class CompletionController:
         self._composer.completion_groups = groups
         self._composer.set_completion(tuple(replacements), target_range=active.target_range)
         self._replacements = replacements
+        if isinstance(result, PathCompletionResult) and isinstance(active.request, PathCompletionRequest):
+            at_reference = active.draft[active.target_range[0] : active.target_range[0] + 1] == "@"
+            if result.truncated:
+                self._composer.completion_notice = f"{len(result.entries)} paths returned · refine search"
+            elif not replacements:
+                self._composer.completion_notice = (
+                    "No paths · @**/name searches deeper" if at_reference and active.request.depth == 1 else "No matching existing paths"
+                )
+            elif at_reference and not active.request.query and active.request.depth == 1:
+                self._composer.completion_notice = "@**/name searches nested files"
 
     def _clear_popup(self) -> None:
         self._composer.set_completion(())

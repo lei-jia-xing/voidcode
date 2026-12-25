@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import queue
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from tests.fixtures.tui_stubs import StubClient
 from voidcode.capabilities.files.path_queries import PathCompletionEntry, PathCompletionResult
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.tui.completion import CompletionController
-from voidcode.tui.composer import Composer
+from voidcode.tui.composer import Composer, ComposerAction
 from voidcode.tui.input_catalog import InputCatalog
 from voidcode.tui.keys import Key
 from voidcode.tui.shell_completion import shell_path_replacement, shell_path_token
@@ -205,3 +206,46 @@ def test_shell_completion_refuses_ambiguous_and_non_posix_contexts() -> None:
     token, reason = shell_path_token(draft, len(draft), "!", "cmd")
     assert token is None
     assert reason == "cmd path completion is unsupported"
+
+
+def test_empty_and_truncated_path_feedback_is_ephemeral_and_epoch_bound(monkeypatch: Any) -> None:
+    controller, composer, events = _controller(monkeypatch)
+    committed: list[str] = []
+
+    def apply(frame: Any) -> None:
+        controller.apply(frame, committed, catalog_revision="rev-1", session_id="s1", generation=0)
+
+    composer.set_text("@missing")
+    _sync(controller, _catalog_present)
+    missing = replace(events.get_nowait(), result=PathCompletionResult("missing", (), False))
+    apply(missing)
+    assert not composer.completion
+    assert "@**/name" in composer.completion_notice
+    assert "No paths" in "".join(composer.completion_rows())
+    assert composer.handle_key(Key("escape")).action == ComposerAction.NONE
+    assert composer.value == "@missing" and not composer.completion_notice
+    _sync(controller, _catalog_present, dismissed=True)
+    apply(missing)
+    assert not composer.completion_notice
+
+    composer.set_text("@many")
+    _sync(controller, _catalog_present)
+    truncated = replace(
+        events.get_nowait(),
+        result=PathCompletionResult("many", (PathCompletionEntry("many-a.txt", "file"), PathCompletionEntry("many-b.txt", "file")), True),
+    )
+    apply(truncated)
+    assert composer.completion_notice == "2 paths returned · refine search"
+    assert len(composer.completion_rows(max_rows=2)) == 2
+    composer.handle_key(Key("down"))
+    assert composer.completion_notice == "2 paths returned · refine search"
+
+    _sync(controller, _catalog_present)
+    stale = replace(events.get_nowait(), result=PathCompletionResult("many", (), True))
+    composer.set_text("@new")
+    _sync(controller, _catalog_present)
+    apply(stale)
+    assert not composer.completion_notice
+    apply(events.get_nowait())
+    assert not composer.completion_notice
+    assert committed == []
