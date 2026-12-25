@@ -58,9 +58,9 @@ from voidcode.sdk import (
     ProviderTurnResult,
     TextOutput,
     ToolCall,
-    ToolDefinition,
     ToolSuccess,
 )
+from voidcode.sdk import JsonArguments, tool
 
 
 def _read_json(path):
@@ -131,21 +131,25 @@ class _LimitsProvider(_PlainProvider):
         )
 
 
-class _BigText:
-    definition = ToolDefinition("bigtext", "Return size filler bytes of model text")
+@tool(
+    name="bigtext",
+    description="Return size filler bytes of model text",
+    args=JsonArguments({}),
+)
+def _big_text(args, *, context, services):
+    return ToolSuccess("bigtext", TextOutput("B" * int(args.get("size", 60000))))
 
-    def invoke(self, call, *, context, services):
-        return ToolSuccess(call.tool_name, TextOutput("B" * int(call.arguments.get("size", 60000))))
 
+def _shot(data):
+    @tool(
+        name="shot",
+        description="Return one inline test image",
+        args=JsonArguments({}),
+    )
+    def run(args, *, context, services):
+        return ToolSuccess("shot", AttachmentOutput("image/png", f"data:image/png;base64,{data}"))
 
-class _Shot:
-    definition = ToolDefinition("shot", "Return one inline test image")
-
-    def __init__(self, data):
-        self._data = data
-
-    def invoke(self, call, *, context, services):
-        return ToolSuccess(call.tool_name, AttachmentOutput("image/png", f"data:image/png;base64,{self._data}"))
+    return run
 
 
 def create_plugin(config=None):
@@ -154,7 +158,7 @@ def create_plugin(config=None):
         provider = _LimitsProvider(cfg["evidence"], cfg["script"], cfg["limits_file"])
     else:
         provider = _PlainProvider(cfg["evidence"], cfg["script"])
-    return Plugin(providers=(provider,), tools=(_BigText(), _Shot(cfg["image_data"])))
+    return Plugin(providers=(provider,), tools=(_big_text, _shot(cfg["image_data"])))
 '''
 
 

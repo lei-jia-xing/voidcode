@@ -8,8 +8,8 @@ import sys
 from pathlib import Path
 
 from tests.fixtures.fake_services import FakeServices
-from voidcode.capabilities.files.glob_tool import GlobTool
-from voidcode.capabilities.files.grep_tool import GrepTool
+from voidcode.capabilities.files.glob_tool import glob as GLOB_TOOL
+from voidcode.capabilities.files.grep_tool import grep as GREP_TOOL
 from voidcode.core.storage.store import SqliteStore
 from voidcode.plugins.compaction.compaction_plugin import CompactionConfig, compaction_observer
 from voidcode.sdk import ProviderTokenUsage, TextOutput, ToolCall, ToolFailure, ToolSuccess, UsageFact
@@ -39,7 +39,7 @@ def test_grep_skips_oversized_lines_in_directory_search_but_errors_on_direct_fil
     (tmp_path / "minified.js").write_text("x" * 70_000 + "NEEDLE\n", encoding="utf-8")
     (tmp_path / "app.py").write_text("value = 'NEEDLE'\n", encoding="utf-8")
 
-    tool = GrepTool()
+    tool = GREP_TOOL
     ctx = make_tool_context(workspace=tmp_path)
     services = FakeServices(workspace_root=tmp_path)
 
@@ -67,7 +67,7 @@ def test_glob_equal_mtime_keeps_lexicographically_first_paths_and_narrows_prefix
         p.write_text("# py\n", encoding="utf-8")
         os.utime(p, (fixed_mtime, fixed_mtime))
 
-    tool = GlobTool()
+    tool = GLOB_TOOL
     ctx = make_tool_context(workspace=tmp_path)
     services = FakeServices(workspace_root=tmp_path)
 

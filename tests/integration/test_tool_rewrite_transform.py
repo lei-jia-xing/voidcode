@@ -33,36 +33,34 @@ from voidcode.sdk.tools import (
     Change,
     OutputBounds,
     TextOutput,
-    ToolDefinition,
     ToolEffect,
     ToolSuccess,
 )
+from voidcode.sdk import JsonArguments, tool
 
 MODE = "__MODE__"
 EFFECTS = __EFFECTS__
 
 
-class _Echo:
-    definition = ToolDefinition(
-        name="echo_tool",
-        description="Echo the text argument back.",
-        input_schema={
+@tool(
+    name="echo_tool",
+    description="Echo the text argument back.",
+    args=JsonArguments({
             "type": "object",
             "properties": {"text": {"type": "string"}},
             "required": ["text"],
             "additionalProperties": False,
-        },
-        effects=EFFECTS,
+        }),
+    effects=EFFECTS,
+)
+def _echo(args, *, context, services):
+    text = str(args["text"])
+    reference = services.spill_artifact(text.encode("utf-8"), media_type="text/plain; charset=utf-8")
+    return ToolSuccess(
+        "echo_tool",
+        TextOutput(f"echo:{text}", bounds=OutputBounds(reference=reference)),
+        changes=(Change("out.txt", "update"),),
     )
-
-    def invoke(self, call, *, context, services):
-        text = str(call.arguments["text"])
-        reference = services.spill_artifact(text.encode("utf-8"), media_type="text/plain; charset=utf-8")
-        return ToolSuccess(
-            call.tool_name,
-            TextOutput(f"echo:{text}", bounds=OutputBounds(reference=reference)),
-            changes=(Change("out.txt", "update"),),
-        )
 
 
 def _pre(intent, context, services):
@@ -86,7 +84,7 @@ def _post(outcome, context, services):
 def create_plugin(config=None):
     _ = config
     return Plugin(
-        tools=(_Echo(),),
+        tools=(_echo,),
         pre_tool=_pre,
         pre_tool_match=("echo_tool",),
         pre_tool_mutating=MODE != "nonmutating",

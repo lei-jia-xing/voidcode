@@ -32,30 +32,29 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command, CommandInvocation, CommandResult
 from voidcode.sdk.plugin import Plugin, StateSchema
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 
 
-class Touch:
-    definition = CommandDefinition(
-        name="statep.touch",
-        description="Store one state version",
-        argument_schema={{"type": "object", "properties": {{}}, "additionalProperties": False}},
-        effects=(ToolEffect.SESSION,),
-    )
-
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        state, version = services.get_state("session")
-        payload = dict(state or {{}})
-        payload["count"] = int(payload.get("count", 0)) + 1
-        services.replace_state(payload, expected_version=version, scope="session")
-        return CommandResult(status="ok", output=json.dumps(payload))
+@command(
+    name="statep.touch",
+    description="Store one state version",
+    args=JsonArguments({{"type": "object", "properties": {{}}, "additionalProperties": False}}),
+    effects=(ToolEffect.SESSION,),
+)
+def touch(args, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    state, version = services.get_state("session")
+    payload = dict(state or {{}})
+    payload["count"] = int(payload.get("count", 0)) + 1
+    services.replace_state(payload, expected_version=version, scope="session")
+    return CommandResult(status="ok", output=json.dumps(payload))
 
 
 def create_plugin(config: Mapping[str, object]) -> Plugin:
-    return Plugin(commands=(Touch(),), state=StateSchema(version={version}))
+    return Plugin(commands=(touch,), state=StateSchema(version={version}))
 """
 
 
@@ -221,42 +220,41 @@ from __future__ import annotations
 from collections.abc import Mapping
 from uuid import uuid4
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, ConfirmationRequest
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command, CommandInvocation, CommandResult, ConfirmationRequest
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 
 
-class Mutate:
-    definition = CommandDefinition(
-        name="mutate.confirm",
-        description="Mutate only after an explicit confirmation",
-        argument_schema={"type": "object", "properties": {}, "additionalProperties": False},
-        effects=(ToolEffect.WRITE,),
-    )
-
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        state, version = services.get_state("session")
-        if invocation.context.actor != "user":
-            request_id = uuid4().hex
-            return CommandResult(
-                status="pending_confirmation",
-                confirmation=ConfirmationRequest(
-                    request_id=request_id,
-                    owner="confirmer",
-                    command_name=self.definition.name,
-                    arguments={},
-                    ui_type="confirmation",
-                    ui_data={"request_id": request_id, "message": "mutate?", "actions": ["allow", "deny"]},
-                    expected_state_version=version,
-                ),
-            )
-        services.replace_state({"done": True}, expected_version=version, scope="session")
-        return CommandResult(status="ok", output="mutated")
+@command(
+    name="mutate.confirm",
+    description="Mutate only after an explicit confirmation",
+    args=JsonArguments({"type": "object", "properties": {}, "additionalProperties": False}),
+    effects=(ToolEffect.WRITE,),
+)
+def mutate(args, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    state, version = services.get_state("session")
+    if invocation.context.actor != "user":
+        request_id = uuid4().hex
+        return CommandResult(
+            status="pending_confirmation",
+            confirmation=ConfirmationRequest(
+                request_id=request_id,
+                owner="confirmer",
+                command_name='mutate.confirm',
+                arguments={},
+                ui_type="confirmation",
+                ui_data={"request_id": request_id, "message": "mutate?", "actions": ["allow", "deny"]},
+                expected_state_version=version,
+            ),
+        )
+    services.replace_state({"done": True}, expected_version=version, scope="session")
+    return CommandResult(status="ok", output="mutated")
 
 
 def create_plugin(config: Mapping[str, object]) -> Plugin:
-    return Plugin(commands=(Mutate(),))
+    return Plugin(commands=(mutate,))
 """
 
 

@@ -6,12 +6,12 @@ runtime server states, so listing servers never spawns one.
 
 from __future__ import annotations
 
-from typing import ClassVar, TypedDict
+from typing import TypedDict
 
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
+from voidcode.sdk.commands import Command, CommandInvocation, CommandPresentation, CommandResult, SlashEntry, command
 from voidcode.sdk.services import PluginServices
 
 from .lsp_manager import LspManager
@@ -31,16 +31,8 @@ class _LspInventoryArgs(Arguments):
     server: str | None = Field(default=None, min_length=1)
 
 
-class LspInventoryCommand(PydanticCommand[_LspInventoryArgs]):
+class _LspInventoryHandler:
     """Report the language servers one workspace resolves to and their state."""
-
-    args_model = _LspInventoryArgs
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="lsp",
-        description="List the language servers this workspace resolves to and their state.",
-        entry=SlashEntry(argument="server"),
-    )
 
     def __init__(self, manager: LspManager) -> None:
         self._manager = manager
@@ -107,6 +99,15 @@ class LspInventoryCommand(PydanticCommand[_LspInventoryArgs]):
             data={"mode": state.mode, "enabled": configuration.configured_enabled, "servers": servers},
             presentation=presentation,
         )
+
+
+def create_lsp_inventory_command(manager: LspManager) -> Command:
+    return command(
+        args=_LspInventoryArgs,
+        name="lsp",
+        description="List the language servers this workspace resolves to and their state.",
+        entry=SlashEntry(argument="server"),
+    )(_LspInventoryHandler(manager).invoke_args)
 
 
 def _render_servers(servers: list[_ServerRow], *, mode: LspManagerMode, enabled: bool) -> str:

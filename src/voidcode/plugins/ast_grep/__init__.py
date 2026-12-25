@@ -12,12 +12,12 @@ from collections.abc import Mapping
 
 from voidcode.sdk.plugin import Plugin, strict_plugin_config
 
-from .replace_tool import AstGrepReplaceTool
-from .search_tool import AstGrepTool
+from .replace_tool import ast_grep_replace
+from .search_tool import ast_grep
 
-__all__ = ["AstGrepReplaceTool", "AstGrepTool", "create_plugin"]
+__all__ = ["ast_grep_replace", "ast_grep", "create_plugin"]
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     strict_plugin_config(config, "ast_grep")
-    return Plugin(tools=(AstGrepTool(), AstGrepReplaceTool()))
+    return Plugin(tools=(ast_grep, ast_grep_replace))

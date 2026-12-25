@@ -57,75 +57,69 @@ def hello_observer(fact, ctx, services):
 
 from __future__ import annotations
 
-from voidcode.sdk.commands import CommandDefinition, CommandResult
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command
+from voidcode.sdk.commands import CommandResult
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import ToolEffect
 from voidcode.sdk.views import PluginViewDescriptor
 
 
-class HelloSetCommand:
-    definition = CommandDefinition(
-        name="hello_set",
-        description="Set the durable greeting.",
-        argument_schema={"type": "object", "properties": {"greeting": {"type": "string"}}},
-        effects=frozenset({ToolEffect.WRITE}),
-        busy_gate=False,
-    )
-
-    def invoke(self, invocation, services):
-        greeting = invocation.arguments.get("greeting", "hello")
-        state, version = services.get_state("session")
-        merged = dict(state or {})
-        merged["greeting"] = greeting
-        services.replace_state(merged, expected_version=version, scope="session")
-        services.stage_event("greeting_set", {"greeting": greeting})
-        services.enqueue_continuation({"action": "greet_followup", "greeting": greeting})
-        return CommandResult(status="ok", output=f"Set greeting to: {greeting}")
+@command(
+    name="hello_set",
+    description="Set the durable greeting.",
+    args=JsonArguments({"type": "object", "properties": {"greeting": {"type": "string"}}}),
+    effects=frozenset({ToolEffect.WRITE}),
+    busy_gate=False,
+)
+def hello_set_command(args, *, invocation, services):
+    greeting = invocation.arguments.get("greeting", "hello")
+    state, version = services.get_state("session")
+    merged = dict(state or {})
+    merged["greeting"] = greeting
+    services.replace_state(merged, expected_version=version, scope="session")
+    services.stage_event("greeting_set", {"greeting": greeting})
+    services.enqueue_continuation({"action": "greet_followup", "greeting": greeting})
+    return CommandResult(status="ok", output=f"Set greeting to: {greeting}")
 
 
-class HelloGetCommand:
-    definition = CommandDefinition(
-        name="hello_get",
-        description="Read the durable greeting.",
-        argument_schema={"type": "object", "additionalProperties": False},
-        effects=frozenset({ToolEffect.READ}),
-        busy_gate=False,
-    )
-
-    def invoke(self, invocation, services):
-        state, version = services.get_state("session")
-        greeting = (state or {}).get("greeting", "none")
-        usage_facts_seen = (state or {}).get("usage_facts_seen", 0)
-        data = {"greeting": greeting, "version": version, "usage_facts_seen": usage_facts_seen}
-        return CommandResult(status="ok", output=f"Current greeting: {greeting}", data=data)
+@command(
+    name="hello_get",
+    description="Read the durable greeting.",
+    args=JsonArguments({"type": "object", "additionalProperties": False}),
+    effects=frozenset({ToolEffect.READ}),
+    busy_gate=False,
+)
+def hello_get_command(args, *, invocation, services):
+    state, version = services.get_state("session")
+    greeting = (state or {}).get("greeting", "none")
+    usage_facts_seen = (state or {}).get("usage_facts_seen", 0)
+    data = {"greeting": greeting, "version": version, "usage_facts_seen": usage_facts_seen}
+    return CommandResult(status="ok", output=f"Current greeting: {greeting}", data=data)
 
 
-class HelloDetailCommand:
-    definition = CommandDefinition(
-        name="hello.detail",
-        description="Read greeting details.",
-        argument_schema={"type": "object", "additionalProperties": False},
-        effects=frozenset({ToolEffect.READ}),
-        busy_gate=False,
-    )
-
-    def invoke(self, invocation, services):
-        state, version = services.get_state("session")
-        greeting = (state or {}).get("greeting", "none")
-        return CommandResult(status="ok", data={"greeting": greeting, "version": version})
+@command(
+    name="hello.detail",
+    description="Read greeting details.",
+    args=JsonArguments({"type": "object", "additionalProperties": False}),
+    effects=frozenset({ToolEffect.READ}),
+    busy_gate=False,
+)
+def hello_detail_command(args, *, invocation, services):
+    state, version = services.get_state("session")
+    greeting = (state or {}).get("greeting", "none")
+    return CommandResult(status="ok", data={"greeting": greeting, "version": version})
 
 
-class GatedCommand:
-    definition = CommandDefinition(
-        name="gated_action",
-        description="Gated action requiring an idle session.",
-        argument_schema={"type": "object"},
-        effects=frozenset({ToolEffect.WRITE}),
-        busy_gate=True,
-    )
-
-    def invoke(self, invocation, services):
-        return CommandResult(status="ok", output="Executed gated action")
+@command(
+    name="gated_action",
+    description="Gated action requiring an idle session.",
+    args=JsonArguments({"type": "object"}),
+    effects=frozenset({ToolEffect.WRITE}),
+    busy_gate=True,
+)
+def gated_command(args, *, invocation, services):
+    return CommandResult(status="ok", output="Executed gated action")
 
 
 class HelloView:
@@ -144,11 +138,11 @@ class HelloView:
 
 
 def create_plugin(config):
-    return Plugin(commands=(HelloSetCommand(), HelloGetCommand(), HelloDetailCommand(), GatedCommand()), views=(HelloView(),)FACTORY_TAIL)
+    return Plugin(commands=(hello_set_command, hello_get_command, hello_detail_command, gated_command), views=(HelloView(),)FACTORY_TAIL)
 '''
     code = code.replace(
-        "from voidcode.sdk.commands import CommandDefinition, CommandResult\n",
-        "from voidcode.sdk.commands import CommandDefinition, CommandResult\n" + extra_imports,
+        "from voidcode.sdk.commands import CommandResult\n",
+        "from voidcode.sdk.commands import CommandResult\n" + extra_imports,
     )
     code = code.replace(
         "def create_plugin(config):", extra_callbacks + "\ndef create_plugin(config):" if with_context else "def create_plugin(config):"

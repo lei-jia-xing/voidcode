@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import ClassVar
 from urllib.parse import unquote
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -14,15 +13,19 @@ from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import canonical_json, own_json_value
 from voidcode.sdk.services import ChildPublicationDraft, PluginServices, ToolSourceServices
 from voidcode.sdk.tools import (
-    PydanticTool,
     TextOutput,
     ToolContribution,
-    ToolDefinition,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
+    tool,
 )
+
+_SUBMIT_RESULT_TOOL_NAME = "submit_result"
+
+
+_SEND_PARENT_TOOL_NAME = "send_parent"
 
 
 class SubmitResultArgs(BaseModel):
@@ -47,52 +50,45 @@ class SubmitResultBody:
         }
 
 
-class SubmitResultTool(PydanticTool[SubmitResultArgs]):
-    """Stage a typed child deliverable and finish the active delegated run normally."""
-
-    args_model = SubmitResultArgs
-
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="submit_result",
-        icon=Icon(glyph="✓"),
-        description=(
-            "Submit this delegated task's final accepted deliverable and complete the run cleanly. "
-            "When a result_schema is active, result must be a JSON object satisfying that schema."
-        ),
-        effects=frozenset({ToolEffect.READ, ToolEffect.SESSION}),
-        replay_policy="never",
-    )
-
-    def invoke_args(self, args: SubmitResultArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        _ = context
-        info = services.session_info()
-        if info.parent_session_id is None:
-            return ToolFailure(self.definition.name, "submit_result is only available inside a delegated child session")
-        raw = args.result
-        data = raw if isinstance(raw, dict) else None
-        if info.result_schema is not None and data is None:
-            return ToolFailure(self.definition.name, "declared result_schema requires a JSON object in result")
-        if isinstance(raw, str):
-            if not raw.strip():
-                return ToolFailure(self.definition.name, "submit_result result must be non-empty")
-            output_text = raw
-        else:
-            try:
-                output_text = canonical_json(own_json_value(raw))
-            except ValueError as exc:
-                return ToolFailure(self.definition.name, f"submit_result failed: {exc}")
-
+@tool(
+    name=_SUBMIT_RESULT_TOOL_NAME,
+    icon=Icon(glyph="✓"),
+    description="Submit this delegated task's final accepted deliverable and complete the run cleanly. "
+    "When a result_schema is active, result must be a JSON object satisfying that schema.",
+    effects=frozenset({ToolEffect.READ, ToolEffect.SESSION}),
+    replay_policy="never",
+    args=SubmitResultArgs,
+)
+def submit_result_tool(args: SubmitResultArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    _ = context
+    info = services.session_info()
+    if info.parent_session_id is None:
+        return ToolFailure(_SUBMIT_RESULT_TOOL_NAME, "submit_result is only available inside a delegated child session")
+    raw = args.result
+    data = raw if isinstance(raw, dict) else None
+    if info.result_schema is not None and data is None:
+        return ToolFailure(_SUBMIT_RESULT_TOOL_NAME, "declared result_schema requires a JSON object in result")
+    if isinstance(raw, str):
+        if not raw.strip():
+            return ToolFailure(_SUBMIT_RESULT_TOOL_NAME, "submit_result result must be non-empty")
+        output_text = raw
+    else:
         try:
-            services.publish_child_result(ChildPublicationDraft(output=output_text, data=data, finish_run=True))
-        except (ValueError, PermissionError) as exc:
-            return ToolFailure(self.definition.name, str(exc))
+            output_text = canonical_json(own_json_value(raw))
+        except ValueError as exc:
+            return ToolFailure(_SUBMIT_RESULT_TOOL_NAME, f"submit_result failed: {exc}")
 
-        encoded_bytes = len(output_text.encode("utf-8"))
-        return ToolSuccess(
-            self.definition.name,
-            TextOutput("Accepted deliverable and marked child run complete."),
-            body=SubmitResultBody(accepted=True, output_bytes=encoded_bytes, structured=data is not None),
-        )
+    try:
+        services.publish_child_result(ChildPublicationDraft(output=output_text, data=data, finish_run=True))
+    except (ValueError, PermissionError) as exc:
+        return ToolFailure(_SUBMIT_RESULT_TOOL_NAME, str(exc))
+
+    encoded_bytes = len(output_text.encode("utf-8"))
+    return ToolSuccess(
+        _SUBMIT_RESULT_TOOL_NAME,
+        TextOutput("Accepted deliverable and marked child run complete."),
+        body=SubmitResultBody(accepted=True, output_bytes=encoded_bytes, structured=data is not None),
+    )
 
 
 class SendParentArgs(BaseModel):
@@ -144,44 +140,37 @@ class SendParentBody:
         return payload
 
 
-class SendParentTool(PydanticTool[SendParentArgs]):
-    """Send an attributed progress note or question from a child session to its direct parent."""
-
-    args_model = SendParentArgs
-
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="send_parent",
-        icon=Icon(glyph="↑"),
-        description=(
-            "Send an attributed update or question to the parent session that spawned this child. "
-            "Use progress=true for non-blocking status updates; use await_reply=true when asking "
-            "the parent for clarification so wait deadlock checks engage immediately."
+@tool(
+    name=_SEND_PARENT_TOOL_NAME,
+    icon=Icon(glyph="↑"),
+    description="Send an attributed update or question to the parent session that spawned this child. "
+    "Use progress=true for non-blocking status updates; use await_reply=true when asking "
+    "the parent for clarification so wait deadlock checks engage immediately.",
+    effects=frozenset({ToolEffect.READ, ToolEffect.SESSION}),
+    replay_policy="never",
+    args=SendParentArgs,
+)
+def send_parent_tool(args: SendParentArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    _ = context
+    try:
+        receipt = services.send_parent(args.message, progress=args.progress, await_reply=args.await_reply)
+    except (ValueError, PermissionError, RuntimeError) as exc:
+        return ToolFailure(_SEND_PARENT_TOOL_NAME, str(exc))
+    note = "interim progress" if receipt.kind == "progress" else ("awaiting parent reply" if receipt.await_reply else "parent message")
+    return ToolSuccess(
+        _SEND_PARENT_TOOL_NAME,
+        TextOutput(f"Sent {note} to parent session {receipt.parent_session_id} ({receipt.delivery})."),
+        body=SendParentBody(
+            parent_session_id=receipt.parent_session_id,
+            child_session_id=receipt.child_session_id,
+            delivery=receipt.delivery,
+            parent_status=receipt.parent_status,
+            kind=receipt.kind,
+            await_reply=receipt.await_reply,
+            run_id=receipt.run_id,
+            message_id=receipt.message_id,
         ),
-        effects=frozenset({ToolEffect.READ, ToolEffect.SESSION}),
-        replay_policy="never",
     )
-
-    def invoke_args(self, args: SendParentArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        _ = context
-        try:
-            receipt = services.send_parent(args.message, progress=args.progress, await_reply=args.await_reply)
-        except (ValueError, PermissionError, RuntimeError) as exc:
-            return ToolFailure(self.definition.name, str(exc))
-        note = "interim progress" if receipt.kind == "progress" else ("awaiting parent reply" if receipt.await_reply else "parent message")
-        return ToolSuccess(
-            self.definition.name,
-            TextOutput(f"Sent {note} to parent session {receipt.parent_session_id} ({receipt.delivery})."),
-            body=SendParentBody(
-                parent_session_id=receipt.parent_session_id,
-                child_session_id=receipt.child_session_id,
-                delivery=receipt.delivery,
-                parent_status=receipt.parent_status,
-                kind=receipt.kind,
-                await_reply=receipt.await_reply,
-                run_id=receipt.run_id,
-                message_id=receipt.message_id,
-            ),
-        )
 
 
 def subagents_tool_source(context: ToolContext, services: ToolSourceServices) -> tuple[ToolContribution, ...]:
@@ -191,8 +180,8 @@ def subagents_tool_source(context: ToolContext, services: ToolSourceServices) ->
     if info.parent_session_id is None:
         return ()
     return (
-        ToolContribution(SubmitResultTool(), "subagents/submit_result"),
-        ToolContribution(SendParentTool(), "subagents/send_parent"),
+        ToolContribution(submit_result_tool, "subagents/submit_result"),
+        ToolContribution(send_parent_tool, "subagents/send_parent"),
     )
 
 

@@ -66,29 +66,30 @@ def test_emit_notice_commits_core_event_and_renders_durable_only(tmp_path: Path)
     (plugin_dir / "__init__.py").write_text(
         """from __future__ import annotations
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, SlashEntry
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command
+from voidcode.sdk.commands import CommandInvocation, CommandResult, SlashEntry
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import ToolEffect
 
 
-class NotifyCmd:
-    definition = CommandDefinition(
-        name="notifier.ping",
-        description="Emit both durable and ephemeral notices.",
-        entry=SlashEntry(path=("notifier", "ping")),
-        effects=frozenset({ToolEffect.SESSION}),
-    )
-
-    def invoke(self, invocation: CommandInvocation, services):
-        _ = invocation
-        services.emit_notice("Durable note", level="success", detail_uri="local://plan.md")
-        services.emit_notice("Ephemeral toast", level="info", ephemeral=True)
-        return CommandResult(status="ok", output="done")
+@command(
+    name="notifier.ping",
+    description="Emit both durable and ephemeral notices.",
+    args=JsonArguments({}),
+    entry=SlashEntry(path=("notifier", "ping")),
+    effects=frozenset({ToolEffect.SESSION}),
+)
+def notify_cmd(args, *, invocation: CommandInvocation, services):
+    _ = invocation
+    services.emit_notice("Durable note", level="success", detail_uri="local://plan.md")
+    services.emit_notice("Ephemeral toast", level="info", ephemeral=True)
+    return CommandResult(status="ok", output="done")
 
 
 def create_plugin(config):
     _ = config
-    return Plugin(commands=(NotifyCmd(),))
+    return Plugin(commands=(notify_cmd,))
 """,
         encoding="utf-8",
     )

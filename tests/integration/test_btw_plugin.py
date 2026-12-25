@@ -34,29 +34,27 @@ _NOTES_PLUGIN_SOURCE = '''"""Test-only plugin exposing one observable tool."""
 
 from __future__ import annotations
 
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolEffect, ToolSuccess
 
 
-class NotesWriteTool:
-    definition = ToolDefinition(
-        name="notes_write",
-        description="Write a note (test tool).",
-        input_schema={
-            "type": "object",
-            "properties": {"path": {"type": "string"}},
-            "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.WRITE}),
-        replay_policy="never",
-    )
-
-    def invoke(self, call, *, context, services):
-        return ToolSuccess(tool_name=self.definition.name, output=TextOutput(text="notes written"))
+@tool(
+    name="notes_write",
+    description="Write a note (test tool).",
+    args=JsonArguments(
+        {"type": "object", "properties": {"path": {"type": "string"}}, "additionalProperties": False}
+    ),
+    effects=frozenset({ToolEffect.WRITE}),
+    replay_policy="never",
+)
+def notes_write_tool(args, *, context, services):
+    return ToolSuccess(tool_name='notes_write', output=TextOutput(text="notes written"))
 
 
 def create_plugin(config):
-    return Plugin(tools=(NotesWriteTool(),))
+    return Plugin(tools=(notes_write_tool,))
 '''
 _USAGE_OBSERVER_SOURCE = '''"""Test-only usage observer recording model-query facts."""
 

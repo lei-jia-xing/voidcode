@@ -480,15 +480,15 @@ def test_expected_failure_boundary_is_shared_and_narrow() -> None:
     with pytest.raises(ModuleNotFoundError):
         importlib.import_module("voidcode.capabilities.files.errors")
 
-    @expected_failures
+    @expected_failures(tool_name="invariant")
     def invariant(call: ToolCall) -> ToolResult:
         raise ValueError("programmer bug")
 
-    @expected_failures
+    @expected_failures(tool_name="infrastructure")
     def infrastructure(call: ToolCall) -> ToolResult:
         raise OSError("io failure")
 
-    @expected_failures
+    @expected_failures(tool_name="expected")
     def expected(call: ToolCall) -> ToolResult:
         raise_tool_diagnostic(
             message="expected failure",

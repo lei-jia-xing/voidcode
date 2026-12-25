@@ -11,7 +11,7 @@ from jsonschema import validate
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.core.history_renderer import HistoryPage
-from voidcode.plugins.subagents.monitor import MONITOR_COMMAND, MonitorCommand, SubagentStatusView
+from voidcode.plugins.subagents.monitor import MONITOR_COMMAND, SubagentStatusView, monitor_command
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
@@ -42,8 +42,8 @@ class MonitorServices(FakeServices):
 
 
 def _open(tmp_path: Path, services: MonitorServices, arguments: Mapping[str, object], *, invoke: bool) -> CommandPresentation:
-    command = MonitorCommand()
-    validate(json_wire_object(arguments), json_wire_object(command.args_model.model_json_schema()))
+    command = monitor_command
+    validate(json_wire_object(arguments), json_wire_object(command.definition.argument_schema))
     context = ToolContext(workspace=tmp_path, session_id="root", run_id="run", invocation_id="monitor", revision_id="revision", actor="user")
     call = CommandInvocation(context=context, name=MONITOR_COMMAND, arguments=arguments)
     if invoke:
@@ -52,6 +52,7 @@ def _open(tmp_path: Path, services: MonitorServices, arguments: Mapping[str, obj
         assert result.presentation is not None
         presentation = result.presentation
     else:
+        assert command.prepare_input is not None
         presentation = command.prepare_input(call, services)
     assert len(json.dumps(json_wire_object(presentation.data), allow_nan=False).encode("utf-8")) <= MAX_VIEW_DATA_BYTES
     return presentation
@@ -280,13 +281,13 @@ def test_monitor_command_help_hides_pagination_cursors_while_preserving_schema()
     from voidcode.sdk.command_help import command_usage
     from voidcode.sdk.commands import CommandDescriptor
 
-    command = MonitorCommand()
+    command = monitor_command
     defn = command.definition
     descriptor = CommandDescriptor(
         name=defn.name,
         owner="subagents",
         description=defn.description,
-        argument_schema=command.argument_schema(),
+        argument_schema=command.definition.argument_schema,
         effects=tuple(defn.effects),
         busy_gate=defn.busy_gate,
         has_input=True,

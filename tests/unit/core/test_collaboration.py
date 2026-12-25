@@ -57,7 +57,8 @@ from __future__ import annotations
 import json
 
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import TextOutput, tool, ToolEffect, ToolFailure, ToolSuccess
 
 
 class FixtureBody:
@@ -68,26 +69,23 @@ class FixtureBody:
         return self.payload
 
 
-class CollaborationTool:
-    def __init__(self, definition):
-        self.definition = definition
-
-    def invoke(self, call, *, context, services):
-        if call.tool_name == "{probe}":
-            return ToolSuccess(call.tool_name, TextOutput("probe ran"))
-        if call.tool_name == "{wait}":
-            action = call.arguments["action"]
+def collaboration_handler(name):
+    def invoke(args, *, context, services):
+        if name == "{probe}":
+            return ToolSuccess(name, TextOutput("probe ran"))
+        if name == "{wait}":
+            action = args["action"]
             if action == "spawn":
                 child = services.spawn_child(
-                    str(call.arguments["prompt"]),
+                    str(args["prompt"]),
                     label="wait fixture",
-                    max_steps=call.arguments.get("max_steps"),
+                    max_steps=args.get("max_steps"),
                     notify_on_completion=False,
                 )
-                return ToolSuccess(call.tool_name, TextOutput(child), body=FixtureBody({{"child_id": child}}))
-            child_id = str(call.arguments["child_id"])
+                return ToolSuccess(name, TextOutput(child), body=FixtureBody({{"child_id": child}}))
+            child_id = str(args["child_id"])
             outcomes = services.wait_children((child_id,))
-            mode = call.arguments.get("mode", "success")
+            mode = args.get("mode", "success")
             if mode == "raise":
                 raise RuntimeError("consumer failed after waiting")
             if mode == "invalid":
@@ -95,66 +93,63 @@ class CollaborationTool:
             payload = [outcome.as_payload() for outcome in outcomes]
             if mode == "failure":
                 return ToolFailure(
-                    call.tool_name,
+                    name,
                     error="consumer reported a child result",
                     output=TextOutput("child result observed"),
                     body=FixtureBody({{"outcomes": payload}}),
                 )
-            return ToolSuccess(call.tool_name, TextOutput(json.dumps(payload, sort_keys=True)), body=FixtureBody({{"outcomes": payload}}))
-        child = services.spawn_child(str(call.arguments["prompt"]), label="delegated", notify_on_completion=True)
+            return ToolSuccess(name, TextOutput(json.dumps(payload, sort_keys=True)), body=FixtureBody({{"outcomes": payload}}))
+        child = services.spawn_child(str(args["prompt"]), label="delegated", notify_on_completion=True)
         outcome = services.join_child(child, timeout_seconds=30)
         if outcome.run_id is not None:
             services.acknowledge_child_completion(child, outcome.run_id)
         return ToolSuccess(
-            call.tool_name,
+            name,
             TextOutput(json.dumps({{"child": child, "status": outcome.status, "run_id": outcome.run_id}}, sort_keys=True)),
         )
+    return invoke
+
 def create_plugin(config):
     _ = config
     return Plugin(
         tools=(
-            CollaborationTool(
-                ToolDefinition(
-                    name="{ack}",
-                    description="Spawn one child, join it, and acknowledge the run it returned.",
-                    input_schema={{
-                        "type": "object",
-                        "properties": {{"prompt": {{"type": "string"}}}},
-                        "required": ["prompt"],
-                        "additionalProperties": False,
+            tool(
+                name="{ack}",
+                description="Spawn one child, join it, and acknowledge the run it returned.",
+                args=JsonArguments({{
+                    "type": "object",
+                    "properties": {{"prompt": {{"type": "string"}}}},
+                    "required": ["prompt"],
+                    "additionalProperties": False,
+                }}),
+                effects=frozenset({{ToolEffect.SESSION}}),
+            )(collaboration_handler("{ack}")),
+            tool(
+                name="{probe}",
+                description="A write-tier probe that parks under approval mode ask.",
+                args=JsonArguments({{"type": "object", "properties": {{}}, "additionalProperties": False}}),
+                effects=frozenset({{ToolEffect.WRITE}}),
+            )(collaboration_handler("{probe}")),
+            tool(
+                name="{wait}",
+                description="Spawn an unnotified child or wait for its exact outcome.",
+                args=JsonArguments({{
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {{
+                        "action": {{"type": "string", "enum": ["spawn", "wait"]}},
+                        "prompt": {{"type": "string"}},
+                        "child_id": {{"type": "string"}},
+                        "max_steps": {{"type": "integer", "minimum": 1}},
+                        "mode": {{"type": "string", "enum": ["success", "raise", "invalid", "failure"]}},
                     }},
-                    effects=frozenset({{ToolEffect.SESSION}}),
-                )
-            ),
-            CollaborationTool(
-                ToolDefinition(
-                    name="{probe}",
-                    description="A write-tier probe that parks under approval mode ask.",
-                    input_schema={{"type": "object", "properties": {{}}, "additionalProperties": False}},
-                    effects=frozenset({{ToolEffect.WRITE}}),
-                )
-            ),
-            CollaborationTool(
-                ToolDefinition(
-                    name="{wait}",
-                    description="Spawn an unnotified child or wait for its exact outcome.",
-                    input_schema={{
-                        "type": "object",
-                        "additionalProperties": False,
-                        "properties": {{
-                            "action": {{"type": "string", "enum": ["spawn", "wait"]}},
-                            "prompt": {{"type": "string"}},
-                            "child_id": {{"type": "string"}},
-                            "max_steps": {{"type": "integer", "minimum": 1}},
-                            "mode": {{"type": "string", "enum": ["success", "raise", "invalid", "failure"]}},
-                        }},
-                        "required": ["action"],
-                    }},
-                    effects=frozenset({{ToolEffect.READ, ToolEffect.SPAWN, ToolEffect.SESSION}}),
-                )
-            ),
+                    "required": ["action"],
+                }}),
+                effects=frozenset({{ToolEffect.READ, ToolEffect.SPAWN, ToolEffect.SESSION}}),
+            )(collaboration_handler("{wait}")),
         )
     )
+
 '''
 
 

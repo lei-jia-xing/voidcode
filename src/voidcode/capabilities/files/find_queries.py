@@ -1,7 +1,7 @@
 """Typed files queries used by ``find`` for workspace grep and text reads.
 
-The files plugin answers these queries by invoking the same ``GrepTool`` and
-``ReadTool`` implementations exposed to the model; find never imports or
+The files plugin answers these queries by invoking the same ``grep`` and
+``read`` implementations exposed to the model; find never imports or
 instantiates those tools. A query answer is a bounded JSON object, so the
 contract carries only the body fields find needs.
 """
@@ -15,8 +15,8 @@ from typing import NoReturn
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from voidcode.capabilities._query import TypedQuery
-from voidcode.capabilities.files.grep_tool import GrepArgs, GrepResultBody, GrepTool
-from voidcode.capabilities.files.read_tool import ReadArgs, ReadResultBody, ReadTool
+from voidcode.capabilities.files.grep_tool import GrepArgs, GrepResultBody, search_workspace_files
+from voidcode.capabilities.files.read_tool import ReadArgs, ReadResultBody, read_workspace_file
 from voidcode.capabilities.tool_errors import ToolDiagnosticError
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
@@ -118,8 +118,8 @@ class _QueryArtifactSink:
     """Consume read-tool artifact bytes without publishing them.
 
     The query result carries only the bounded text page; find never consumes the
-    artifact reference ReadTool builds for clipped/binary pages. The sink hashes
-    the bytes so ReadTool's normal page assembly still runs unchanged.
+    artifact reference read builds for clipped/binary pages. The sink hashes
+    the bytes so read's normal page assembly still runs unchanged.
     """
 
     def spill_artifact_stream(self, chunks: Iterable[bytes], *, media_type: str = "application/octet-stream") -> ArtifactReference:
@@ -160,7 +160,7 @@ def _grep_handler(request: FindGrepRequest, caller: PluginQueryCaller) -> FindGr
     if "://" in request.path:
         raise QueryContractError("workspace.find_grep accepts workspace file paths, not resource URIs")
     args = GrepArgs.model_validate(request.model_dump())
-    result = GrepTool().search_workspace_files(args, context=_query_context(caller))
+    result = search_workspace_files(args, context=_query_context(caller))
     if isinstance(result, ToolFailure):
         _raise_tool_failure(result)
     body = result.body
@@ -182,7 +182,7 @@ def _read_handler(request: FindReadRequest, caller: PluginQueryCaller) -> FindRe
     if "://" in request.path:
         raise QueryContractError("workspace.find_read accepts workspace file paths, not resource URIs")
     args = ReadArgs(path=request.path, offset=request.offset, limit=request.limit)
-    result = ReadTool().read_workspace_file(args, context=_query_context(caller), artifacts=_QUERY_ARTIFACTS)
+    result = read_workspace_file(args, context=_query_context(caller), artifacts=_QUERY_ARTIFACTS)
     if isinstance(result, ToolFailure):
         _raise_tool_failure(result)
     body = result.body

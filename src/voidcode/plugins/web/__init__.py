@@ -9,10 +9,10 @@ from collections.abc import Mapping
 
 from voidcode.sdk.plugin import Plugin, strict_plugin_config
 
-from .web_fetch import WebFetchTool
-from .web_search import WebSearchTool
+from .web_fetch import web_fetch_tool
+from .web_search import web_search_tool
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     strict_plugin_config(config, "web")
-    return Plugin(tools=(WebSearchTool(), WebFetchTool()))
+    return Plugin(tools=(web_search_tool, web_fetch_tool))

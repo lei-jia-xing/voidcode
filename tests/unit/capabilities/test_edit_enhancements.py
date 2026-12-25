@@ -6,8 +6,8 @@ import hashlib
 from pathlib import Path
 
 from tests.fixtures.fake_services import FakeServices
-from voidcode.capabilities.files.edit_tool import EditTool
-from voidcode.capabilities.files.range_edit import RangeEditTool
+from voidcode.capabilities.files.edit_tool import edit as EDIT_TOOL
+from voidcode.capabilities.files.range_edit import range_edit as RANGE_EDIT_TOOL
 from voidcode.sdk.hooks import InvocationFinishedFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.tools import Change, ReadObservation, TextOutput, ToolCall, ToolFailure, ToolSuccess
@@ -35,7 +35,7 @@ def _sha256(path: Path) -> str:
 def test_range_edit_whole_line_interval_replaces_lines_and_preserves_crlf(tmp_path: Path) -> None:
     target = tmp_path / "sample.py"
     target.write_bytes(b"first = 1\r\nsecond = 2\r\nthird = 3\r\n")
-    tool = RangeEditTool()
+    tool = RANGE_EDIT_TOOL
 
     result = tool.invoke(
         ToolCall(
@@ -59,9 +59,9 @@ def test_range_edit_whole_line_interval_replaces_lines_and_preserves_crlf(tmp_pa
     assert isinstance(result.output, TextOutput)
     assert "-second = 2" in result.output.text
     assert "+second = 200" in result.output.text
-    assert "exclusive" in str(RangeEditTool.definition.input_schema)
-    assert "42: " not in (EditTool.definition.manual or "")
-    assert "line-number prefix" not in str(EditTool.definition.input_schema)
+    assert "exclusive" in str(RANGE_EDIT_TOOL.definition.input_schema)
+    assert "42: " not in (EDIT_TOOL.definition.manual or "")
+    assert "line-number prefix" not in str(EDIT_TOOL.definition.input_schema)
     assert target.read_bytes() == b"first = 1\r\nsecond = 200\r\nthird = 3\r\n"
 
     bad = tool.invoke(
@@ -90,7 +90,7 @@ def test_edit_preserves_an_in_progress_change_and_reports_its_actual_hash(tmp_pa
     target = tmp_path / "broken.py"
     target.write_text("def ok():\n    pass\n", encoding="utf-8")
     broken_source = "def ok(:\n    pass\n"
-    res = EditTool().invoke(
+    res = EDIT_TOOL.invoke(
         ToolCall(
             tool_name="edit",
             arguments={
@@ -116,7 +116,7 @@ def test_edit_reports_match_lines_and_near_match_guidance(tmp_path: Path) -> Non
     target = tmp_path / "sample.py"
     target.write_text("alpha = 1\nbeta = 2\nalpha = 1\n    indented = True\n", encoding="utf-8")
 
-    ambiguous = EditTool().invoke(
+    ambiguous = EDIT_TOOL.invoke(
         ToolCall(tool_name="edit", arguments={"path": "sample.py", "oldString": "alpha = 1", "newString": "alpha = 9"}),
         context=_context(tmp_path),
         services=_NoopServices(),
@@ -127,7 +127,7 @@ def test_edit_reports_match_lines_and_near_match_guidance(tmp_path: Path) -> Non
     assert ambiguous.diagnostics.details["match_lines"] == (1, 3)
     assert "1, 3" in ambiguous.error
 
-    near = EditTool().invoke(
+    near = EDIT_TOOL.invoke(
         ToolCall(tool_name="edit", arguments={"path": "sample.py", "oldString": "\tindented = True", "newString": "\tindented = False"}),
         context=_context(tmp_path),
         services=_NoopServices(),
@@ -144,9 +144,9 @@ def test_edit_reports_match_lines_and_near_match_guidance(tmp_path: Path) -> Non
 
 def test_edit_and_write_inline_bounded_diffs_and_keep_creates_concise(tmp_path: Path) -> None:
     from voidcode.capabilities.files.mutation import MAX_OUTPUT_DIFF_BYTES, clip_diff_text
-    from voidcode.capabilities.files.write_tool import WriteTool
+    from voidcode.capabilities.files.write_tool import write as WRITE_TOOL
 
-    created = WriteTool().invoke(
+    created = WRITE_TOOL.invoke(
         ToolCall(tool_name="write", arguments={"path": "note.py", "content": "a = 1\nb = 2\n"}),
         context=_context(tmp_path),
         services=_NoopServices(),
@@ -154,7 +154,7 @@ def test_edit_and_write_inline_bounded_diffs_and_keep_creates_concise(tmp_path: 
     assert isinstance(created, ToolSuccess) and isinstance(created.output, TextOutput)
     assert created.output.text.startswith("Wrote ") and "---" not in created.output.text
 
-    overwritten = WriteTool().invoke(
+    overwritten = WRITE_TOOL.invoke(
         ToolCall(tool_name="write", arguments={"path": "note.py", "content": "a = 1\nb = 20\n"}),
         context=_context(tmp_path),
         services=_NoopServices(),
@@ -163,7 +163,7 @@ def test_edit_and_write_inline_bounded_diffs_and_keep_creates_concise(tmp_path: 
     assert "-b = 2" in overwritten.output.text
     assert "+b = 20" in overwritten.output.text
 
-    edited = EditTool().invoke(
+    edited = EDIT_TOOL.invoke(
         ToolCall(tool_name="edit", arguments={"path": "note.py", "oldString": "b = 20", "newString": "b = 30"}),
         context=_context(tmp_path),
         services=_NoopServices(),
@@ -185,7 +185,7 @@ def test_edit_and_range_edit_preserve_utf8_bom_and_eof_newline(tmp_path: Path) -
     no_eof = tmp_path / "bom_no_eof.txt"
     no_eof.write_bytes(bom + b"first = 1\nsecond = 2")
 
-    res_edit = EditTool().invoke(
+    res_edit = EDIT_TOOL.invoke(
         ToolCall(tool_name="edit", arguments={"path": "bom_no_eof.txt", "oldString": "first = 1", "newString": "first = 10"}),
         context=_context(tmp_path),
         services=_NoopServices(),
@@ -193,7 +193,7 @@ def test_edit_and_range_edit_preserve_utf8_bom_and_eof_newline(tmp_path: Path) -
     assert isinstance(res_edit, ToolSuccess)
     assert no_eof.read_bytes() == bom + b"first = 10\nsecond = 2"
 
-    res_range_line1 = RangeEditTool().invoke(
+    res_range_line1 = RANGE_EDIT_TOOL.invoke(
         ToolCall(
             tool_name="range_edit",
             arguments={"edits": [{"path": "bom_no_eof.txt", "startLine": 1, "endLine": 1, "newText": "first = 100"}]},
@@ -206,7 +206,7 @@ def test_edit_and_range_edit_preserve_utf8_bom_and_eof_newline(tmp_path: Path) -
 
     with_eof = tmp_path / "bom_with_eof.txt"
     with_eof.write_bytes(bom + b"first = 1\nsecond = 2\n")
-    res_range_line2 = RangeEditTool().invoke(
+    res_range_line2 = RANGE_EDIT_TOOL.invoke(
         ToolCall(
             tool_name="range_edit",
             arguments={"edits": [{"path": "bom_with_eof.txt", "startLine": 2, "endLine": 2, "newText": "second = 20"}]},
@@ -219,10 +219,10 @@ def test_edit_and_range_edit_preserve_utf8_bom_and_eof_newline(tmp_path: Path) -
 
 
 def test_grep_invalid_regex_returns_diagnostic_error(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.grep_tool import GrepTool
+    from voidcode.capabilities.files.grep_tool import grep as GREP_TOOL
 
     (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
-    res = GrepTool().invoke(
+    res = GREP_TOOL.invoke(
         ToolCall(tool_name="grep", arguments={"pattern": "[unclosed", "regex": True}),
         context=_context(tmp_path),
         services=_NoopServices(),
@@ -256,9 +256,9 @@ def _invocation_fact(
 
 
 def test_write_stale_read_guard_blocks_external_drift_and_avoids_false_positives(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.write_tool import WriteTool
+    from voidcode.capabilities.files.write_tool import write as WRITE_TOOL
 
-    tool = WriteTool()
+    tool = WRITE_TOOL
     target = tmp_path / "app.py"
     target.write_text("line1 = 1\nline2 = 2\n", encoding="utf-8")
     h1 = _sha256(target)
@@ -396,15 +396,15 @@ def test_write_stale_read_guard_blocks_external_drift_and_avoids_false_positives
 
 
 def test_glob_and_grep_honest_truncation_notices_at_max_limit(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.glob_tool import GlobTool
-    from voidcode.capabilities.files.grep_tool import GrepTool
+    from voidcode.capabilities.files.glob_tool import _finish_filesystem_glob
+    from voidcode.capabilities.files.glob_tool import glob as GLOB_TOOL
     from voidcode.capabilities.files.paths import MAX_RESULT_LIMIT
 
     (tmp_path / "a.txt").write_text("1\n", encoding="utf-8")
     (tmp_path / "b.txt").write_text("2\n", encoding="utf-8")
 
     # Glob offset error suppresses "increase limit" when already at MAX_RESULT_LIMIT.
-    at_max = GlobTool().invoke(
+    at_max = GLOB_TOOL.invoke(
         ToolCall(tool_name="glob", arguments={"pattern": "*.txt", "offset": 2, "limit": MAX_RESULT_LIMIT}),
         context=_context(tmp_path),
         services=_NoopServices(),
@@ -414,7 +414,7 @@ def test_glob_and_grep_honest_truncation_notices_at_max_limit(tmp_path: Path) ->
     assert "increase limit" not in (at_max.diagnostics.guidance or "")
     assert "already at maximum limit" in (at_max.diagnostics.guidance or "")
 
-    below_max = GlobTool().invoke(
+    below_max = GLOB_TOOL.invoke(
         ToolCall(tool_name="glob", arguments={"pattern": "*.txt", "offset": 2, "limit": 1}),
         context=_context(tmp_path),
         services=_NoopServices(),
@@ -424,7 +424,7 @@ def test_glob_and_grep_honest_truncation_notices_at_max_limit(tmp_path: Path) ->
     assert "increase limit" in (below_max.diagnostics.guidance or "")
 
     # Glob truncation message reflects cap honesty at MAX_RESULT_LIMIT.
-    max_glob = GlobTool()._finish_filesystem_glob(
+    max_glob = _finish_filesystem_glob(
         pattern_value="*.txt",
         path_display=".",
         relative_matches=["a.txt"],
@@ -437,9 +437,9 @@ def test_glob_and_grep_honest_truncation_notices_at_max_limit(tmp_path: Path) ->
     assert f"maximum limit={MAX_RESULT_LIMIT}" in max_glob.output.text
 
     # Grep truncation message notes MAX_RESULT_LIMIT when capped.
-    from voidcode.capabilities.files.grep_tool import GrepArgs, GrepResultMatch
+    from voidcode.capabilities.files.grep_tool import GrepArgs, GrepResultMatch, _success
 
-    max_grep = GrepTool._success(
+    max_grep = _success(
         GrepArgs(pattern="x", limit=MAX_RESULT_LIMIT),
         path_display=".",
         matches=[GrepResultMatch("a.txt", 1, "x", (1,), (), ())],

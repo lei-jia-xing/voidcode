@@ -36,11 +36,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command
+from voidcode.sdk.commands import CommandInvocation, CommandResult
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.provider import ProviderTurnRequest, ProviderTurnResult, TurnProvider
 from voidcode.sdk.services import PluginServices
-from voidcode.sdk.tools import Tool, ToolContext, ToolDefinition, ToolEffect, TextOutput, ToolBody
+from voidcode.sdk.tools import tool, ToolContext, ToolEffect, TextOutput, ToolSuccess, ToolResult
 
 _RECORDS_FILE = "provider_requests.jsonl"
 
@@ -70,11 +72,11 @@ class RecordingProvider(TurnProvider):
 import json
 
 
-class OverlayModeCommand:
-    definition = CommandDefinition(
-        name="mode.overlay",
-        description="Toggle overlay with optional model and reasoning_effort",
-        argument_schema={
+@command(
+    name="mode.overlay",
+    description="Toggle overlay with optional model and reasoning_effort",
+    args=JsonArguments(
+        {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["on", "off", "inspect"]},
@@ -83,55 +85,51 @@ class OverlayModeCommand:
             },
             "required": ["action"],
             "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.SESSION}),
-    )
-
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        action = invocation.arguments["action"]
-        if action == "on":
-            model = invocation.arguments.get("model")
-            effort = invocation.arguments.get("reasoning_effort")
-            services.set_overlay("read-only", model=model, reasoning_effort=effort)
-            state = services.overlay_state()
-            return CommandResult(status="ok", output=json.dumps(None if state is None else state.as_payload()))
-        if action == "off":
-            cleared = services.clear_overlay()
-            return CommandResult(status="ok", output=json.dumps({"cleared": cleared, "state": services.overlay_state()}))
+        }
+    ),
+    effects=frozenset({ToolEffect.SESSION}),
+)
+def overlay_mode_command(args, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    action = invocation.arguments["action"]
+    if action == "on":
+        model = invocation.arguments.get("model")
+        effort = invocation.arguments.get("reasoning_effort")
+        services.set_overlay("read-only", model=model, reasoning_effort=effort)
         state = services.overlay_state()
         return CommandResult(status="ok", output=json.dumps(None if state is None else state.as_payload()))
+    if action == "off":
+        cleared = services.clear_overlay()
+        return CommandResult(status="ok", output=json.dumps({"cleared": cleared, "state": services.overlay_state()}))
+    state = services.overlay_state()
+    return CommandResult(status="ok", output=json.dumps(None if state is None else state.as_payload()))
 
 
-class MutateTool(Tool):
-    definition = ToolDefinition(
-        name="demo_write",
-        description="Write dummy marker",
-        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-        effects=frozenset({ToolEffect.WRITE}),
-    )
+@tool(
+    name="demo_write",
+    description="Write dummy marker",
+    args=JsonArguments({"type": "object", "properties": {}, "additionalProperties": False}),
+    effects=frozenset({ToolEffect.WRITE}),
+)
+def mutate_tool(arguments: Mapping[str, object], *, context: ToolContext, services: PluginServices) -> ToolResult:
+    return ToolSuccess("demo_write", TextOutput(text="wrote"))
 
-    def execute(self, arguments: Mapping[str, object], context: ToolContext, services: PluginServices) -> ToolBody:
-        return TextOutput(text="wrote")
-
-
-class HookInspectTool(Tool):
-    definition = ToolDefinition(
-        name="demo_spawn_child",
-        description="Spawn child via services",
-        input_schema={
+@tool(
+    name="demo_spawn_child",
+    description="Spawn child via services",
+    args=JsonArguments(
+        {
             "type": "object",
             "properties": {"model": {"type": ["string", "null"]}},
             "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.SPAWN}),
-    )
-
-    def execute(self, arguments: Mapping[str, object], context: ToolContext, services: PluginServices) -> ToolBody:
-        raw_model = arguments.get("model")
-        child_id = services.spawn_child("child prompt", model=str(raw_model) if raw_model is not None else None)
-        outcome = services.join_child(child_id, timeout_seconds=10.0)
-        return TextOutput(text=f"child={outcome.status}:{outcome.output}")
-
+        }
+    ),
+    effects=frozenset({ToolEffect.SPAWN}),
+)
+def hook_inspect_tool(arguments: Mapping[str, object], *, context: ToolContext, services: PluginServices) -> ToolResult:
+    raw_model = arguments.get("model")
+    child_id = services.spawn_child("child prompt", model=str(raw_model) if raw_model is not None else None)
+    outcome = services.join_child(child_id, timeout_seconds=10.0)
+    return ToolSuccess("demo_spawn_child", TextOutput(text=f"child={outcome.status}:{outcome.output}"))
 
 def _context(session_info: object, services: PluginServices) -> tuple[()]:
     # Hook lease must be allowed to read overlay_state().
@@ -148,8 +146,8 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
             if name in providers_cfg:
                 providers.append(RecordingProvider(name, workspace))
     return Plugin(
-        tools=(MutateTool(), HookInspectTool()),
-        commands=(OverlayModeCommand(),),
+        tools=(mutate_tool, hook_inspect_tool),
+        commands=(overlay_mode_command,),
         providers=tuple(providers),
         context=_context,
     )

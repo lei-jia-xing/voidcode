@@ -7,8 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from tests.fixtures.tui_stubs import StubClient, StubTerminal
-from voidcode.capabilities.files.edit_tool import EditTool
-from voidcode.capabilities.files.write_tool import WriteTool
+from voidcode.capabilities.files.edit_tool import edit as EDIT_TOOL
+from voidcode.capabilities.files.write_tool import write as WRITE_TOOL
 from voidcode.config import parse_config
 from voidcode.sdk._client_common import (
     HealthModel,
@@ -77,8 +77,8 @@ def _type(app: CoreTuiApp, text: str) -> None:
 
 
 def test_structured_approval_preview_spec_roundtrip_and_custom_tool() -> None:
-    assert EditTool().definition.approval_preview is not None
-    assert WriteTool().definition.approval_preview is not None
+    assert EDIT_TOOL.definition.approval_preview is not None
+    assert WRITE_TOOL.definition.approval_preview is not None
 
     spec = ApprovalPreviewSpec(path_key="target", before_key="prev", after_key="next")
     custom_def = ToolDefinition(name="patch_symbol", description="Patch one symbol", approval_preview=spec)
@@ -134,7 +134,7 @@ def test_write_approval_preview_reads_existing_workspace_file_safely(tmp_path: P
     existing = tmp_path / "existing.py"
     existing.write_text("old = 1\n", encoding="utf-8")
     outside = tmp_path.parent / "outside_preview.py"
-    spec = WriteTool().definition.approval_preview
+    spec = WRITE_TOOL.definition.approval_preview
     assert spec is not None
 
     assert extract_diff_preview({"path": "existing.py", "content": "new = 2\n"}, spec=spec) is None

@@ -10,7 +10,7 @@ from tests.fixtures.core_factory import open_core_for_test
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.tui_stubs import StubClient, StubTerminal, settle_app
 from voidcode.plugins.compaction import create_plugin
-from voidcode.plugins.compaction.handoff import HandoffCommand
+from voidcode.plugins.compaction.handoff import handoff_command
 from voidcode.sdk import (
     Change,
     CommandInvocation,
@@ -100,7 +100,7 @@ class _HandoffServices(FakeServices):
 
 
 def test_handoff_empty_session_returns_noop(tmp_path: Path) -> None:
-    cmd = HandoffCommand()
+    cmd = handoff_command
     services = _HandoffServices(local_dir=tmp_path / "local")
     res = cmd.invoke(_invocation(tmp_path), services)
     assert res.status == "ok"
@@ -150,7 +150,7 @@ def test_handoff_structured_brief_collects_goal_files_and_local_plans(tmp_path: 
         _record(4, "assistant", "Updated src/auth/tokens.py; OAuth callback still pending."),
     )
     services = _HandoffServices(local_dir=local_dir, records=records, facts=facts, model_answer=None)
-    res = HandoffCommand().invoke(_invocation(tmp_path, goal="Finish OAuth callback tests"), services)
+    res = handoff_command.invoke(_invocation(tmp_path, goal="Finish OAuth callback tests"), services)
 
     assert res.status == "ok"
     assert res.data is not None
@@ -187,7 +187,7 @@ def test_handoff_model_distillation_and_visible_model_errors(tmp_path: Path) -> 
         records=records,
         model_answer="## Objective\nFix connection pool leak.\n\n## Next Steps\n- Add leak regression test.",
     )
-    res = HandoffCommand().invoke(_invocation(tmp_path, goal="Fix pool leak"), services)
+    res = handoff_command.invoke(_invocation(tmp_path, goal="Fix pool leak"), services)
     assert res.status == "ok"
     assert res.data is not None
     assert res.data["summary_source"] == "model"
@@ -197,7 +197,7 @@ def test_handoff_model_distillation_and_visible_model_errors(tmp_path: Path) -> 
 
     # Genuine provider/cancellation errors fail visibly instead of silently degrading.
     failing = _HandoffServices(local_dir=local_dir, records=records, model_answer=ModelQueryCancelled("cancelled"))
-    err = HandoffCommand().invoke(_invocation(tmp_path), failing)
+    err = handoff_command.invoke(_invocation(tmp_path), failing)
     assert err.status == "error"
     assert err.error is not None and "cancelled" in err.error.lower()
 
@@ -309,7 +309,7 @@ def test_handoff_immediately_after_plan_detects_active_plan_query(tmp_path: Path
             return super().query(name, arguments)
 
     services = _PlanQueryServices(local_dir=tmp_path / "missing-local")
-    res = HandoffCommand().invoke(_invocation(tmp_path), services)
+    res = handoff_command.invoke(_invocation(tmp_path), services)
     assert res.status == "ok"
     assert res.data is not None
     assert res.data["empty"] is False

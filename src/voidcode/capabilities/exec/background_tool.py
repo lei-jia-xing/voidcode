@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import ClassVar, Literal, final
+from typing import Literal
 from uuid import uuid4
 
 from voidcode.capabilities.tool_errors import expected_failures, raise_tool_diagnostic
@@ -16,15 +16,15 @@ from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
     ConfirmedStop,
     OutputBounds,
-    PydanticTool,
     TextOutput,
-    ToolDefinition,
+    Tool,
     ToolDiagnostics,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
     UnconfirmedStop,
+    tool,
 )
 
 from . import background_limits as _limits
@@ -66,71 +66,10 @@ from .background_state import (
 from .shell_exec import shell_argv
 
 
-@final
-class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
-    args_model = BackgroundProcessArgs
+def create_background_process_tool() -> Tool:
+    _registered_name = "background_process"
 
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="background_process",
-        icon=Icon(glyph="◷"),
-        description="Manage a workspace background process (start, ps, wait, logs, send, stop).",
-        manual=(
-            "Operations (pass null for parameters belonging to other ops):\n"
-            "- start: command (required), description?, ready_pattern?, ready_timeout? (1-30), notify_pattern?.\n"
-            "- ps: no extra arguments.\n"
-            "- wait: process_id (required), timeout_seconds (1-30, required).\n"
-            "- logs: process_id (required), stream? (stdout|stderr|both), offset?, limit? (1-500).\n"
-            "- send: process_id (required), input (required), newline?.\n"
-            "- stop: process_id (required).\n"
-            "Process rows are scoped to the current owner, workspace, and session; inspect proc://<process_id> via read."
-        ),
-        effects=frozenset({ToolEffect.EXECUTE}),
-    )
-
-    @expected_failures
-    def invoke_args(
-        self,
-        args: BackgroundProcessArgs,
-        *,
-        context: ToolContext,
-        services: PluginServices,
-    ) -> ToolResult:
-        workspace = context.require_workspace().resolve()
-        context.require_session_id()
-        if not workspace.is_dir():
-            raise_tool_diagnostic(
-                message=f"background_process workspace is not an existing directory: {workspace}",
-                error_kind="tool_environment_error",
-                reason="invalid_workspace",
-                retry_guidance="Retry from an existing workspace directory.",
-            )
-        if _is_aborted(context):
-            message = f"background_process {args.op} aborted before execution"
-            return ToolFailure(
-                tool_name=self.definition.name,
-                error=message,
-                output=TextOutput(message),
-                execution=CONFIRMED_CANCELLED_STOP,
-            )
-        op_args = args.to_operation_args()
-        if isinstance(op_args, _StartArgs):
-            return self._start(
-                op_args,
-                workspace=workspace,
-                services=services,
-                context=context,
-            )
-        if isinstance(op_args, _WaitArgs):
-            return self._wait(op_args, services=services, context=context)
-        if isinstance(op_args, _LogsArgs):
-            return self._logs(op_args, services=services, context=context)
-        if isinstance(op_args, _SendArgs):
-            return self._send(op_args, services=services, context=context)
-        if isinstance(op_args, _StopArgs):
-            return self._stop(op_args, services=services, context=context)
-        return self._ps(services=services, context=context)
-
-    def _start(self, args: _StartArgs, *, workspace: Path, services: PluginServices, context: ToolContext) -> ToolResult:
+    def _start(args: _StartArgs, *, workspace: Path, services: PluginServices, context: ToolContext) -> ToolResult:
         records, version = _read_records(services)
         process_id = f"proc-{uuid4().hex}"
         # The host refuses a duplicate id outright, so a start can never shadow a live process.
@@ -151,14 +90,14 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
                 details={"error": str(exc)},
             )
         if _is_aborted(context):
-            stopped, current, version = self._stop_started(
+            stopped, current, version = _stop_started(
                 process_id=handle.process_id,
                 handle=handle,
                 records=records,
                 version=version,
                 services=services,
             )
-            return self._start_cancelled(
+            return _start_cancelled(
                 args=args,
                 workspace=workspace,
                 handle=handle,
@@ -178,14 +117,14 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
         records[handle.process_id] = record
         version = _write_records(services, records, version)
         if _is_aborted(context):
-            stopped, current, version = self._stop_started(
+            stopped, current, version = _stop_started(
                 process_id=handle.process_id,
                 handle=handle,
                 records=records,
                 version=version,
                 services=services,
             )
-            return self._start_cancelled(
+            return _start_cancelled(
                 args=args,
                 workspace=workspace,
                 handle=handle,
@@ -195,14 +134,14 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
             )
         ready = _wait_for_ready(services, handle.process_id, pattern=args.ready_pattern, timeout=float(args.ready_timeout), context=context)
         if _is_aborted(context):
-            stopped, current, version = self._stop_started(
+            stopped, current, version = _stop_started(
                 process_id=handle.process_id,
                 handle=handle,
                 records=records,
                 version=version,
                 services=services,
             )
-            return self._start_cancelled(
+            return _start_cancelled(
                 args=args,
                 workspace=workspace,
                 handle=handle,
@@ -230,7 +169,7 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
                 readiness = f" Process exited with code {current.exit_code} before readiness pattern {args.ready_pattern!r} appeared."
         content = f"Started background process {handle.process_id} (pid={handle.pid}) for command: {args.command}.{readiness} Guidance: {guidance}"
         return ToolSuccess(
-            tool_name=self.definition.name,
+            tool_name=_registered_name,
             output=TextOutput(content),
             body=BackgroundProcessStartBody(
                 process_id=handle.process_id,
@@ -253,7 +192,6 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
         )
 
     def _stop_started(
-        self,
         *,
         process_id: str,
         handle: ProcessHandle,
@@ -274,7 +212,6 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
         return stopped, current, version
 
     def _start_cancelled(
-        self,
         *,
         args: _StartArgs,
         workspace: Path,
@@ -326,7 +263,7 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
                 guidance=guidance,
             )
         return ToolFailure(
-            tool_name=self.definition.name,
+            tool_name=_registered_name,
             error=message,
             output=TextOutput(f"{message} Guidance: {guidance}"),
             body=body,
@@ -339,14 +276,14 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
             execution=execution,
         )
 
-    def _wait(self, args: _WaitArgs, *, services: PluginServices, context: ToolContext) -> ToolResult:
+    def _wait(args: _WaitArgs, *, services: PluginServices, context: ToolContext) -> ToolResult:
         records, version = _read_records(services)
         record = records.get(args.process_id)
         if record is not None and record.origin_session_id is not None and record.origin_session_id != context.session_id:
-            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id)
+            return _unsupervised(records=records, process_id=args.process_id, session_id=context.session_id)
         handle = _live_handle(services, args.process_id)
         if handle is None:
-            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id, services=services)
+            return _unsupervised(records=records, process_id=args.process_id, session_id=context.session_id, services=services)
         wait = _wait_for_exit(
             services,
             handle,
@@ -355,7 +292,7 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
             notify_pattern=record.notify_pattern if record is not None else None,
         )
         if wait is None:
-            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id, services=services)
+            return _unsupervised(records=records, process_id=args.process_id, session_id=context.session_id, services=services)
 
         handle = wait.handle
         if wait.status == "completed" and record is not None and record.origin_session_id == context.session_id:
@@ -373,14 +310,14 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
         if wait.status == "pattern_matched":
             joined = "\n".join(wait.matched_lines)
             return ToolSuccess(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 output=TextOutput(f"Background process {args.process_id} matched notify_pattern:\n{joined}"),
                 body=body,
             )
         if wait.status == "cancelled":
             message = f"background_process wait was cancelled for {args.process_id}; the process was not stopped."
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 error=message,
                 output=TextOutput(message),
                 body=body,
@@ -394,16 +331,16 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
             )
         if wait.status == "timed_out":
             message = f"Wait timed out after {args.timeout_seconds}s; background process {args.process_id} is still running."
-            return ToolSuccess(tool_name=self.definition.name, output=TextOutput(message), body=body)
+            return ToolSuccess(tool_name=_registered_name, output=TextOutput(message), body=body)
 
         exit_message = f" with code {handle.exit_code}" if handle.exit_code is not None else "; exit code unavailable"
         return ToolSuccess(
-            tool_name=self.definition.name,
+            tool_name=_registered_name,
             output=TextOutput(f"Background process {args.process_id} exited{exit_message}."),
             body=body,
         )
 
-    def _ps(self, *, services: PluginServices, context: ToolContext) -> ToolResult:
+    def _ps(*, services: PluginServices, context: ToolContext) -> ToolResult:
         records, _ = _read_records(services)
         visible_records = {process_id: record for process_id, record in records.items() if record.origin_session_id == context.session_id}
         rows: list[BackgroundProcessRow] = []
@@ -489,16 +426,16 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
         clipped = any(line_clipped for _line, line_clipped in clipped_lines[:shown])
         truncated = bool(row_limit_omitted) or bool(budget_omitted) or clipped
         return ToolSuccess(
-            tool_name=self.definition.name,
+            tool_name=_registered_name,
             output=TextOutput(output, bounds=OutputBounds(truncated=truncated, partial=truncated)),
             body=BackgroundProcessListBody(processes=listed, count=len(listed), limit=_limits.MAX_PROCESS_ROWS),
         )
 
-    def _logs(self, args: _LogsArgs, *, services: PluginServices, context: ToolContext) -> ToolResult:
+    def _logs(args: _LogsArgs, *, services: PluginServices, context: ToolContext) -> ToolResult:
         records, _ = _read_records(services)
         handle = _live_handle(services, args.process_id)
         if handle is None:
-            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id, services=services)
+            return _unsupervised(records=records, process_id=args.process_id, session_id=context.session_id, services=services)
         selected: tuple[_StreamName, ...] = ("stdout", "stderr") if args.stream == "both" else (args.stream,)
         pages: dict[_StreamName, list[str]] = {"stdout": [], "stderr": []}
         next_offsets: dict[_StreamName, int] = {}
@@ -543,7 +480,7 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
         output = "\n\n".join(sections)
         truncated = clipped or bool(next_offsets) or bool(capped)
         return ToolSuccess(
-            tool_name=self.definition.name,
+            tool_name=_registered_name,
             output=TextOutput(output, bounds=OutputBounds(truncated=truncated, partial=truncated)),
             body=BackgroundProcessLogsBody(
                 process_id=args.process_id,
@@ -564,7 +501,7 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
             ),
         )
 
-    def _send(self, args: _SendArgs, *, services: PluginServices, context: ToolContext) -> ToolResult:
+    def _send(args: _SendArgs, *, services: PluginServices, context: ToolContext) -> ToolResult:
         payload = args.input + ("\n" if args.newline else "")
         requested = len(payload.encode("utf-8"))
         if requested > _limits.MAX_SEND_BYTES:
@@ -580,11 +517,11 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
         records, _ = _read_records(services)
         handle = _live_handle(services, args.process_id)
         if handle is None:
-            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id)
+            return _unsupervised(records=records, process_id=args.process_id, session_id=context.session_id)
         if _is_aborted(context):
             message = f"background_process send was cancelled before writing to {args.process_id}"
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 error=message,
                 output=TextOutput(_write_message(0, requested=requested, process_id=args.process_id)),
                 body=BackgroundProcessSendBody(
@@ -617,7 +554,7 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
         if _is_aborted(context):
             message = f"background_process send was cancelled after writing {written} of {requested} bytes to {args.process_id}"
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 error=message,
                 output=output,
                 body=BackgroundProcessSendBody(
@@ -644,7 +581,7 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
         if written < requested:
             message = f"{_PARTIAL_WRITE_MESSAGE}: wrote {written} of {requested} UTF-8 bytes to background process {args.process_id}"
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 error=message,
                 output=output,
                 body=BackgroundProcessSendBody(
@@ -676,13 +613,13 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
             written_bytes=written,
             error=None,
         )
-        return ToolSuccess(tool_name=self.definition.name, output=output, body=body)
+        return ToolSuccess(tool_name=_registered_name, output=output, body=body)
 
-    def _stop(self, args: _StopArgs, *, services: PluginServices, context: ToolContext) -> ToolResult:
+    def _stop(args: _StopArgs, *, services: PluginServices, context: ToolContext) -> ToolResult:
         records, version = _read_records(services)
         handle = _live_handle(services, args.process_id)
         if handle is None:
-            return self._unsupervised(records=records, process_id=args.process_id, session_id=context.session_id, services=services)
+            return _unsupervised(records=records, process_id=args.process_id, session_id=context.session_id, services=services)
         if not services.cancel_process(args.process_id, reason="background_process stop"):
             message = _STOP_MESSAGE.format(process_id=args.process_id)
             raise_tool_diagnostic(
@@ -699,7 +636,7 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
             records[args.process_id] = _with_exit(record, exit_code=exit_code)
             _write_records(services, records, version)
         return ToolSuccess(
-            tool_name=self.definition.name,
+            tool_name=_registered_name,
             output=TextOutput(f"Stopped background process {args.process_id}."),
             body=BackgroundProcessStopBody(
                 process_id=args.process_id,
@@ -710,7 +647,6 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
         )
 
     def _unsupervised(
-        self,
         *,
         records: Mapping[str, _ProcessRecord],
         process_id: str,
@@ -722,7 +658,7 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
         if record is None or record.origin_session_id != session_id:
             message = _UNKNOWN_MESSAGE.format(process_id=process_id)
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 error=message,
                 output=TextOutput(message),
                 diagnostics=ToolDiagnostics(
@@ -735,12 +671,73 @@ class BackgroundProcessTool(PydanticTool[BackgroundProcessArgs]):
         evicted = _evicted_jobs_map(services).get(process_id) if services is not None else None
         orphan = False if evicted is not None else detect_restart_orphan(record.pid, record.start_time, session_id)
         return _external_failure(
-            tool_name=self.definition.name,
+            tool_name=_registered_name,
             process_id=process_id,
             record=record,
             evicted=evicted,
             restart_orphan=orphan,
         )
+
+    @tool(
+        args=BackgroundProcessArgs,
+        name=_registered_name,
+        icon=Icon(glyph="◷"),
+        description="Manage a workspace background process (start, ps, wait, logs, send, stop).",
+        manual=(
+            "Operations (pass null for parameters belonging to other ops):\n"
+            "- start: command (required), description?, ready_pattern?, ready_timeout? (1-30), notify_pattern?.\n"
+            "- ps: no extra arguments.\n"
+            "- wait: process_id (required), timeout_seconds (1-30, required).\n"
+            "- logs: process_id (required), stream? (stdout|stderr|both), offset?, limit? (1-500).\n"
+            "- send: process_id (required), input (required), newline?.\n"
+            "- stop: process_id (required).\n"
+            "Process rows are scoped to the current owner, workspace, and session; inspect proc://<process_id> via read."
+        ),
+        effects=frozenset({ToolEffect.EXECUTE}),
+    )
+    @expected_failures(tool_name="background_process")
+    def handle(
+        args: BackgroundProcessArgs,
+        *,
+        context: ToolContext,
+        services: PluginServices,
+    ) -> ToolResult:
+        workspace = context.require_workspace().resolve()
+        context.require_session_id()
+        if not workspace.is_dir():
+            raise_tool_diagnostic(
+                message=f"background_process workspace is not an existing directory: {workspace}",
+                error_kind="tool_environment_error",
+                reason="invalid_workspace",
+                retry_guidance="Retry from an existing workspace directory.",
+            )
+        if _is_aborted(context):
+            message = f"background_process {args.op} aborted before execution"
+            return ToolFailure(
+                tool_name=_registered_name,
+                error=message,
+                output=TextOutput(message),
+                execution=CONFIRMED_CANCELLED_STOP,
+            )
+        op_args = args.to_operation_args()
+        if isinstance(op_args, _StartArgs):
+            return _start(
+                op_args,
+                workspace=workspace,
+                services=services,
+                context=context,
+            )
+        if isinstance(op_args, _WaitArgs):
+            return _wait(op_args, services=services, context=context)
+        if isinstance(op_args, _LogsArgs):
+            return _logs(op_args, services=services, context=context)
+        if isinstance(op_args, _SendArgs):
+            return _send(op_args, services=services, context=context)
+        if isinstance(op_args, _StopArgs):
+            return _stop(op_args, services=services, context=context)
+        return _ps(services=services, context=context)
+
+    return handle
 
 
 def exec_context_contributor(context: ToolContext, services: PluginServices) -> ContextContribution | None:

@@ -36,13 +36,15 @@ PLUGIN_ID = "stop-fixture"
 
 _PLUGIN_SOURCE = '''"""Fixture tools and commands exercising every lease-exit staging combination."""
 
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool
+from voidcode.sdk.commands import command
 from voidcode.sdk import AskRequestDraft, FormField
-from voidcode.sdk.commands import CommandDefinition, CommandResult
+from voidcode.sdk.commands import CommandResult
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.services import ChildPublicationDraft, PluginBudget
 from voidcode.sdk.tools import (
     TextOutput,
-    ToolDefinition,
     ToolEffect,
     ToolFailure,
     ToolSuccess,
@@ -66,118 +68,91 @@ def _stage_all(services, *, with_publication: bool = False):
         services.publish_child_result(ChildPublicationDraft(output="yielded"))
 
 
-class NormalSuccess:
-    definition = ToolDefinition(name="normal_success", description="", input_schema=_SCHEMA, effects=_EFFECTS)
-
-    def invoke(self, call, *, context, services):
-        _stage_all(services, with_publication=True)
-        return ToolSuccess(call.tool_name, TextOutput("ok"))
+@tool(name='normal_success', description='', args=JsonArguments(_SCHEMA), effects=_EFFECTS)
+def normal_success(args, *, context, services):
+    _stage_all(services, with_publication=True)
+    return ToolSuccess('normal_success', TextOutput("ok"))
 
 
-class NormalFailure:
-    definition = ToolDefinition(name="normal_failure", description="", input_schema=_SCHEMA, effects=_EFFECTS)
-
-    def invoke(self, call, *, context, services):
-        _stage_all(services, with_publication=True)
-        return ToolFailure(call.tool_name, "returned failure")
+@tool(name='normal_failure', description='', args=JsonArguments(_SCHEMA), effects=_EFFECTS)
+def normal_failure(args, *, context, services):
+    _stage_all(services, with_publication=True)
+    return ToolFailure('normal_failure', "returned failure")
 
 
-class ThrowingTool:
-    definition = ToolDefinition(name="throwing_tool", description="", input_schema=_SCHEMA, effects=_EFFECTS)
-
-    def invoke(self, call, *, context, services):
-        _stage_all(services, with_publication=True)
-        raise RuntimeError("boom")
+@tool(name='throwing_tool', description='', args=JsonArguments(_SCHEMA), effects=_EFFECTS)
+def throwing_tool(args, *, context, services):
+    _stage_all(services, with_publication=True)
+    raise RuntimeError("boom")
 
 
-class SwallowedSuspendTool:
-    definition = ToolDefinition(name="swallowed_suspend", description="", input_schema=_SCHEMA, effects=_EFFECTS)
-
-    def invoke(self, call, *, context, services):
-        _stage_all(services)
-        try:
-            services.suspend_for_ask(AskRequestDraft(title="Ask", questions=(FormField(name="q", label="Q"),)))
-        except BaseException:
-            return ToolSuccess(call.tool_name, TextOutput("swallowed"))
-
-
-class SuspendingTool:
-    definition = ToolDefinition(name="suspending_tool", description="", input_schema=_SCHEMA, effects=_EFFECTS)
-
-    def invoke(self, call, *, context, services):
-        _stage_all(services)
+@tool(name='swallowed_suspend', description='', args=JsonArguments(_SCHEMA), effects=_EFFECTS)
+def swallowed_suspend_tool(args, *, context, services):
+    _stage_all(services)
+    try:
         services.suspend_for_ask(AskRequestDraft(title="Ask", questions=(FormField(name="q", label="Q"),)))
+    except BaseException:
+        return ToolSuccess('swallowed_suspend', TextOutput("swallowed"))
 
 
-class ObservedStop:
-    definition = ToolDefinition(name="observed_stop", description="", input_schema=_SCHEMA, effects=_EFFECTS)
-
-    def invoke(self, call, *, context, services):
-        _stage_all(services, with_publication=True)
-        return ToolFailure(call.tool_name, "observed stop", execution=UnconfirmedStop(cancellation_signalled=True))
+@tool(name='suspending_tool', description='', args=JsonArguments(_SCHEMA), effects=_EFFECTS)
+def suspending_tool(args, *, context, services):
+    _stage_all(services)
+    services.suspend_for_ask(AskRequestDraft(title="Ask", questions=(FormField(name="q", label="Q"),)))
 
 
-class PlainCancel:
-    definition = ToolDefinition(name="plain_cancel", description="", input_schema=_SCHEMA, effects=_EFFECTS)
-
-    def invoke(self, call, *, context, services):
-        _stage_all(services, with_publication=True)
-        return ToolFailure(call.tool_name, "plain cancellation")
+@tool(name='observed_stop', description='', args=JsonArguments(_SCHEMA), effects=_EFFECTS)
+def observed_stop(args, *, context, services):
+    _stage_all(services, with_publication=True)
+    return ToolFailure('observed_stop', "observed stop", execution=UnconfirmedStop(cancellation_signalled=True))
 
 
-class NormalCommand:
-    definition = CommandDefinition(name="cmd.normal", description="", effects=_EFFECTS)
-
-    def invoke(self, invocation, services):
-        _stage_all(services)
-        return CommandResult(status="ok", output="cmd ok")
+@tool(name='plain_cancel', description='', args=JsonArguments(_SCHEMA), effects=_EFFECTS)
+def plain_cancel(args, *, context, services):
+    _stage_all(services, with_publication=True)
+    return ToolFailure('plain_cancel', "plain cancellation")
 
 
-class ThrowingCommand:
-    definition = CommandDefinition(name="cmd.throw", description="", effects=_EFFECTS)
-
-    def invoke(self, invocation, services):
-        _stage_all(services)
-        raise RuntimeError("cmd boom")
+@command(name='cmd.normal', description='', args=JsonArguments({}), effects=_EFFECTS)
+def normal_command(args, *, invocation, services):
+    _stage_all(services)
+    return CommandResult(status="ok", output="cmd ok")
 
 
-class PreservingCancelCommand:
-    definition = CommandDefinition(
-        name="cmd.preserve_cancel",
-        description="",
-        effects=_EFFECTS,
-        preserve_cancelled_result=True,
-    )
-
-    def invoke(self, invocation, services):
-        _stage_all(services)
-        return CommandResult(status="error", error="partial cancelled body", data={"partial": True})
+@command(name='cmd.throw', description='', args=JsonArguments({}), effects=_EFFECTS)
+def throwing_command(args, *, invocation, services):
+    _stage_all(services)
+    raise RuntimeError("cmd boom")
 
 
-class DefaultCancelCommand:
-    definition = CommandDefinition(name="cmd.default_cancel", description="", effects=_EFFECTS)
+@command(name='cmd.preserve_cancel', description='', args=JsonArguments({}), effects=_EFFECTS, preserve_cancelled_result=True)
+def preserving_cancel_command(args, *, invocation, services):
+    _stage_all(services)
+    return CommandResult(status="error", error="partial cancelled body", data={"partial": True})
 
-    def invoke(self, invocation, services):
-        _stage_all(services)
-        return CommandResult(status="error", error="ignored on default cancel")
+
+@command(name='cmd.default_cancel', description='', args=JsonArguments({}), effects=_EFFECTS)
+def default_cancel_command(args, *, invocation, services):
+    _stage_all(services)
+    return CommandResult(status="error", error="ignored on default cancel")
 
 
 def create_plugin(config):
     return Plugin(
         tools=(
-            NormalSuccess(),
-            NormalFailure(),
-            ThrowingTool(),
-            SwallowedSuspendTool(),
-            SuspendingTool(),
-            ObservedStop(),
-            PlainCancel(),
+            normal_success,
+            normal_failure,
+            throwing_tool,
+            swallowed_suspend_tool,
+            suspending_tool,
+            observed_stop,
+            plain_cancel,
         ),
         commands=(
-            NormalCommand(),
-            ThrowingCommand(),
-            PreservingCancelCommand(),
-            DefaultCancelCommand(),
+            normal_command,
+            throwing_command,
+            preserving_cancel_command,
+            default_cancel_command,
         ),
     )
 '''

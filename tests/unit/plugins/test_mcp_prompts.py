@@ -13,7 +13,7 @@ from mcp.types import GetPromptResult, ImageContent, InputRequiredResult, ListPr
 from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.mcp import _mcp_config
 from voidcode.plugins.mcp.mcp_manager import DisabledMcpManager, ManagedMcpManager
-from voidcode.plugins.mcp.prompt_command import McpPromptCommand
+from voidcode.plugins.mcp.prompt_command import mcp_prompt_command
 from voidcode.plugins.mcp.types import McpCallError, McpPromptMessage, McpPromptResult
 from voidcode.sdk.commands import CommandInvocation
 from voidcode.sdk.invocation import ToolContext
@@ -211,7 +211,7 @@ class PromptManager(DisabledMcpManager):
 def test_prompt_command_enqueues_rendered_user_message(tmp_path: Path) -> None:
     services = CommandServices()
     context = ToolContext(workspace=tmp_path, session_id="s", run_id="r", invocation_id="i", revision_id="v", actor="client")
-    result = McpPromptCommand(PromptManager()).invoke(
+    result = mcp_prompt_command(PromptManager()).invoke(
         CommandInvocation(context=context, name="mcp.prompt", arguments={"server": "demo", "prompt": "review"}),
         services,
     )

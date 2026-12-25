@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass, replace
-from typing import ClassVar, Literal
+from typing import Literal
 from uuid import uuid4
 
 from voidcode.sdk.arguments import Arguments, NoArguments
@@ -13,13 +13,12 @@ from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
-    PydanticTool,
     TextOutput,
-    ToolDefinition,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
+    tool,
 )
 
 from .budget import _apply_budget
@@ -42,28 +41,25 @@ class GoalResultBody:
         }
 
 
-class GetGoalTool(PydanticTool[NoArguments]):
-    args_model = NoArguments
+@tool(
+    args=NoArguments,
+    name="get_goal",
+    icon=Icon(glyph="◎"),
+    description="Get current goal, status, budgets, and usage.",
+    effects=frozenset({ToolEffect.READ}),
+    replay_policy="safe",
+    deferred=True,
+)
+def get_goal(args: NoArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    _ = args
+    goal, _ = _store(services).load()
 
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="get_goal",
-        icon=Icon(glyph="◎"),
-        description="Get current goal, status, budgets, and usage.",
-        effects=frozenset({ToolEffect.READ}),
-        replay_policy="safe",
-        deferred=True,
+    payload = goal.tool_payload(context.session_id) if goal is not None else {"goal": None, "remainingTokens": None}
+    return ToolSuccess(
+        tool_name=get_goal.definition.name,
+        output=TextOutput(json.dumps(payload, indent=2)),
+        body=GoalResultBody(goal=goal.to_dict() if goal is not None else None, op="get", mutated=False),
     )
-
-    def invoke_args(self, args: NoArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        _ = args
-        goal, _ = _store(services).load()
-
-        payload = goal.tool_payload(context.session_id) if goal is not None else {"goal": None, "remainingTokens": None}
-        return ToolSuccess(
-            tool_name=self.definition.name,
-            output=TextOutput(json.dumps(payload, indent=2)),
-            body=GoalResultBody(goal=goal.to_dict() if goal is not None else None, op="get", mutated=False),
-        )
 
 
 class _CreateGoalArgs(Arguments):
@@ -75,231 +71,224 @@ class _UpdateGoalArgs(Arguments):
     status: Literal["complete", "blocked"]
 
 
-class CreateGoalTool(PydanticTool[_CreateGoalArgs]):
-    args_model = _CreateGoalArgs
+@tool(
+    args=_CreateGoalArgs,
+    name="create_goal",
+    icon=Icon(glyph="◎"),
+    description=(
+        "Create a goal only when explicitly requested; never infer from ordinary tasks. "
+        "Set token_budget only if requested. Fails if an unfinished goal exists."
+    ),
+    effects=frozenset({ToolEffect.SESSION}),
+    replay_policy="never",
+    deferred=True,
+)
+def create_goal(args: _CreateGoalArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    existing, version = _store(services).load()
 
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="create_goal",
-        icon=Icon(glyph="◎"),
-        description=(
-            "Create a goal only when explicitly requested; never infer from ordinary tasks. "
-            "Set token_budget only if requested. Fails if an unfinished goal exists."
-        ),
-        effects=frozenset({ToolEffect.SESSION}),
-        replay_policy="never",
-        deferred=True,
+    if existing is not None and existing.status != "complete":
+        return ToolFailure(
+            tool_name=create_goal.definition.name,
+            error="cannot create a new goal because this thread has an unfinished goal; complete the existing goal first",
+            output=TextOutput("cannot create a new goal because this thread has an unfinished goal; complete the existing goal first"),
+        )
+
+    objective = args.objective
+    if not isinstance(objective, str) or not objective.strip():
+        return ToolFailure(
+            tool_name=create_goal.definition.name,
+            error="goal objective must not be empty",
+            output=TextOutput("goal objective must not be empty"),
+        )
+
+    token_budget = args.token_budget
+    if token_budget is not None:
+        if isinstance(token_budget, bool) or token_budget <= 0:
+            return ToolFailure(
+                tool_name=create_goal.definition.name,
+                error="goal budgets must be positive when provided",
+                output=TextOutput("goal budgets must be positive when provided"),
+            )
+    usage_report = services.get_usage()
+    start_seq = usage_report.through_sequence
+    now = int(time.time() * 1000)
+    goal_id = uuid4().hex
+
+    new_goal = build_goal_state(
+        services,
+        objective=objective,
+        token_budget=token_budget,
+        start_sequence=start_seq,
+        now_ms=now,
+        goal_id=goal_id,
+        active_run_id=context.run_id,
+        retired_run_id=None,
     )
 
-    def invoke_args(self, args: _CreateGoalArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        existing, version = _store(services).load()
+    _apply_budget(services, since_sequence=start_seq, max_total_tokens=token_budget)
 
-        if existing is not None and existing.status != "complete":
-            return ToolFailure(
-                tool_name=self.definition.name,
-                error="cannot create a new goal because this thread has an unfinished goal; complete the existing goal first",
-                output=TextOutput("cannot create a new goal because this thread has an unfinished goal; complete the existing goal first"),
-            )
+    _enqueue_pursuit(services, goal_id=goal_id, trigger=f"create:{context.invocation_id}")
+    services.stage_event(
+        "goal_created",
+        {"goal_id": goal_id, "objective": new_goal.objective, "token_budget": token_budget},
+    )
+    _store(services).save(new_goal, version)
 
-        objective = args.objective
-        if not isinstance(objective, str) or not objective.strip():
-            return ToolFailure(
-                tool_name=self.definition.name,
-                error="goal objective must not be empty",
-                output=TextOutput("goal objective must not be empty"),
-            )
+    payload = new_goal.tool_payload(context.session_id)
+    return ToolSuccess(
+        tool_name=create_goal.definition.name,
+        output=TextOutput(json.dumps(payload, indent=2)),
+        body=GoalResultBody(goal=new_goal.to_dict(), op="create", mutated=True),
+    )
 
-        token_budget = args.token_budget
-        if token_budget is not None:
-            if isinstance(token_budget, bool) or token_budget <= 0:
-                return ToolFailure(
-                    tool_name=self.definition.name,
-                    error="goal budgets must be positive when provided",
-                    output=TextOutput("goal budgets must be positive when provided"),
-                )
-        usage_report = services.get_usage()
-        start_seq = usage_report.through_sequence
-        now = int(time.time() * 1000)
-        goal_id = uuid4().hex
 
-        new_goal = build_goal_state(
-            services,
-            objective=objective,
-            token_budget=token_budget,
-            start_sequence=start_seq,
-            now_ms=now,
-            goal_id=goal_id,
-            active_run_id=context.run_id,
-            retired_run_id=None,
+@tool(
+    args=_UpdateGoalArgs,
+    name="update_goal",
+    icon=Icon(glyph="◎"),
+    description=(
+        "Mark the current goal complete (achieved, no work left) or blocked "
+        "(same blocker for 3+ consecutive goal turns, counting continuations, needing user/external input)."
+    ),
+    effects=frozenset({ToolEffect.SESSION}),
+    replay_policy="never",
+)
+def update_goal(args: _UpdateGoalArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    current, version = _store(services).load()
+    if current is None:
+        return ToolFailure(
+            tool_name=update_goal.definition.name,
+            error="cannot update goal because this thread has no goal",
+            output=TextOutput("cannot update goal because this thread has no goal"),
         )
 
-        _apply_budget(services, since_sequence=start_seq, max_total_tokens=token_budget)
-
-        _enqueue_pursuit(services, goal_id=goal_id, trigger=f"create:{context.invocation_id}")
-        services.stage_event(
-            "goal_created",
-            {"goal_id": goal_id, "objective": new_goal.objective, "token_budget": token_budget},
+    status = args.status
+    if status not in {"complete", "blocked"}:
+        return ToolFailure(
+            tool_name=update_goal.definition.name,
+            error=(
+                "update_goal can only mark the existing goal complete or blocked; pause, resume, "
+                "budget-limited, and usage-limited status changes are controlled by the user or system"
+            ),
+            output=TextOutput(
+                "update_goal can only mark the existing goal complete or blocked; pause, resume, "
+                "budget-limited, and usage-limited status changes are controlled by the user or system"
+            ),
         )
-        _store(services).save(new_goal, version)
 
-        payload = new_goal.tool_payload(context.session_id)
+    now = int(time.time() * 1000)
+
+    if status == current.status:
+        # Repeated identical updates are accepted idempotently; they stage no
+        # duplicate terminal event and never churn the state version.
+        payload = current.tool_payload(context.session_id)
         return ToolSuccess(
-            tool_name=self.definition.name,
+            tool_name=update_goal.definition.name,
             output=TextOutput(json.dumps(payload, indent=2)),
-            body=GoalResultBody(goal=new_goal.to_dict(), op="create", mutated=True),
+            body=GoalResultBody(goal=current.to_dict(), op="update", mutated=False),
         )
 
+    if status == "blocked" and current.status in {"complete", "paused"}:
+        reason = f"cannot mark a {current.status} goal blocked; only an active or limited goal may be blocked"
+        return ToolFailure(
+            tool_name=update_goal.definition.name,
+            error=reason,
+            output=TextOutput(reason),
+        )
 
-class UpdateGoalTool(PydanticTool[_UpdateGoalArgs]):
-    args_model = _UpdateGoalArgs
-
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="update_goal",
-        icon=Icon(glyph="◎"),
-        description=(
-            "Mark the current goal complete (achieved, no work left) or blocked "
-            "(same blocker for 3+ consecutive goal turns, counting continuations, needing user/external input)."
-        ),
-        effects=frozenset({ToolEffect.SESSION}),
-        replay_policy="never",
-    )
-
-    def invoke_args(self, args: _UpdateGoalArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        current, version = _store(services).load()
-        if current is None:
+    if status == "blocked":
+        current_turn = context.logical_turn
+        if not current_turn:
+            # Without a logical turn identity a noisy native batch would be credited as
+            # several turns. Refuse to count it instead of fabricating an impasse.
             return ToolFailure(
-                tool_name=self.definition.name,
-                error="cannot update goal because this thread has no goal",
-                output=TextOutput("cannot update goal because this thread has no goal"),
-            )
-
-        status = args.status
-        if status not in {"complete", "blocked"}:
-            return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=update_goal.definition.name,
                 error=(
-                    "update_goal can only mark the existing goal complete or blocked; pause, resume, "
-                    "budget-limited, and usage-limited status changes are controlled by the user or system"
+                    "cannot assess consecutive blocked turns: this invocation carries no logical turn "
+                    "identity, so repeated calls in one batch cannot be distinguished from real turns"
                 ),
-                output=TextOutput(
-                    "update_goal can only mark the existing goal complete or blocked; pause, resume, "
-                    "budget-limited, and usage-limited status changes are controlled by the user or system"
-                ),
+                output=TextOutput("cannot assess consecutive blocked turns: this invocation carries no logical turn identity"),
             )
+        if current_turn == current.last_blocked_logical_turn:
+            candidate_count = current.blocked_turns_count
+        else:
+            candidate_count = current.blocked_turns_count + 1
 
-        now = int(time.time() * 1000)
-
-        if status == current.status:
-            # Repeated identical updates are accepted idempotently; they stage no
-            # duplicate terminal event and never churn the state version.
-            payload = current.tool_payload(context.session_id)
-            return ToolSuccess(
-                tool_name=self.definition.name,
-                output=TextOutput(json.dumps(payload, indent=2)),
-                body=GoalResultBody(goal=current.to_dict(), op="update", mutated=False),
-            )
-
-        if status == "blocked" and current.status in {"complete", "paused"}:
-            reason = f"cannot mark a {current.status} goal blocked; only an active or limited goal may be blocked"
-            return ToolFailure(
-                tool_name=self.definition.name,
-                error=reason,
-                output=TextOutput(reason),
-            )
-
-        if status == "blocked":
-            current_turn = context.logical_turn
-            if not current_turn:
-                # Without a logical turn identity a noisy native batch would be credited as
-                # several turns. Refuse to count it instead of fabricating an impasse.
-                return ToolFailure(
-                    tool_name=self.definition.name,
-                    error=(
-                        "cannot assess consecutive blocked turns: this invocation carries no logical turn "
-                        "identity, so repeated calls in one batch cannot be distinguished from real turns"
-                    ),
-                    output=TextOutput("cannot assess consecutive blocked turns: this invocation carries no logical turn identity"),
-                )
-            if current_turn == current.last_blocked_logical_turn:
-                candidate_count = current.blocked_turns_count
-            else:
-                candidate_count = current.blocked_turns_count + 1
-
-            if candidate_count < 3:
-                # Stage intentional failure audit state
-                audit_state = replace(
-                    current,
-                    blocked_turns_count=candidate_count,
-                    last_blocked_logical_turn=current_turn,
-                    updated_at=now,
-                )
-                _store(services).save(audit_state, version)
-                services.stage_event(
-                    "goal_blocked_attempt",
-                    {
-                        "goal_id": current.goal_id,
-                        "attempt_count": candidate_count,
-                        "logical_turn": current_turn,
-                    },
-                )
-                reason = (
-                    "cannot mark goal blocked before the same condition has recurred for at least 3 "
-                    f"consecutive goal turns (currently {candidate_count})"
-                )
-                return ToolFailure(
-                    tool_name=self.definition.name,
-                    error=reason,
-                    output=TextOutput(reason),
-                )
-
-            # 3 turns verified: transition to blocked
-            usage_report = services.get_usage()
-            end_seq = usage_report.through_sequence
-            updated_windows = close_open_windows(current.active_windows, end_seq)
-            new_goal = replace(
+        if candidate_count < 3:
+            # Stage intentional failure audit state
+            audit_state = replace(
                 current,
-                status="blocked",
-                active_windows=tuple(updated_windows),
-                active_run_id=None,
                 blocked_turns_count=candidate_count,
                 last_blocked_logical_turn=current_turn,
                 updated_at=now,
             )
-            services.clear_budget()
-            services.cancel_continuations()
-            _store(services).save(new_goal, version)
+            _store(services).save(audit_state, version)
             services.stage_event(
-                "goal_blocked",
-                {"goal_id": current.goal_id, "turns": candidate_count},
+                "goal_blocked_attempt",
+                {
+                    "goal_id": current.goal_id,
+                    "attempt_count": candidate_count,
+                    "logical_turn": current_turn,
+                },
+            )
+            reason = (
+                f"cannot mark goal blocked before the same condition has recurred for at least 3 consecutive goal turns (currently {candidate_count})"
+            )
+            return ToolFailure(
+                tool_name=update_goal.definition.name,
+                error=reason,
+                output=TextOutput(reason),
             )
 
-        else:
-            # Mark achieved: close the accounting window and release the constraint.
-            usage_report = services.get_usage()
-            end_seq = usage_report.through_sequence
-            updated_windows = close_open_windows(current.active_windows, end_seq)
-            new_goal = replace(
-                current,
-                status="complete",
-                active_windows=tuple(updated_windows),
-                active_run_id=None,
-                blocked_turns_count=0,
-                last_blocked_logical_turn=None,
-                updated_at=now,
-            )
-            services.clear_budget()
-            services.cancel_continuations()
-            _store(services).save(new_goal, version)
-            services.stage_event(
-                "goal_completed",
-                {"goal_id": current.goal_id, "tokens_used": current.tokens_used},
-            )
-
-        payload = new_goal.tool_payload(context.session_id)
-        if new_goal.status == "complete" and new_goal.token_budget is not None and new_goal.tokens_used is not None:
-            payload["completionBudgetReport"] = f"Goal completed. Tokens consumed: {new_goal.tokens_used} / {new_goal.token_budget} budget."
-
-        return ToolSuccess(
-            tool_name=self.definition.name,
-            output=TextOutput(json.dumps(payload, indent=2)),
-            body=GoalResultBody(goal=new_goal.to_dict(), op="update", mutated=True),
+        # 3 turns verified: transition to blocked
+        usage_report = services.get_usage()
+        end_seq = usage_report.through_sequence
+        updated_windows = close_open_windows(current.active_windows, end_seq)
+        new_goal = replace(
+            current,
+            status="blocked",
+            active_windows=tuple(updated_windows),
+            active_run_id=None,
+            blocked_turns_count=candidate_count,
+            last_blocked_logical_turn=current_turn,
+            updated_at=now,
         )
+        services.clear_budget()
+        services.cancel_continuations()
+        _store(services).save(new_goal, version)
+        services.stage_event(
+            "goal_blocked",
+            {"goal_id": current.goal_id, "turns": candidate_count},
+        )
+
+    else:
+        # Mark achieved: close the accounting window and release the constraint.
+        usage_report = services.get_usage()
+        end_seq = usage_report.through_sequence
+        updated_windows = close_open_windows(current.active_windows, end_seq)
+        new_goal = replace(
+            current,
+            status="complete",
+            active_windows=tuple(updated_windows),
+            active_run_id=None,
+            blocked_turns_count=0,
+            last_blocked_logical_turn=None,
+            updated_at=now,
+        )
+        services.clear_budget()
+        services.cancel_continuations()
+        _store(services).save(new_goal, version)
+        services.stage_event(
+            "goal_completed",
+            {"goal_id": current.goal_id, "tokens_used": current.tokens_used},
+        )
+
+    payload = new_goal.tool_payload(context.session_id)
+    if new_goal.status == "complete" and new_goal.token_budget is not None and new_goal.tokens_used is not None:
+        payload["completionBudgetReport"] = f"Goal completed. Tokens consumed: {new_goal.tokens_used} / {new_goal.token_budget} budget."
+
+    return ToolSuccess(
+        tool_name=update_goal.definition.name,
+        output=TextOutput(json.dumps(payload, indent=2)),
+        body=GoalResultBody(goal=new_goal.to_dict(), op="update", mutated=True),
+    )

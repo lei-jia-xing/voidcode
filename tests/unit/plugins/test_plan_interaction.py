@@ -12,16 +12,16 @@ from voidcode.plugins.plan.plan_plugin import (
     ENABLED_OUTPUT,
     PLAN_MODE_INSTRUCTION,
     READ_ONLY_AFTER_PLAN,
-    PlanApproveCommand,
-    PlanCommand,
     PlanDraftView,
-    PlanListCommand,
-    PlanOffCommand,
     PlanState,
     PlanStatusView,
-    PlanUseCommand,
+    plan_approve,
+    plan_command,
     plan_context,
     plan_fact_observer,
+    plan_list,
+    plan_off,
+    plan_use,
     prepare_plan_deactivation,
 )
 from voidcode.sdk.commands import CommandInvocation
@@ -45,7 +45,7 @@ def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_p
 
     # Enter /plan with a focus string -> allocates local://plans/01-refactor-scheduler.md.
     expected_uri_1 = "local://plans/01-refactor-scheduler.md"
-    entered = PlanCommand().invoke(CommandInvocation(context, "plan", {"focus": "Refactor scheduler"}), services)
+    entered = plan_command.invoke(CommandInvocation(context, "plan", {"focus": "Refactor scheduler"}), services)
     assert entered.status == "ok"
     assert entered.data == {
         "active": True,
@@ -83,7 +83,7 @@ def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_p
     assert "Split queue interface" in contrib.content
 
     # Running /plan while active presents the interactive Markdown review with approve/off actions.
-    review = PlanCommand().invoke(CommandInvocation(context, "plan", {}), services)
+    review = plan_command.invoke(CommandInvocation(context, "plan", {}), services)
     assert review.status == "ok" and review.presentation is not None
     md = MarkdownViewData.from_payload(review.presentation.data)
     assert [action.action for action in md.actions] == ["plan.approve", "plan.off"]
@@ -94,7 +94,7 @@ def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_p
     assert live_draft.live is True and live_draft.live_action is not None
 
     # Approve hands off to implementation model by clearing the overlay.
-    approved = PlanApproveCommand().invoke(CommandInvocation(context, "plan.approve", {"note": "Proceed now"}), services)
+    approved = plan_approve.invoke(CommandInvocation(context, "plan.approve", {"note": "Proceed now"}), services)
     assert approved.status == "ok" and approved.data is not None
     assert approved.data == {
         "active": False,
@@ -130,14 +130,14 @@ def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_p
 
     # Starting a second /plan in the same session allocates 02-*.md without overwriting 01-*.md!
     expected_uri_2 = "local://plans/02-add-retry-policy.md"
-    second = PlanCommand().invoke(CommandInvocation(context, "plan", {"focus": "Add retry policy"}), services)
+    second = plan_command.invoke(CommandInvocation(context, "plan", {"focus": "Add retry policy"}), services)
     assert second.status == "ok" and second.data is not None
     assert second.data["plan_uri"] == expected_uri_2
     assert plan_file_1.is_file()
     (plans_dir / "02-add-retry-policy.md").write_text("# Retry Plan\n\nAdd exponential backoff.\n", encoding="utf-8")
 
     # /plan list presents a previewing choices picker for switching plans; /plan use switches cleanly.
-    listed = PlanListCommand().invoke(CommandInvocation(context, "plan.list"), services)
+    listed = plan_list.invoke(CommandInvocation(context, "plan.list"), services)
     assert listed.status == "ok" and listed.data is not None
     assert listed.data["active_uri"] == expected_uri_2
     assert len(listed.data["plans"]) == 2
@@ -149,11 +149,11 @@ def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_p
     assert "Scheduler Plan" in str(options[0]["preview"])
     assert options[1]["recommended"] is True
 
-    switched = PlanUseCommand().invoke(CommandInvocation(context, "plan.use", {"target": "1"}), services)
+    switched = plan_use.invoke(CommandInvocation(context, "plan.use", {"target": "1"}), services)
     assert switched.status == "ok" and switched.data is not None
     assert switched.data["plan_uri"] == expected_uri_1
 
-    missing = PlanUseCommand().invoke(CommandInvocation(context, "plan.use", {"target": "99"}), services)
+    missing = plan_use.invoke(CommandInvocation(context, "plan.use", {"target": "99"}), services)
     assert missing.status == "error"
 
 
@@ -161,21 +161,21 @@ def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_p
 def test_plan_without_reviewable_draft_keeps_read_only(tmp_path: Path, draft: str | None) -> None:
     services = FakeServices(owner="plan", local_root=tmp_path / "local")
     context = _context(tmp_path)
-    PlanCommand().invoke(CommandInvocation(context, "plan", {"focus": "check docs"}), services)
+    plan_command.invoke(CommandInvocation(context, "plan", {"focus": "check docs"}), services)
     if draft is not None:
         plans = services.session_local_dir(create=True) / "plans"
         plans.mkdir()
         (plans / "01-check-docs.md").write_text(draft)
-    review = PlanCommand().invoke(CommandInvocation(context, "plan"), services)
+    review = plan_command.invoke(CommandInvocation(context, "plan"), services)
     assert review.presentation is not None
     panel = MarkdownViewData.from_payload(review.presentation.data)
     assert not panel.actions and "/plan off" in panel.content
     before = (services.read_state("session"), services.overlay_state(), tuple(services.staged_events))
-    denied = PlanApproveCommand().invoke(CommandInvocation(context, "plan.approve"), services)
+    denied = plan_approve.invoke(CommandInvocation(context, "plan.approve"), services)
     assert denied.status == "error" and "01-check-docs.md" in str(denied.error)
     assert (services.read_state("session"), services.overlay_state(), tuple(services.staged_events)) == before
     assert services.overlay == "read-only"
-    assert PlanOffCommand().invoke(CommandInvocation(context, "plan.off"), services).status == "ok"
+    assert plan_off.invoke(CommandInvocation(context, "plan.off"), services).status == "ok"
     assert services.overlay is None and plan_context(context, services) is None
 
 
@@ -183,7 +183,7 @@ def test_plan_unicode_focus_preserves_non_ascii_slug(tmp_path: Path) -> None:
     services = FakeServices(owner="plan", local_root=tmp_path / "local")
     context = _context(tmp_path)
 
-    entered = PlanCommand().invoke(CommandInvocation(context, "plan", {"focus": "重构 auth/OAuth 流程！"}), services)
+    entered = plan_command.invoke(CommandInvocation(context, "plan", {"focus": "重构 auth/OAuth 流程！"}), services)
     assert entered.status == "ok" and entered.data is not None
     assert entered.data["plan_uri"] == "local://plans/01-重构-auth-oauth-流程.md"
 
@@ -193,20 +193,20 @@ def test_plan_role_falls_back_to_slow_and_plan_off_discards_handoff(tmp_path: Pa
     context = _context(tmp_path)
 
     # plan.approve fails cleanly when plan mode is inactive and no draft was started.
-    denied = PlanApproveCommand().invoke(CommandInvocation(context, "plan.approve", {}), services)
+    denied = plan_approve.invoke(CommandInvocation(context, "plan.approve", {}), services)
     assert denied.status == "error"
 
-    entered = PlanCommand().invoke(CommandInvocation(context, "plan", {}), services)
+    entered = plan_command.invoke(CommandInvocation(context, "plan", {}), services)
     assert entered.data is not None and entered.data["model"] == "anthropic/claude-opus-4"
     assert entered.data["plan_uri"] == "local://plans/01-plan.md"
 
     services.read_only = True
-    off = PlanOffCommand().invoke(CommandInvocation(context, "plan.off"), services)
+    off = plan_off.invoke(CommandInvocation(context, "plan.off"), services)
     assert off.data == {"active": False, "changed": True, "read_only": True}
     assert off.output == f"{DISABLED_OUTPUT}\n{READ_ONLY_AFTER_PLAN}"
     assert plan_context(context, services) is None
 
-    again = PlanOffCommand().invoke(CommandInvocation(context, "plan.off"), services)
+    again = plan_off.invoke(CommandInvocation(context, "plan.off"), services)
     assert again.data == {"active": False, "changed": False, "read_only": True}
 
 

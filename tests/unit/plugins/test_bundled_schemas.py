@@ -6,7 +6,6 @@ import importlib
 
 from voidcode.bootstrap import bundled_sources
 from voidcode.sdk._schema_cache import check_draft202012_schema
-from voidcode.sdk.commands import PydanticCommand
 from voidcode.sdk.json_values import json_wire_object
 
 
@@ -23,6 +22,6 @@ def test_bundled_plugin_schemas_are_valid_draft202012() -> None:
             if definition.output_schema:
                 check_draft202012_schema(json_wire_object(definition.output_schema))
         for command in plugin.commands:
-            schema = command.argument_schema() if isinstance(command, PydanticCommand) else command.definition.argument_schema
+            schema = command.definition.argument_schema
             if schema:
                 check_draft202012_schema(json_wire_object(schema))

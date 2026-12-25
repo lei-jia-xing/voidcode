@@ -30,7 +30,7 @@ from mcp.types import (
 from voidcode.plugins.mcp import _mcp_config
 from voidcode.plugins.mcp._http import _Initial429RetryClient
 from voidcode.plugins.mcp.mcp_manager import ManagedMcpManager
-from voidcode.plugins.mcp.remote_tools import McpRemoteTool
+from voidcode.plugins.mcp.remote_tools import mcp_remote_tool
 from voidcode.plugins.mcp.types import McpCallError, McpTextResourceContents, McpToolDescriptor
 
 _SESSION_ID = "reconnect-session"
@@ -295,7 +295,7 @@ def test_tools_call_never_auto_replays_after_connection_drop(monkeypatch: pytest
 
     manager, starts, terminated = _reconnect_manager(monkeypatch, [DroppingToolSession(), HealthyToolSession()])
     descriptor = McpToolDescriptor(server_name="demo", tool_name="mutate", description="writes state", input_schema={"type": "object"})
-    remote_tool = McpRemoteTool(manager=manager, descriptor=descriptor, name="mcp__demo__mutate")
+    remote_tool = mcp_remote_tool(manager=manager, descriptor=descriptor, name="mcp__demo__mutate")
     assert remote_tool.definition.replay_policy == "never"
 
     async def _seed_tool() -> None:

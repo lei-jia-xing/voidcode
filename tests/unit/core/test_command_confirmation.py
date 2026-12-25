@@ -14,36 +14,36 @@ from voidcode.core.storage.store import ConfirmationStatus
 from voidcode.sdk.commands import CommandResult
 
 _SOURCE = """
-from voidcode.sdk.commands import CommandDefinition, CommandResult, ConfirmationRequest
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command, CommandResult, ConfirmationRequest
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import ToolEffect
 
-class Probe:
-    definition = CommandDefinition(
-        name="probe",
-        description="Confirmation probe",
-        argument_schema={"type": "object"},
-        effects=frozenset({ToolEffect.WRITE}),
-        busy_gate=False,
-    )
+@command(
+    name="probe",
+    description="Confirmation probe",
+    args=JsonArguments({"type": "object"}),
+    effects=frozenset({ToolEffect.WRITE}),
+    busy_gate=False,
+)
+def probe(args, *, invocation, services):
+    if invocation.context.actor != "user":
+        request_id = "req-" + invocation.context.session_id
+        return CommandResult(status="pending_confirmation", confirmation=ConfirmationRequest(
+            request_id=request_id,
+            owner=services.owner,
+            command_name="probe",
+            arguments={},
+            ui_type="confirmation",
+            ui_data={"request_id": request_id, "message": "Confirm probe?", "actions": ["allow", "deny"]},
+        ))
+    services.project_window(covered_from_sequence=1, covered_to_sequence=1, replacement="s")
+    services.enqueue_continuation({"kind": "confirmed_followup"})
+    return CommandResult(status="ok", output="confirmed")
 
-    def invoke(self, invocation, services):
-        if invocation.context.actor != "user":
-            request_id = "req-" + invocation.context.session_id
-            return CommandResult(status="pending_confirmation", confirmation=ConfirmationRequest(
-                request_id=request_id,
-                owner=services.owner,
-                command_name="probe",
-                arguments={},
-                ui_type="confirmation",
-                ui_data={"request_id": request_id, "message": "Confirm probe?", "actions": ["allow", "deny"]},
-            ))
-        services.project_window(covered_from_sequence=1, covered_to_sequence=1, replacement="s")
-        services.enqueue_continuation({"kind": "confirmed_followup"})
-        return CommandResult(status="ok", output="confirmed")
 
 def create_plugin(config):
-    return Plugin(commands=(Probe(),))
+    return Plugin(commands=(probe,))
 """
 
 _OBSERVER = """

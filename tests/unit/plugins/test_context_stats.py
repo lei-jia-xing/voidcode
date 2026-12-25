@@ -32,7 +32,7 @@ from voidcode.plugins.compaction.compaction_plugin import (
     apply_projection,
     prepare_compaction_deactivation,
 )
-from voidcode.plugins.compaction.context_commands import ContextCommand, create_context_query
+from voidcode.plugins.compaction.context_commands import create_context_command, create_context_query
 from voidcode.plugins.compaction.context_render import render_context_markdown, render_context_ui
 from voidcode.plugins.compaction.context_stats import ContextStatsCache, collect_context_stats
 from voidcode.sdk.codec import encode_provider_result, encode_tool_call, encode_tool_result
@@ -211,8 +211,8 @@ def test_context_stats_query_contract_and_strict_validation() -> None:
     assert CONTEXT_STATS.ask(services) is None
 
     cache = ContextStatsCache()
-    cmd = ContextCommand(CompactionConfig(), cache=cache)
-    res = cmd.invoke_args(cmd.args_model(), CommandInvocation(_ctx(), "context", {}), services)
+    cmd = create_context_command(CompactionConfig(), cache=cache)
+    res = cmd.invoke(CommandInvocation(_ctx(), "context", {}), services)
     assert res.status == "ok" and res.data is not None
 
     report = ContextStatsReport.from_query(res.data)
@@ -485,7 +485,9 @@ def test_tui_context_command_opens_interactive_overlay_and_closes_on_esc() -> No
         ) -> CommandInputSnapshot:
             assert session_id == "s-1" and name == "context" and expected_revision == "rev-ctx"
             _ = arguments
-            presentation = ContextCommand(CompactionConfig()).prepare_input(
+            command = create_context_command(CompactionConfig())
+            assert command.prepare_input is not None
+            presentation = command.prepare_input(
                 CommandInvocation(_ctx(), "context", {}),
                 FakeServices(owner="compaction"),
             )

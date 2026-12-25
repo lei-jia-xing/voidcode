@@ -5,13 +5,13 @@ from collections.abc import Mapping
 from voidcode.sdk.plugin import Plugin, StateSchema, strict_plugin_config
 
 from .commands import (
-    GoalClearCommand,
-    GoalCommand,
-    GoalEditCommand,
-    GoalLoadObjectiveCommand,
-    GoalPauseCommand,
-    GoalResumeCommand,
-    GoalSetCommand,
+    goal_clear,
+    goal_command,
+    goal_edit,
+    goal_load_objective,
+    goal_pause,
+    goal_resume,
+    goal_set,
 )
 from .context import goal_context
 from .lifecycle import (
@@ -24,9 +24,9 @@ from .state import (
     SCHEMA_VERSION,
 )
 from .tool import (
-    CreateGoalTool,
-    GetGoalTool,
-    UpdateGoalTool,
+    create_goal,
+    get_goal,
+    update_goal,
 )
 from .views import (
     GoalDetailsView,
@@ -38,18 +38,18 @@ from .views import (
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     strict_plugin_config(config, "goal")
     tools = (
-        GetGoalTool(),
-        CreateGoalTool(),
-        UpdateGoalTool(),
+        get_goal,
+        create_goal,
+        update_goal,
     )
     commands = (
-        GoalCommand(),
-        GoalSetCommand(),
-        GoalEditCommand(),
-        GoalPauseCommand(),
-        GoalResumeCommand(),
-        GoalClearCommand(),
-        GoalLoadObjectiveCommand(),
+        goal_command,
+        goal_set,
+        goal_edit,
+        goal_pause,
+        goal_resume,
+        goal_clear,
+        goal_load_objective,
     )
     views = (
         GoalStatusView(),

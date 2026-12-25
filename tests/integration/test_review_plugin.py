@@ -78,14 +78,15 @@ def _core(
         source = tmp_path / "custom_reader"
         source.mkdir()
         (source / "__init__.py").write_text(
+            "from voidcode.sdk.arguments import JsonArguments\n"
+            "from voidcode.sdk.tools import tool\n"
             "from voidcode.sdk.plugin import Plugin\n"
-            "from voidcode.sdk.tools import ToolDefinition, ToolEffect, ToolSuccess, TextOutput\n"
-            "class Inspect:\n"
-            "    definition = ToolDefinition(name='inspect_repository', description='Inspect repository', effects=frozenset({ToolEffect.READ}))\n"
-            "    def invoke(self, call, *, context, services):\n"
-            "        return ToolSuccess(tool_name='inspect_repository', output=TextOutput('inspection complete'))\n"
+            "from voidcode.sdk.tools import ToolEffect, ToolSuccess, TextOutput\n"
+            "@tool(name='inspect_repository', description='Inspect repository', args=JsonArguments({}), effects=frozenset({ToolEffect.READ}))\n"
+            "def inspect(args, *, context, services):\n"
+            "    return ToolSuccess(tool_name='inspect_repository', output=TextOutput('inspection complete'))\n"
             "def create_plugin(config):\n"
-            "    return Plugin(tools=(Inspect(),))\n",
+            "    return Plugin(tools=(inspect,))\n",
             encoding="utf-8",
         )
         config["plugins"]["custom_reader"] = {"path": str(source)}

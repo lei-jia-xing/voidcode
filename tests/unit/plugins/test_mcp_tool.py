@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from voidcode.plugins.mcp.remote_tools import McpRemoteTool
+from voidcode.plugins.mcp.remote_tools import mcp_remote_tool
 from voidcode.plugins.mcp.types import McpCallError, McpToolCallResult, McpToolDescriptor
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference
@@ -76,7 +76,7 @@ class Services:
 
 def remote_tool(manager):
     descriptor = McpToolDescriptor(server_name="demo", tool_name="example", description="", input_schema={"type": "object"})
-    return McpRemoteTool(manager=manager, descriptor=descriptor, name="mcp__demo__example")
+    return mcp_remote_tool(manager=manager, descriptor=descriptor, name="mcp__demo__example")
 
 
 def invoke(tmp_path, content, *, is_error=False):

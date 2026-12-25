@@ -6,7 +6,7 @@ import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Literal
 
 from pydantic import Field, ValidationError, model_validator
 
@@ -23,14 +23,13 @@ from voidcode.sdk.tools import (
     Change,
     ConfirmedStop,
     OutputBounds,
-    PydanticTool,
     TextOutput,
-    ToolDefinition,
     ToolDiagnostics,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
+    tool,
 )
 
 from ..tool_errors import ToolDiagnosticError, ToolDiagnosticKind, ToolDiagnosticReason, expected_failures, raise_tool_diagnostic
@@ -104,55 +103,53 @@ class _RangeEditArgs(Arguments):
     )
 
 
-class RangeEditTool(PydanticTool[_RangeEditArgs]):
-    args_model = _RangeEditArgs
-
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name=_TOOL_NAME,
-        icon=Icon(glyph="✎"),
-        description="Apply 1-based line/character range edits across one or more workspace or local:// files.",
-        manual=_RANGE_EDIT_MANUAL,
-        effects=frozenset({ToolEffect.WRITE}),
-        path_argument_keys=("edits[].path",),
-        supports_local_uris=True,
-        deferred=True,
-    )
-
-    @expected_failures
-    def invoke_args(
-        self,
-        args: _RangeEditArgs,
-        *,
-        context: ToolContext,
-        services: PluginServices,
-    ) -> ToolResult:
-        return apply_range_edits(args, context=context, services=services)
-
-    def preview_approval(self, arguments: Mapping[str, object], workspace: Path) -> ApprovalDiffPreview | None:
-        """Build an in-memory diff preview for the first changed file, or ``None`` if unsafe/invalid."""
-        try:
-            args = self.argument_adapter().validate_python(json_wire_object(arguments))
-            if any(parse_local_relative(edit.path) is not None for edit in args.edits):
-                return None
-            staged = _stage_range_edits(
-                args,
-                workspace=workspace,
-                local_root=None,
-                all_local=False,
-                services=None,
-                is_cancelled=lambda: False,
-                max_preview_bytes=_MAX_PREVIEW_BYTES,
-            )
-        except ValidationError, ToolDiagnosticError, PathEscapesWorkspaceError, OSError, UnicodeDecodeError, ValueError, TypeError:
+def preview_approval(arguments: Mapping[str, object], workspace: Path) -> ApprovalDiffPreview | None:
+    """Build an in-memory diff preview for the first changed file, or ``None`` if unsafe/invalid."""
+    try:
+        args = _RangeEditArgs.model_validate(json_wire_object(arguments))
+        if any(parse_local_relative(edit.path) is not None for edit in args.edits):
             return None
-        if isinstance(staged, ToolFailure):
-            return None
-        prepared, states = staged
-        for item in sorted(prepared, key=lambda entry: entry.display_path):
-            before = states[item.path].text
-            if before != item.final_text:
-                return ApprovalDiffPreview(path=item.display_path, before=before, after=item.final_text)
+        staged = _stage_range_edits(
+            args,
+            workspace=workspace,
+            local_root=None,
+            all_local=False,
+            services=None,
+            is_cancelled=lambda: False,
+            max_preview_bytes=_MAX_PREVIEW_BYTES,
+        )
+    except ValidationError, ToolDiagnosticError, PathEscapesWorkspaceError, OSError, UnicodeDecodeError, ValueError, TypeError:
         return None
+    if isinstance(staged, ToolFailure):
+        return None
+    prepared, states = staged
+    for item in sorted(prepared, key=lambda entry: entry.display_path):
+        before = states[item.path].text
+        if before != item.final_text:
+            return ApprovalDiffPreview(path=item.display_path, before=before, after=item.final_text)
+    return None
+
+
+@tool(
+    args=_RangeEditArgs,
+    name=_TOOL_NAME,
+    icon=Icon(glyph="✎"),
+    description="Apply 1-based line/character range edits across one or more workspace or local:// files.",
+    manual=_RANGE_EDIT_MANUAL,
+    effects=frozenset({ToolEffect.WRITE}),
+    path_argument_keys=("edits[].path",),
+    supports_local_uris=True,
+    deferred=True,
+    preview=preview_approval,
+)
+@expected_failures(tool_name="range_edit")
+def range_edit(
+    args: _RangeEditArgs,
+    *,
+    context: ToolContext,
+    services: PluginServices,
+) -> ToolResult:
+    return apply_range_edits(args, context=context, services=services)
 
 
 @dataclass(frozen=True, slots=True)
@@ -634,7 +631,7 @@ _position_to_offset = position_to_offset
 __all__ = [
     "RangeEditFileResult",
     "RangeEditResultBody",
-    "RangeEditTool",
+    "range_edit",
     "_RangeEditArgs",
     "apply_range_edits",
     "position_to_offset",

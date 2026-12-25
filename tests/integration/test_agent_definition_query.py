@@ -13,30 +13,37 @@ _SUBAGENTS_PLUGIN_ROOT = Path(__file__).resolve().parents[2] / "src" / "voidcode
 
 _PROBE = """
 from voidcode.capabilities.agent_queries import AGENT_DEFINITIONS, AgentDefinitionRequest
-from voidcode.sdk.commands import CommandDefinition, CommandResult
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command
+from voidcode.sdk.commands import CommandResult
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.services import QueryUnavailable
 
 
-class Probe:
-    definition = CommandDefinition(
-        name="agent.probe",
-        description="probe",
-        argument_schema={"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "additionalProperties": False},
-    )
-
-    def invoke(self, invocation, services):
-        try:
-            agent = AGENT_DEFINITIONS.ask(services, AgentDefinitionRequest(name=str(invocation.arguments["name"])))
-        except QueryUnavailable as exc:
-            return CommandResult(status="error", error=f"agent_unavailable: {exc}")
-        if agent is None:
-            return CommandResult(status="ok", output="unknown", data={"name": None})
-        return CommandResult(status="ok", output=agent.name, data=agent.as_payload())
+@command(
+    name="agent.probe",
+    description="probe",
+    args=JsonArguments(
+        {
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "required": ["name"],
+            "additionalProperties": False,
+        }
+    ),
+)
+def probe(args, *, invocation, services):
+    try:
+        agent = AGENT_DEFINITIONS.ask(services, AgentDefinitionRequest(name=str(invocation.arguments["name"])))
+    except QueryUnavailable as exc:
+        return CommandResult(status="error", error=f"agent_unavailable: {exc}")
+    if agent is None:
+        return CommandResult(status="ok", output="unknown", data={"name": None})
+    return CommandResult(status="ok", output=agent.name, data=agent.as_payload())
 
 
 def create_plugin(config=None):
-    return Plugin(commands=(Probe(),))
+    return Plugin(commands=(probe,))
 """
 
 _SUBSTITUTE = """

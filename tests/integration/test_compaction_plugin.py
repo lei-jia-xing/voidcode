@@ -51,8 +51,10 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolEffect, ToolSuccess
 
 _WRITE_SCHEMA = {
     "type": "object",
@@ -68,42 +70,38 @@ _READ_SCHEMA = {
 }
 
 
-class ProbeWriteTool:
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="probe_write",
-        description="Write text to a file in the workspace (test tool).",
-        input_schema=_WRITE_SCHEMA,
-        effects=frozenset({ToolEffect.WRITE}),
-        replay_policy="never",
-    )
-
-    def invoke(self, call, *, context, services):
-        _ = services
-        path = str(call.arguments["path"])
-        text = str(call.arguments["text"])
-        target = context.workspace / path
-        target.write_text(text, encoding="utf-8")
-        return ToolSuccess(call.tool_name, TextOutput(f"wrote {len(text)} chars to {path}"))
+@tool(
+    name="probe_write",
+    description="Write text to a file in the workspace (test tool).",
+    args=JsonArguments(_WRITE_SCHEMA),
+    effects=frozenset({ToolEffect.WRITE}),
+    replay_policy="never",
+)
+def probe_write_tool(args, *, context, services):
+    _ = services
+    path = str(args["path"])
+    text = str(args["text"])
+    target = context.workspace / path
+    target.write_text(text, encoding="utf-8")
+    return ToolSuccess('probe_write', TextOutput(f"wrote {len(text)} chars to {path}"))
 
 
-class ProbeReadTool:
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="probe_read",
-        description="Read a file from the workspace (test tool).",
-        input_schema=_READ_SCHEMA,
-        effects=frozenset({ToolEffect.READ}),
-        replay_policy="safe",
-    )
-
-    def invoke(self, call, *, context, services):
-        _ = services
-        path = str(call.arguments["path"])
-        return ToolSuccess(call.tool_name, TextOutput((context.workspace / path).read_text(encoding="utf-8")))
+@tool(
+    name="probe_read",
+    description="Read a file from the workspace (test tool).",
+    args=JsonArguments(_READ_SCHEMA),
+    effects=frozenset({ToolEffect.READ}),
+    replay_policy="safe",
+)
+def probe_read_tool(args, *, context, services):
+    _ = services
+    path = str(args["path"])
+    return ToolSuccess('probe_read', TextOutput((context.workspace / path).read_text(encoding="utf-8")))
 
 
 def create_plugin(config=None):
     _ = config
-    return Plugin(tools=(ProbeWriteTool(), ProbeReadTool()))
+    return Plugin(tools=(probe_write_tool, probe_read_tool))
 '''
 
 

@@ -12,7 +12,7 @@ from jsonschema import validate
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.core.history_renderer import HistoryPage
-from voidcode.plugins.subagents.monitor import MONITOR_COMMAND, MonitorCommand
+from voidcode.plugins.subagents.monitor import MONITOR_COMMAND, monitor_command
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
@@ -49,8 +49,8 @@ class MutableMonitorServices(FakeServices):
 
 
 def _open(tmp_path: Path, services: MutableMonitorServices, arguments: Mapping[str, object], *, invoke: bool) -> CommandPresentation:
-    command = MonitorCommand()
-    validate(json_wire_object(arguments), json_wire_object(command.args_model.model_json_schema()))
+    command = monitor_command
+    validate(json_wire_object(arguments), json_wire_object(command.definition.argument_schema))
     context = ToolContext(workspace=tmp_path, session_id="root", run_id="run", invocation_id="monitor", revision_id="revision", actor="user")
     call = CommandInvocation(context=context, name=MONITOR_COMMAND, arguments=arguments)
     if invoke:
@@ -59,6 +59,7 @@ def _open(tmp_path: Path, services: MutableMonitorServices, arguments: Mapping[s
         assert result.presentation is not None
         presentation = result.presentation
     else:
+        assert command.prepare_input is not None
         presentation = command.prepare_input(call, services)
     assert len(json.dumps(json_wire_object(presentation.data), allow_nan=False).encode("utf-8")) <= MAX_VIEW_DATA_BYTES
     return presentation

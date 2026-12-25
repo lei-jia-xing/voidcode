@@ -13,7 +13,7 @@ from mcp.types import ListResourceTemplatesResult, ResourceTemplate
 from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.mcp import _mcp_config
 from voidcode.plugins.mcp.mcp_manager import DisabledMcpManager, ManagedMcpManager
-from voidcode.plugins.mcp.resource_tools import McpListResourceTemplatesTool
+from voidcode.plugins.mcp.resource_tools import mcp_list_resource_templates_tool
 from voidcode.plugins.mcp.types import McpCallError, McpResourceReadResult, McpResourceTemplateDescriptor
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.provider import ProviderAbortSignal
@@ -154,7 +154,7 @@ def test_template_tool_list_is_bounded_and_complete_artifact_is_retained(tmp_pat
         for index in range(150)
     )
     services = Services()
-    result = McpListResourceTemplatesTool(manager=TemplateManager(templates)).invoke(
+    result = mcp_list_resource_templates_tool(manager=TemplateManager(templates)).invoke(
         ToolCall("mcp_list_resource_templates", {"server": "demo"}),
         context=ToolContext(workspace=tmp_path, session_id="s", run_id="r", invocation_id="i", revision_id="v", actor="model"),
         services=services,

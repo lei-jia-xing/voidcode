@@ -27,13 +27,12 @@ from voidcode.sdk.services import (
 )
 from voidcode.sdk.tools import (
     OpaqueToolBody,
-    PydanticTool,
     TextOutput,
-    ToolDefinition,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
+    tool,
 )
 from voidcode.sdk.ui import UiNode, UiViewData
 
@@ -148,40 +147,32 @@ class _WorkerStep:
     receipt: ToolInvocationReceipt | None
 
 
-class _EvalTool(PydanticTool[_EvalArguments]):
-    args_model = _EvalArguments
-
-    @property
-    def definition(self) -> ToolDefinition:
-        return ToolDefinition(
-            name=_TOOL_NAME,
-            input_schema=self.argument_schema(),
-            description="Run a Python cell in a stateful session worker. Call tool(name, arguments) for governed tools.",
-            manual=(
-                "- Cells with the same namespace_key share globals inside the live worker.\n"
-                "- Functions and other non-JSON objects vanish when the worker exits/restarts/reloads; only JSON state persists.\n"
-                "- Use tool(name, arguments) to batch read/transform steps with visible tools; pass tool_allowlist to narrow child calls.\n"
-                "- Prefer ordinary Python helpers inside eval for single-task repetition; promote to skills or plugins only when reusable."
-            ),
-            effects=frozenset({ToolEffect.EXECUTE}),
-            replay_policy="never",
-            deferred=True,
+@tool(
+    args=_EvalArguments,
+    name=_TOOL_NAME,
+    description="Run a Python cell in a stateful session worker. Call tool(name, arguments) for governed tools.",
+    manual="- Cells with the same namespace_key share globals inside the live worker.\n"
+    "- Functions and other non-JSON objects vanish when the worker exits/restarts/reloads; only JSON state persists.\n"
+    "- Use tool(name, arguments) to batch read/transform steps with visible tools; pass tool_allowlist to narrow child calls.\n"
+    "- Prefer ordinary Python helpers inside eval for single-task repetition; promote to skills or plugins only when reusable.",
+    effects=frozenset({ToolEffect.EXECUTE}),
+    replay_policy="never",
+    deferred=True,
+)
+def _eval_tool(args: _EvalArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    try:
+        draft = CompositionDraft(
+            action="run",
+            payload=args.model_dump(exclude={"tool_allowlist"}),
+            tool_allowlist=None if args.tool_allowlist is None else tuple(args.tool_allowlist),
         )
-
-    def invoke_args(self, args: _EvalArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        try:
-            draft = CompositionDraft(
-                action="run",
-                payload=args.model_dump(exclude={"tool_allowlist"}),
-                tool_allowlist=None if args.tool_allowlist is None else tuple(args.tool_allowlist),
-            )
-        except ValueError as exc:
-            return ToolFailure(_TOOL_NAME, str(exc))
-        receipt = services.suspend_foreground_composition(draft, idempotency_key=context.invocation_id)
-        return ToolSuccess(
-            _TOOL_NAME,
-            TextOutput(f"This cell is already parked as composition {receipt.composition_id} (depth {receipt.depth})."),
-        )
+    except ValueError as exc:
+        return ToolFailure(_TOOL_NAME, str(exc))
+    receipt = services.suspend_foreground_composition(draft, idempotency_key=context.invocation_id)
+    return ToolSuccess(
+        _TOOL_NAME,
+        TextOutput(f"This cell is already parked as composition {receipt.composition_id} (depth {receipt.depth})."),
+    )
 
 
 def _process_id(session_id: str, namespace_key: str) -> str:
@@ -505,7 +496,7 @@ def prepare_eval_fork(
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     strict_plugin_config(config, "eval")
     return Plugin(
-        tools=(_EvalTool(),),
+        tools=(_eval_tool,),
         foreground_composition=_foreground_driver,
         state=StateSchema(schema=_STATE_SCHEMA),
         prepare_deactivate=prepare_eval_deactivation,

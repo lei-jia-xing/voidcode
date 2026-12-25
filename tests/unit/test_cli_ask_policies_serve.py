@@ -25,35 +25,28 @@ from __future__ import annotations
 
 from voidcode.sdk._ask_models import AskRequestDraft
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool, TextOutput, ToolEffect, ToolSuccess
 from voidcode.sdk.views import FormField
 
 
-class AskProbe:
-    @property
-    def definition(self):
-        return ToolDefinition(name="ask_probe", description="ask fixture", effects=frozenset({ToolEffect.SESSION}))
-
-    def invoke(self, call, *, context, services):
-        draft = AskRequestDraft(
-            title=str(call.arguments.get("title", "Pick")),
-            questions=(FormField(name="q1", label="First", field_type="text", required=True),),
-        )
-        services.suspend_for_ask(draft)
-        raise AssertionError("suspend_for_ask returned")
+@tool(name="ask_probe", description="ask fixture", effects=frozenset({ToolEffect.SESSION}), args=JsonArguments({}))
+def ask_probe(args, *, context, services):
+    draft = AskRequestDraft(
+        title=str(args.get("title", "Pick")),
+        questions=(FormField(name="q1", label="First", field_type="text", required=True),),
+    )
+    services.suspend_for_ask(draft)
+    raise AssertionError("suspend_for_ask returned")
 
 
-class WriteProbe:
-    @property
-    def definition(self):
-        return ToolDefinition(name="write_probe", description="approval probe", effects=frozenset({ToolEffect.WRITE}))
-
-    def invoke(self, call, *, context, services):
-        return ToolSuccess("write_probe", TextOutput("wrote"))
+@tool(name="write_probe", description="approval probe", effects={ToolEffect.WRITE}, args=JsonArguments({}))
+def write_probe(args, *, context, services):
+    return ToolSuccess("write_probe", TextOutput("wrote"))
 
 
 def create_plugin(config=None):
-    return Plugin(tools=(AskProbe(), WriteProbe()))
+    return Plugin(tools=(ask_probe, write_probe))
 """
 
 

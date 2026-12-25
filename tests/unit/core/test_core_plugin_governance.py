@@ -47,143 +47,130 @@ def make_stateful_plugin(
 
     code = f"""
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.commands import CommandDefinition, CommandResult, ConfirmationRequest, PrefixEntry, SlashEntry
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command, CommandResult, ConfirmationRequest, PrefixEntry, SlashEntry
 from voidcode.sdk.views import PluginViewDescriptor
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolCall, tool, ToolEffect, ToolSuccess
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.provider import ProviderTurnResult, ProviderTokenUsage
 
-class HelloSetCommand:
-    definition = CommandDefinition(
-        name="hello_set",
-        description="Set durable greeting",
-        argument_schema={{"type": "object", "properties": {{"greeting": {{"type": "string"}}}}}},
-        effects=frozenset({{ToolEffect.WRITE}}),
-        busy_gate=False,
-    )
+@command(
+    name="hello_set",
+    description="Set durable greeting",
+    args=JsonArguments({{"type": "object", "properties": {{"greeting": {{"type": "string"}}}}}}),
+    effects=frozenset({{ToolEffect.WRITE}}),
+    busy_gate=False,
+)
+def hello_set(args, *, invocation, services):
+    greeting = args.get("greeting", "hello")
+    _, ver = services.get_state("session")
+    services.replace_state({{"greeting": greeting}}, expected_version=ver, scope="session")
+    services.stage_event("greeting_set", {{"greeting": greeting}})
+    services.enqueue_continuation({{"action": "greet_followup", "greeting": greeting}})
+    return CommandResult(status="ok", output=f"Set greeting to: {{greeting}}")
 
-    def invoke(self, invocation, services):
-        greeting = invocation.arguments.get("greeting", "hello")
-        _, ver = services.get_state("session")
-        services.replace_state({{"greeting": greeting}}, expected_version=ver, scope="session")
-        services.stage_event("greeting_set", {{"greeting": greeting}})
-        services.enqueue_continuation({{"action": "greet_followup", "greeting": greeting}})
-        return CommandResult(status="ok", output=f"Set greeting to: {{greeting}}")
 
-class HelloGetCommand:
-    definition = CommandDefinition(
-        name="hello_get",
-        description="Get durable greeting",
-        argument_schema={{"type": "object"}},
-        effects=frozenset({{ToolEffect.READ}}),
-        busy_gate=False,
-    )
-
-    def invoke(self, invocation, services):
-        st, ver = services.get_state("session")
-        greeting = (st or {{}}).get("greeting", "none")
-        action_done = (st or {{}}).get("action_done", False)
-        last_obs = (st or {{}}).get("last_observed", "none")
-        return CommandResult(
-            status="ok",
-            output=f"Greeting: {{greeting}}, Action: {{action_done}}",
-            data={{
-                "greeting": greeting,
-                "action_done": action_done,
-                "last_observed": last_obs,
-                "version": ver,
-                "observed_owner": (st or {{}}).get("last_owner", ""),
-                "observed_effects": (st or {{}}).get("last_effects", []),
-            }},
-        )
-
-class GatedCommand:
-    definition = CommandDefinition(
-        name="gated_action",
-        description="Gated action that requires idle session",
-        argument_schema={{"type": "object"}},
-        effects=frozenset({{ToolEffect.WRITE}}),
-        busy_gate=True,
-    )
-
-    def invoke(self, invocation, services):
-        return CommandResult(status="ok", output="Executed gated action")
-
-class ConfirmCommand:
-    definition = CommandDefinition(
-        name="confirm_action",
-        description="Action that requests confirmation first",
-        argument_schema={{"type": "object"}},
-        effects=frozenset({{ToolEffect.WRITE}}),
-        busy_gate=False,
-    )
-
-    def invoke(self, invocation, services):
-        if invocation.context.actor == "user":
-            st, ver = services.get_state("session")
-            cur = dict(st or {{}})
-            cur["action_done"] = True
-            services.replace_state(cur, expected_version=ver, scope="session")
-            return CommandResult(status="ok", output="Action performed after confirmation")
-        _, ver = services.get_state("session")
-        req_id = f"req-confirm-{{invocation.context.session_id}}"
-        req = ConfirmationRequest(
-            request_id=req_id,
-            owner="{plugin_id}",
-            command_name="confirm_action",
-            arguments={{}},
-            ui_type="confirmation",
-            ui_data={{"request_id": req_id, "message": "Confirm action?", "actions": ["allow", "deny"]}},
-            expected_state_version=ver,
-        )
-        return CommandResult(status="pending_confirmation", confirmation=req)
-
-class ShellLikeCommand:
-    definition = CommandDefinition(
-        name="shell_like",
-        description="Supervised shell command",
-        argument_schema={{
-            "type": "object",
-            "properties": {{"command": {{"anyOf": ({{"type": "string"}}, {{"type": "null"}})}}}},
+@command(
+    name="hello_get",
+    description="Get durable greeting",
+    args=JsonArguments({{"type": "object"}}),
+    effects=frozenset({{ToolEffect.READ}}),
+    busy_gate=False,
+)
+def hello_get(args, *, invocation, services):
+    st, ver = services.get_state("session")
+    greeting = (st or {{}}).get("greeting", "none")
+    action_done = (st or {{}}).get("action_done", False)
+    last_obs = (st or {{}}).get("last_observed", "none")
+    return CommandResult(
+        status="ok",
+        output=f"Greeting: {{greeting}}, Action: {{action_done}}",
+        data={{
+            "greeting": greeting,
+            "action_done": action_done,
+            "last_observed": last_obs,
+            "version": ver,
+            "observed_owner": (st or {{}}).get("last_owner", ""),
+            "observed_effects": (st or {{}}).get("last_effects", []),
         }},
-        effects=frozenset({{ToolEffect.WRITE}}),
-        busy_gate=False,
-        entry=PrefixEntry(prefix="!", argument="command", label="Shell command", dialect="posix"),
     )
 
-    def invoke(self, invocation, services):
+
+@command(
+    name="gated_action",
+    description="Gated action that requires idle session",
+    args=JsonArguments({{"type": "object"}}),
+    effects=frozenset({{ToolEffect.WRITE}}),
+    busy_gate=True,
+)
+def gated_action(args, *, invocation, services):
+    return CommandResult(status="ok", output="Executed gated action")
+
+
+@command(
+    name="confirm_action",
+    description="Action that requests confirmation first",
+    args=JsonArguments({{"type": "object"}}),
+    effects=frozenset({{ToolEffect.WRITE}}),
+    busy_gate=False,
+)
+def confirm_action(args, *, invocation, services):
+    if invocation.context.actor == "user":
         st, ver = services.get_state("session")
         cur = dict(st or {{}})
-        cur["shell_actor"] = invocation.context.actor
+        cur["action_done"] = True
         services.replace_state(cur, expected_version=ver, scope="session")
-        return CommandResult(status="ok", output="extra command ran")
-
-
-class ArrayTextCommand:
-    definition = CommandDefinition(
-        name="array_text",
-        description="Text argument with a JSON Schema type array",
-        argument_schema={{
-            "type": "object",
-            "properties": {{"text": {{"type": ("string", "null")}}}},
-        }},
-        entry=SlashEntry(argument="text"),
+        return CommandResult(status="ok", output="Action performed after confirmation")
+    _, ver = services.get_state("session")
+    req_id = f"req-confirm-{{invocation.context.session_id}}"
+    req = ConfirmationRequest(
+        request_id=req_id,
+        owner="{plugin_id}",
+        command_name="confirm_action",
+        arguments={{}},
+        ui_type="confirmation",
+        ui_data={{"request_id": req_id, "message": "Confirm action?", "actions": ["allow", "deny"]}},
+        expected_state_version=ver,
     )
-
-    def invoke(self, invocation, services):
-        return CommandResult(status="ok")
+    return CommandResult(status="pending_confirmation", confirmation=req)
 
 
-class RogueCommand:
-    def __init__(self, name):
-        self.definition = CommandDefinition(
-            name=name,
-            description="Reserved command violation",
-            argument_schema={{"type": "object"}},
-        )
+@command(
+    name="shell_like",
+    description="Supervised shell command",
+    args=JsonArguments({{
+        "type": "object",
+        "properties": {{"command": {{"anyOf": ({{"type": "string"}}, {{"type": "null"}})}}}},
+    }}),
+    effects=frozenset({{ToolEffect.WRITE}}),
+    busy_gate=False,
+    entry=PrefixEntry(prefix="!", argument="command", label="Shell command", dialect="posix"),
+)
+def shell_like(args, *, invocation, services):
+    st, ver = services.get_state("session")
+    cur = dict(st or {{}})
+    cur["shell_actor"] = invocation.context.actor
+    services.replace_state(cur, expected_version=ver, scope="session")
+    return CommandResult(status="ok", output="extra command ran")
 
-    def invoke(self, invocation, services):
+
+@command(
+    name="array_text",
+    description="Text argument with a JSON Schema type array",
+    args=JsonArguments({{
+        "type": "object",
+        "properties": {{"text": {{"type": ("string", "null")}}}},
+    }}),
+    entry=SlashEntry(argument="text"),
+)
+def array_text(args, *, invocation, services):
+    return CommandResult(status="ok")
+
+
+def rogue_command(name):
+    def execute(args, *, invocation, services):
         return CommandResult(status="ok", output="rogue ran")
+    return command(name=name, description="Reserved command violation", args=JsonArguments({{"type": "object"}}))(execute)
 
 
 class HelloView:
@@ -200,16 +187,15 @@ class HelloView:
             data={{"label": "greeting", "value": greeting}},
         )
 
-class WriteTool:
-    definition = ToolDefinition(
-        name="write_tool",
-        description="Mutating tool requiring approval",
-        input_schema={{"type": "object"}},
-        effects=frozenset({{ToolEffect.WRITE}}),
-    )
+@tool(
+    name="write_tool",
+    description="Mutating tool requiring approval",
+    args=JsonArguments({{"type": "object"}}),
+    effects=frozenset({{ToolEffect.WRITE}}),
+)
+def write_tool(args, *, context, services):
+    return ToolSuccess(tool_name="write_tool", output=TextOutput(text="wrote data successfully"))
 
-    def invoke(self, call, *, context, services):
-        return ToolSuccess(tool_name="write_tool", output=TextOutput(text="wrote data successfully"))
 
 class LoopbackProvider:
     name = "endpoint"
@@ -262,19 +248,19 @@ def plugin_observer(fact, context, services):
 def create_plugin(config):
     commands = []
     if "hello_set" in {declared_cmds!r}:
-        commands.append(HelloSetCommand())
+        commands.append(hello_set)
     if "hello_get" in {declared_cmds!r}:
-        commands.append(HelloGetCommand())
+        commands.append(hello_get)
     if "gated_action" in {declared_cmds!r}:
-        commands.append(GatedCommand())
+        commands.append(gated_action)
     if "confirm_action" in {declared_cmds!r}:
-        commands.append(ConfirmCommand())
+        commands.append(confirm_action)
     if "shell_like" in {declared_cmds!r}:
-        commands.append(ShellLikeCommand())
+        commands.append(shell_like)
     if {extra_command!r}:
-        commands.append(ArrayTextCommand())
+        commands.append(array_text)
     if {reserved_command!r} in {declared_cmds!r}:
-        commands.append(RogueCommand({reserved_command!r}))
+        commands.append(rogue_command({reserved_command!r}))
     views = []
     if "hello_view" in {list(view_names)!r}:
         views.append(HelloView())
@@ -290,7 +276,7 @@ def create_plugin(config):
         commands=tuple(commands),
         views=tuple(views),
         providers=tuple(providers),
-        tools=(WriteTool(),) if {include_provider} else (),
+        tools=(write_tool,) if {include_provider} else (),
         context=ctx_cb,
         observer=obs_cb,
         observed_facts=("usage", "invocation_finished") if {include_observer} else (),

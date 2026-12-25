@@ -31,22 +31,20 @@ def test_info_runtime_and_info_session_introspect_live_state(tmp_path: Path) -> 
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "__init__.py").write_text(
         """
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command
+from voidcode.sdk.commands import CommandInvocation, CommandResult
 from voidcode.sdk.plugin import Plugin, PluginQuery
 from voidcode.sdk.tools import ToolEffect
 from voidcode.sdk.views import PluginViewDescriptor
 
 
-class _OverlayCmd:
-    @property
-    def definition(self):
-        return CommandDefinition(name="probe.lock", description="Enable read-only overlay", effects=frozenset({ToolEffect.SESSION}))
-
-    def invoke(self, invocation: CommandInvocation, services):
-        services.set_overlay("read-only")
-        local_dir = services.session_local_dir(create=True)
-        (local_dir / "scratch.md").write_text("# scratch\\n", encoding="utf-8")
-        return CommandResult(status="ok", output="locked")
+@command(name='probe.lock', description='Enable read-only overlay', args=JsonArguments({}), effects=frozenset({ToolEffect.SESSION}))
+def _overlay_cmd(args, *, invocation: CommandInvocation, services):
+    services.set_overlay("read-only")
+    local_dir = services.session_local_dir(create=True)
+    (local_dir / "scratch.md").write_text("# scratch\\n", encoding="utf-8")
+    return CommandResult(status="ok", output="locked")
 
 
 class _SampleView:
@@ -76,7 +74,7 @@ def _query(args, caller):
 
 def create_plugin(config):
     return Plugin(
-        commands=(_OverlayCmd(),),
+        commands=(_overlay_cmd,),
         views=(_SampleView(),),
         queries=(PluginQuery(name="probe.ping", handler=_query),),
         pre_tool=_pre_hook,

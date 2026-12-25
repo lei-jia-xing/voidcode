@@ -380,14 +380,14 @@ def test_the_plugin_registers_both_tools() -> None:
 def test_the_declared_schema_validates_operations(arguments: Mapping[str, object], accepted: bool) -> None:
     from pydantic import ValidationError
 
-    from voidcode.capabilities.exec.background_tool import BackgroundProcessTool
+    from voidcode.capabilities.exec.background_tool import BackgroundProcessArgs
 
     tool = next(tool for tool in create_plugin({}).tools if tool.definition.name == "background_process")
     schema = json_wire_object(tool.definition.input_schema)
     jsonschema.Draft202012Validator.check_schema(schema)
 
     try:
-        BackgroundProcessTool.args_model.model_validate(dict(arguments))
+        BackgroundProcessArgs.model_validate(dict(arguments))
         valid = True
     except ValidationError:
         valid = False

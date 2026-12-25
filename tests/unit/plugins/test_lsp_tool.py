@@ -7,7 +7,7 @@ import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.lsp.lsp_manager import LspRequestResult
-from voidcode.plugins.lsp.lsp_tool import LspTool
+from voidcode.plugins.lsp.lsp_tool import create_lsp_tool
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import ToolCall, ToolFailure
@@ -32,7 +32,7 @@ class Manager:
 def invoke(tmp_path, arguments, manager):
     (tmp_path / "file.py").write_text("x = 1\n", encoding="utf-8")
     context = ToolContext(workspace=tmp_path, session_id="session", run_id="run", invocation_id="inv", revision_id="rev", actor="model")
-    return LspTool(manager).invoke(ToolCall("lsp", arguments), context=context, services=Services())
+    return create_lsp_tool(manager).invoke(ToolCall("lsp", arguments), context=context, services=Services())
 
 
 @pytest.mark.parametrize(

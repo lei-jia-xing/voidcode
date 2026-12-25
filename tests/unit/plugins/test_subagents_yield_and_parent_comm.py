@@ -10,7 +10,7 @@ import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.subagents.agent_reader import read_agent_resource
-from voidcode.plugins.subagents.child_tools import SendParentTool, SubmitResultTool, subagents_tool_source
+from voidcode.plugins.subagents.child_tools import send_parent_tool, subagents_tool_source, submit_result_tool
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import ResourceReadCaller, ResourceReadRequest
 from voidcode.sdk.services import (
@@ -43,7 +43,7 @@ def test_submit_result_validates_schema_and_lineage(tmp_path: Path) -> None:
         "required": ["findings", "summary"],
         "additionalProperties": False,
     }
-    tool = SubmitResultTool()
+    tool = submit_result_tool
     ctx = _ctx(tmp_path)
 
     root_res = tool.invoke(ToolCall("submit_result", {"result": "hi"}), context=ctx, services=FakeServices(parent_session_id=None))
@@ -80,7 +80,7 @@ def test_submit_result_validates_schema_and_lineage(tmp_path: Path) -> None:
 
 
 def test_send_parent_tool_validates_modes_and_forwards_progress_or_await(tmp_path: Path) -> None:
-    tool = SendParentTool()
+    tool = send_parent_tool
     ctx = _ctx(tmp_path)
     child_services = FakeServices(session_id="child-1", parent_session_id="parent-1")
 

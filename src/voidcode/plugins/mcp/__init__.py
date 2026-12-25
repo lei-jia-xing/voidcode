@@ -12,10 +12,10 @@ from voidcode.sdk.services import PluginServices
 
 from ._elicitation import make_mcp_foreground_driver
 from ._manager_config import DisabledMcpManager, build_mcp_manager
-from .inventory import McpInventoryCommand, context_contribution
-from .prompt_command import McpPromptCommand, McpPromptsCommand
-from .remote_tools import McpDiscoverTool, _project_tool_result, mcp_tool_source
-from .resource_tools import McpListResourcesTool, McpListResourceTemplatesTool, McpReadResourceTool
+from .inventory import context_contribution, mcp_inventory_command
+from .prompt_command import mcp_prompt_command, mcp_prompts_command
+from .remote_tools import _project_tool_result, mcp_discover_tool, mcp_tool_source
+from .resource_tools import mcp_list_resource_templates_tool, mcp_list_resources_tool, mcp_read_resource_tool
 from .types import McpConfig
 
 _MCP_STATE_SCHEMA: Final[dict[str, Any]] = {
@@ -80,16 +80,16 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     return Plugin(
         tools=(
             (
-                McpDiscoverTool(manager=manager),
-                McpListResourcesTool(manager=manager),
-                McpReadResourceTool(manager=manager),
-                McpListResourceTemplatesTool(manager=manager),
+                mcp_discover_tool(manager=manager),
+                mcp_list_resources_tool(manager=manager),
+                mcp_read_resource_tool(manager=manager),
+                mcp_list_resource_templates_tool(manager=manager),
             )
             if enabled
             else ()
         ),
         tool_source=mcp_tool_source(manager) if enabled else None,
-        commands=(McpInventoryCommand(manager), McpPromptsCommand(manager), McpPromptCommand(manager)),
+        commands=(mcp_inventory_command(manager), mcp_prompts_command(manager), mcp_prompt_command(manager)),
         context=contribute,
         foreground_composition=foreground_composition,
         state=StateSchema(version=1, schema=_MCP_STATE_SCHEMA),

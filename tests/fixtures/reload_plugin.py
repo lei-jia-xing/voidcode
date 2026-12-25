@@ -153,97 +153,88 @@ import os
 import time
 from pathlib import Path
 
-from voidcode.sdk.commands import CommandDefinition, CommandResult, PrefixEntry, SlashEntry
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command, CommandResult, PrefixEntry, SlashEntry
 from voidcode.sdk.plugin import Plugin, StateSchema
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import tool, TextOutput, ToolEffect, ToolFailure, ToolSuccess
 
 OUTPUT = {tool_output!r}
 
 
-def _spawn(services, call, log_dir, suffix):
+def _spawn(services, args, log_dir, suffix):
     """Start one supervised process whose logs the caller names inside the workspace."""
     return services.spawn_process(
-        [str(item) for item in (call.arguments.get("argv") or ())],
-        stdin=bool(call.arguments.get("stdin", False)),
+        [str(item) for item in (args.get("argv") or ())],
+        stdin=bool(args.get("stdin", False)),
         stdout_path=log_dir / f"{{suffix}}.log",
         stderr_path=log_dir / f"{{suffix}}.err",
-        process_id=call.arguments.get("process_id"),
+        process_id=args.get("process_id"),
     )
 
 
 _EMPTY_SCHEMA = {{"type": "object", "properties": {{}}, "additionalProperties": False}}
 
 
-class Probe:
-    definition = ToolDefinition(
-        name="{PROBE_TOOL}",
-        description=f"Probe the loaded revision ({{OUTPUT}}).",
-        input_schema=_EMPTY_SCHEMA,
-        effects=frozenset({{ToolEffect.WRITE}}),
-    )
+@tool(
+    name="{PROBE_TOOL}",
+    description=f"Probe the loaded revision ({{OUTPUT}}).",
+    args=JsonArguments(_EMPTY_SCHEMA),
+    effects=frozenset({{ToolEffect.WRITE}}),
+)
+def probe(args, *, context, services):
+    state, version = services.get_state("session")
+    merged = dict(state or {{}})
+    merged["note"] = OUTPUT
+    services.replace_state(merged, expected_version=version, scope="session")
+    return ToolSuccess("{PROBE_TOOL}", TextOutput(f"probe={{OUTPUT}}"))
 
-    def invoke(self, call, *, context, services):
-        state, version = services.get_state("session")
-        merged = dict(state or {{}})
-        merged["note"] = OUTPUT
-        services.replace_state(merged, expected_version=version, scope="session")
-        return ToolSuccess(call.tool_name, TextOutput(f"probe={{OUTPUT}}"))
+@tool(
+    name="{DEACTIVATE_TOOL}",
+    description="Read the owner state this revision loaded.",
+    args=JsonArguments(_EMPTY_SCHEMA),
+    effects=frozenset({{ToolEffect.READ}}),
+)
+def read_note(args, *, context, services):
+    state, _version = services.get_state("session")
+    return ToolSuccess("{DEACTIVATE_TOOL}", TextOutput(json.dumps(dict(state or {{}}), sort_keys=True)))
 
-
-class ReadNote:
-    definition = ToolDefinition(
-        name="{DEACTIVATE_TOOL}",
-        description="Read the owner state this revision loaded.",
-        input_schema=_EMPTY_SCHEMA,
-        effects=frozenset({{ToolEffect.READ}}),
-    )
-
-    def invoke(self, call, *, context, services):
-        state, _version = services.get_state("session")
-        return ToolSuccess(call.tool_name, TextOutput(json.dumps(dict(state or {{}}), sort_keys=True)))
-
-
-class ServicesProbe:
-    """Drive one plugin-service seam per call and return its observable result."""
-
-    def __init__(self, name, effects):
-        self.definition = ToolDefinition(
-            name=name,
-            description="Exercise the plugin service seams.",
-            input_schema={{
-                "type": "object",
-                "properties": {{
-                    "action": {{"type": "string"}},
-                    "text": {{"type": "string"}},
-                    "limit": {{"type": "integer"}},
-                    "offset": {{"type": "integer"}},
-                    "include_payload": {{"type": "boolean"}},
-                    "media_type": {{"type": "string"}},
-                    "sha256": {{"type": "string"}},
-                    "repeat": {{"type": "integer"}},
-                    "argv": {{"type": "array", "items": {{"type": "string"}}}},
-                    "process_id": {{"type": "string"}},
-                    "stream": {{"type": "string"}},
-                    "stdin": {{"type": "boolean"}},
-                    "stdout_suffix": {{"type": "string"}},
-                    "names": {{"type": "array", "items": {{"type": "string"}}}},
-                }},
-                "required": ["action"],
-                "additionalProperties": False,
+def services_probe_tool(name, effects):
+    @tool(
+        name=name,
+        description="Exercise the plugin service seams.",
+        args=JsonArguments({{
+            "type": "object",
+            "properties": {{
+                "action": {{"type": "string"}},
+                "text": {{"type": "string"}},
+                "limit": {{"type": "integer"}},
+                "offset": {{"type": "integer"}},
+                "include_payload": {{"type": "boolean"}},
+                "media_type": {{"type": "string"}},
+                "sha256": {{"type": "string"}},
+                "repeat": {{"type": "integer"}},
+                "argv": {{"type": "array", "items": {{"type": "string"}}}},
+                "process_id": {{"type": "string"}},
+                "stream": {{"type": "string"}},
+                "stdin": {{"type": "boolean"}},
+                "stdout_suffix": {{"type": "string"}},
+                "names": {{"type": "array", "items": {{"type": "string"}}}},
             }},
-            effects=frozenset(effects),
-        )
-
-    def invoke(self, call, *, context, services):
-        action = str(call.arguments.get("action", ""))
-        text = str(call.arguments.get("text", ""))
+            "required": ["action"],
+            "additionalProperties": False,
+        }}),
+        effects=frozenset(effects),
+    )
+    def handle(args, *, context, services):
+        action = str(args.get("action", ""))
+        text = str(args.get("text", ""))
         if action == "catalog":
-            names = [str(n) for n in call.arguments.get("names", []) if isinstance(n, str)]
+            names = [str(n) for n in args.get("names", []) if isinstance(n, str)]
             tools = services.list_tools()
             trace = services.trace()
             summary = services.config_summary()
             return ToolSuccess(
-                call.tool_name,
+                name,
                 TextOutput(
                     json.dumps(
                         {{
@@ -270,11 +261,11 @@ class ServicesProbe:
                 ),
             )
         if action == "events":
-            limit = int(call.arguments.get("limit", 100))
-            include_payload = bool(call.arguments.get("include_payload", True))
+            limit = int(args.get("limit", 100))
+            include_payload = bool(args.get("include_payload", True))
             views = services.read_events(limit=limit, include_payload=include_payload)
             return ToolSuccess(
-                call.tool_name,
+                name,
                 TextOutput(
                     json.dumps(
                         {{
@@ -302,7 +293,7 @@ class ServicesProbe:
                 covered_to_sequence=boundaries[-1],
                 replacement="summary of the earlier conversation",
             )
-            return ToolSuccess(call.tool_name, TextOutput("projected"))
+            return ToolSuccess(name, TextOutput("projected"))
         if action == "project_huge":
             events = services.read_events(after_sequence=0, limit=200)
             services.project_window(
@@ -310,31 +301,31 @@ class ServicesProbe:
                 covered_to_sequence=events[0].sequence,
                 replacement="x" * 100000,
             )
-            return ToolSuccess(call.tool_name, TextOutput("projected"))
+            return ToolSuccess(name, TextOutput("projected"))
         if action == "overlay":
             services.set_overlay("read-only")
-            return ToolSuccess(call.tool_name, TextOutput("overlay set"))
+            return ToolSuccess(name, TextOutput("overlay set"))
         if action == "query":
             answer = services.model_query(text)
-            return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"answer": answer}})))
+            return ToolSuccess(name, TextOutput(json.dumps({{"answer": answer}})))
         if action == "spill":
-            media_type = str(call.arguments.get("media_type") or "text/plain; charset=utf-8")
+            media_type = str(args.get("media_type") or "text/plain; charset=utf-8")
             # `repeat` keeps large payloads out of the model-visible arguments.
-            payload = text * max(1, int(call.arguments.get("repeat", 1)))
+            payload = text * max(1, int(args.get("repeat", 1)))
             reference = services.spill_artifact(payload, media_type=media_type)
-            return ToolSuccess(call.tool_name, TextOutput(json.dumps(reference.as_payload(), sort_keys=True)))
+            return ToolSuccess(name, TextOutput(json.dumps(reference.as_payload(), sort_keys=True)))
         if action == "page":
             try:
                 page = services.read_artifact(
-                    str(call.arguments.get("sha256", "")),
-                    offset=int(call.arguments.get("offset", 0)),
-                    limit=int(call.arguments.get("limit", 65536)),
+                    str(args.get("sha256", "")),
+                    offset=int(args.get("offset", 0)),
+                    limit=int(args.get("limit", 65536)),
                 )
             except Exception as exc:
                 # The plugin chooses to show the refusal; the host never leaks messages itself.
-                return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"error": f"{{type(exc).__name__}}: {{exc}}"}})))
+                return ToolSuccess(name, TextOutput(json.dumps({{"error": f"{{type(exc).__name__}}: {{exc}}"}})))
             return ToolSuccess(
-                call.tool_name,
+                name,
                 TextOutput(
                     json.dumps(
                         {{
@@ -350,30 +341,30 @@ class ServicesProbe:
             )
         if action == "bg_spawn":
             log_dir = Path(context.workspace) / "bg"
-            suffix = str(call.arguments.get("stdout_suffix") or "out")
+            suffix = str(args.get("stdout_suffix") or "out")
             try:
-                handle = _spawn(services, call, log_dir, suffix)
+                handle = _spawn(services, args, log_dir, suffix)
             except Exception as exc:
-                return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"error": f"{{type(exc).__name__}}: {{exc}}"}})))
-            return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"handle": handle.as_payload()}}, sort_keys=True, default=str)))
+                return ToolSuccess(name, TextOutput(json.dumps({{"error": f"{{type(exc).__name__}}: {{exc}}"}})))
+            return ToolSuccess(name, TextOutput(json.dumps({{"handle": handle.as_payload()}}, sort_keys=True, default=str)))
         if action == "bg_list":
             handles = services.list_processes()
             return ToolSuccess(
-                call.tool_name,
+                name,
                 TextOutput(json.dumps({{"handles": [handle.as_payload() for handle in handles]}}, sort_keys=True, default=str)),
             )
         if action == "bg_output":
             try:
                 page = services.read_process_output(
-                    str(call.arguments.get("process_id", "")),
-                    stream=str(call.arguments.get("stream", "stdout")),
-                    offset=int(call.arguments.get("offset", 0)),
-                    limit=int(call.arguments.get("limit", 65536)),
+                    str(args.get("process_id", "")),
+                    stream=str(args.get("stream", "stdout")),
+                    offset=int(args.get("offset", 0)),
+                    limit=int(args.get("limit", 65536)),
                 )
             except Exception as exc:
-                return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"error": f"{{type(exc).__name__}}: {{exc}}"}})))
+                return ToolSuccess(name, TextOutput(json.dumps({{"error": f"{{type(exc).__name__}}: {{exc}}"}})))
             return ToolSuccess(
-                call.tool_name,
+                name,
                 TextOutput(
                     json.dumps(
                         {{
@@ -389,73 +380,70 @@ class ServicesProbe:
             )
         if action == "bg_write":
             try:
-                written = services.write_process(str(call.arguments.get("process_id", "")), text)
+                written = services.write_process(str(args.get("process_id", "")), text)
             except Exception as exc:
-                return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"error": f"{{type(exc).__name__}}: {{exc}}"}})))
-            return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"written": written}})))
+                return ToolSuccess(name, TextOutput(json.dumps({{"error": f"{{type(exc).__name__}}: {{exc}}"}})))
+            return ToolSuccess(name, TextOutput(json.dumps({{"written": written}})))
         if action == "bg_cancel":
             try:
-                stopped = services.cancel_process(str(call.arguments.get("process_id", "")))
+                stopped = services.cancel_process(str(args.get("process_id", "")))
             except Exception as exc:
-                return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"error": f"{{type(exc).__name__}}: {{exc}}"}})))
-            return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"stopped": stopped}})))
+                return ToolSuccess(name, TextOutput(json.dumps({{"error": f"{{type(exc).__name__}}: {{exc}}"}})))
+            return ToolSuccess(name, TextOutput(json.dumps({{"stopped": stopped}})))
         if action == "svc_spawn":
             try:
                 handle = services.spawn_service_process(
-                    [str(item) for item in (call.arguments.get("argv") or ())],
-                    process_id=call.arguments.get("process_id"),
+                    [str(item) for item in (args.get("argv") or ())],
+                    process_id=args.get("process_id"),
                 )
             except Exception as exc:
-                return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"error": f"{{type(exc).__name__}}: {{exc}}"}})))
-            return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"handle": handle.as_payload()}}, sort_keys=True, default=str)))
+                return ToolSuccess(name, TextOutput(json.dumps({{"error": f"{{type(exc).__name__}}: {{exc}}"}})))
+            return ToolSuccess(name, TextOutput(json.dumps({{"handle": handle.as_payload()}}, sort_keys=True, default=str)))
         if action == "svc_wait":
             # One bounded blocking-style wait with active-use binding: poll the service's log with
             # the live lease while honoring the existing abort signal, then stop it on cancel.
-            process_id = str(call.arguments.get("process_id", ""))
-            deadline = __import__("time").monotonic() + float(call.arguments.get("timeout_seconds", 30))
+            process_id = str(args.get("process_id", ""))
+            deadline = __import__("time").monotonic() + float(args.get("timeout_seconds", 30))
             offset = 0
             while __import__("time").monotonic() < deadline:
                 signal = getattr(context, "abort_signal", None)
                 if signal is not None and getattr(signal, "cancelled", False):
                     services.cancel_process(process_id, reason="fixture cancel")
-                    return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"cancelled": True}})))
+                    return ToolSuccess(name, TextOutput(json.dumps({{"cancelled": True}})))
                 page = services.read_process_output(process_id, offset=offset, limit=65536)
                 offset += len(page.data)
                 if page.data:
-                    return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"bytes": len(page.data)}})))
+                    return ToolSuccess(name, TextOutput(json.dumps({{"bytes": len(page.data)}})))
                 if not page.running:
-                    return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"bytes": 0, "running": False}})))
+                    return ToolSuccess(name, TextOutput(json.dumps({{"bytes": 0, "running": False}})))
                 __import__("time").sleep(0.05)
-            return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"bytes": 0, "timed_out": True}})))
-        return ToolFailure(call.tool_name, f"unknown action: {{action}}")
+            return ToolSuccess(name, TextOutput(json.dumps({{"bytes": 0, "timed_out": True}})))
+        return ToolFailure(name, f"unknown action: {{action}}")
 
+    return handle
 
-class ProcessProbe:
-    """Run one lease-scoped child process and report exactly what the service returned."""
-
-    def __init__(self, name, effects):
-        self.definition = ToolDefinition(
-            name=name,
-            description="Run a child process under this lease.",
-            input_schema={{
-                "type": "object",
-                "properties": {{
-                    "argv": {{"type": "array", "items": {{"type": "string"}}}},
-                    "stdin": {{"type": "string"}},
-                    "timeout_seconds": {{"type": "number"}},
-                    "max_output_bytes": {{"type": "integer"}},
-                }},
-                "required": ["argv"],
-                "additionalProperties": False,
+def process_probe_tool(name, effects):
+    @tool(
+        name=name,
+        description="Run a child process under this lease.",
+        args=JsonArguments({{
+            "type": "object",
+            "properties": {{
+                "argv": {{"type": "array", "items": {{"type": "string"}}}},
+                "stdin": {{"type": "string"}},
+                "timeout_seconds": {{"type": "number"}},
+                "max_output_bytes": {{"type": "integer"}},
             }},
-            effects=frozenset(effects),
-        )
-
-    def invoke(self, call, *, context, services):
-        argv = [str(item) for item in (call.arguments.get("argv") or ())]
-        stdin = call.arguments.get("stdin")
-        timeout = call.arguments.get("timeout_seconds")
-        max_output = call.arguments.get("max_output_bytes")
+            "required": ["argv"],
+            "additionalProperties": False,
+        }}),
+        effects=frozenset(effects),
+    )
+    def handle(args, *, context, services):
+        argv = [str(item) for item in (args.get("argv") or ())]
+        stdin = args.get("stdin")
+        timeout = args.get("timeout_seconds")
+        max_output = args.get("max_output_bytes")
         try:
             result = services.run_process(
                 argv,
@@ -464,9 +452,9 @@ class ProcessProbe:
                 **{{}} if max_output is None else {{"max_output_bytes": int(max_output)}},
             )
         except Exception as exc:
-            return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"refused": f"{{type(exc).__name__}}: {{exc}}"}})))
+            return ToolSuccess(name, TextOutput(json.dumps({{"refused": f"{{type(exc).__name__}}: {{exc}}"}})))
         return ToolSuccess(
-            call.tool_name,
+            name,
             TextOutput(
                 json.dumps(
                     {{
@@ -483,123 +471,106 @@ class ProcessProbe:
             ),
         )
 
+    return handle
 
-class Delegate:
-    """Spawn child sessions through the SDK and join them without polling."""
-
-    definition = ToolDefinition(
-        name="{DELEGATE_TOOL}",
-        description="Spawn delegated child runs and join them.",
-        input_schema={{
-            "type": "object",
-            "properties": {{
-                "prompts": {{"type": "array", "items": {{"type": "string"}}}},
-                "allowlist": {{"type": "array", "items": {{"type": "string"}}}},
-                "readonly": {{"type": "boolean"}},
-            }},
-            "required": ["prompts"],
-            "additionalProperties": False,
+@tool(
+    name="{DELEGATE_TOOL}",
+    description="Spawn delegated child runs and join them.",
+    args=JsonArguments({{
+        "type": "object",
+        "properties": {{
+            "prompts": {{"type": "array", "items": {{"type": "string"}}}},
+            "allowlist": {{"type": "array", "items": {{"type": "string"}}}},
+            "readonly": {{"type": "boolean"}},
         }},
-        effects=frozenset({{ToolEffect.SPAWN}}),
-    )
+        "required": ["prompts"],
+        "additionalProperties": False,
+    }}),
+    effects=frozenset({{ToolEffect.SPAWN}}),
+)
+def delegate(args, *, context, services):
+    raw_prompts = args.get("prompts") or ()
+    prompts = [str(prompt) for prompt in (raw_prompts if isinstance(raw_prompts, (list, tuple)) else ())]
+    raw_allowlist = args.get("allowlist")
+    allowlist = tuple(str(name) for name in raw_allowlist) if isinstance(raw_allowlist, (list, tuple)) else None
+    readonly = bool(args.get("readonly", False))
+    children = [
+        services.spawn_child(prompt, label=f"child-{{index}}", tool_allowlist=allowlist, readonly=readonly)
+        for index, prompt in enumerate(prompts)
+    ]
+    outcomes = [services.join_child(child_id, timeout_seconds=60).as_payload() for child_id in children]
+    return ToolSuccess("{DELEGATE_TOOL}", TextOutput(json.dumps({{"children": outcomes}}, sort_keys=True)))
 
-    def invoke(self, call, *, context, services):
-        raw_prompts = call.arguments.get("prompts") or ()
-        prompts = [str(prompt) for prompt in (raw_prompts if isinstance(raw_prompts, (list, tuple)) else ())]
-        raw_allowlist = call.arguments.get("allowlist")
-        allowlist = tuple(str(name) for name in raw_allowlist) if isinstance(raw_allowlist, (list, tuple)) else None
-        readonly = bool(call.arguments.get("readonly", False))
-        children = [
-            services.spawn_child(prompt, label=f"child-{{index}}", tool_allowlist=allowlist, readonly=readonly)
-            for index, prompt in enumerate(prompts)
-        ]
-        outcomes = [services.join_child(child_id, timeout_seconds=60).as_payload() for child_id in children]
-        return ToolSuccess(call.tool_name, TextOutput(json.dumps({{"children": outcomes}}, sort_keys=True)))
-
-
-class Block:
-    """Hold this session's run inside a tool until the core cancels it."""
-
-    definition = ToolDefinition(
-        name="{BLOCK_TOOL}",
-        description="Block until this session is cancelled.",
-        input_schema=_EMPTY_SCHEMA,
-        effects=frozenset({{ToolEffect.READ}}),
-    )
-
-    def invoke(self, call, *, context, services):
-        import time
-        from pathlib import Path
-        marker = Path(context.workspace) / "block.started"
-        marker.write_text(context.session_id, encoding="utf-8")
-        release = Path(context.workspace) / "block.release"
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline:
-            if release.is_file():
-                return ToolSuccess(call.tool_name, TextOutput("block released"))
-            if context.abort_signal is not None and context.abort_signal.cancelled:
-                return ToolFailure(call.tool_name, "block cancelled")
-            time.sleep(0.02)
-        return ToolFailure(call.tool_name, "block timed out")
-
+@tool(
+    name="{BLOCK_TOOL}",
+    description="Block until this session is cancelled.",
+    args=JsonArguments(_EMPTY_SCHEMA),
+    effects=frozenset({{ToolEffect.READ}}),
+)
+def block(args, *, context, services):
+    import time
+    from pathlib import Path
+    marker = Path(context.workspace) / "block.started"
+    marker.write_text(context.session_id, encoding="utf-8")
+    release = Path(context.workspace) / "block.release"
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if release.is_file():
+            return ToolSuccess("{BLOCK_TOOL}", TextOutput("block released"))
+        if context.abort_signal is not None and context.abort_signal.cancelled:
+            return ToolFailure("{BLOCK_TOOL}", "block cancelled")
+        time.sleep(0.02)
+    return ToolFailure("{BLOCK_TOOL}", "block timed out")
 
 def prepare_deactivate(state, scope, scope_key, tip_sequence):
 {_indent(deactivate_body)}
 {observer_body}
 
-class OverlayCommand:
-    definition = CommandDefinition(
-        name="{OVERLAY_COMMAND}",
-        description="Enter or leave the restrictive overlay.",
-        argument_schema={{
-            "type": "object",
-            "properties": {{"action": {{"enum": ["on", "off"]}}}},
-            "required": ["action"],
-            "additionalProperties": False,
-        }},
-        effects=frozenset({{ToolEffect.SESSION}}),
-        entry=SlashEntry(path=("plan",)),
-    )
+@command(
+    name="{OVERLAY_COMMAND}",
+    description="Enter or leave the restrictive overlay.",
+    args=JsonArguments({{
+        "type": "object",
+        "properties": {{"action": {{"enum": ["on", "off"]}}}},
+        "required": ["action"],
+        "additionalProperties": False,
+    }}),
+    effects=frozenset({{ToolEffect.SESSION}}),
+    entry=SlashEntry(path=("plan",)),
+)
+def overlay_command_entry(args, *, invocation, services):
+    action = args.get("action")
+    if action == "on":
+        services.set_overlay("read-only")
+        return CommandResult(status="ok", output="overlay active")
+    if action == "off":
+        services.clear_overlay()
+        return CommandResult(status="ok", output="overlay cleared")
+    return CommandResult(status="error", error=f"unknown overlay action: {{action}}")
 
-    def invoke(self, invocation, services):
-        action = invocation.arguments.get("action")
-        if action == "on":
-            services.set_overlay("read-only")
-            return CommandResult(status="ok", output="overlay active")
-        if action == "off":
-            services.clear_overlay()
-            return CommandResult(status="ok", output="overlay cleared")
-        return CommandResult(status="error", error=f"unknown overlay action: {{action}}")
+@command(
+    name="prefix_any_of",
+    description="A prefix command with nullable string input.",
+    args=JsonArguments({{
+        "type": "object",
+        "properties": {{"command": {{"anyOf": ({{"type": "string"}}, {{"type": "null"}})}}}},
+    }}),
+    entry=PrefixEntry(prefix="!", argument="command", label="Shell command", dialect="posix"),
+)
+def prefix_any_of_command(args, *, invocation, services):
+    return CommandResult(status="ok")
 
-class PrefixAnyOfCommand:
-    definition = CommandDefinition(
-        name="prefix_any_of",
-        description="A prefix command with nullable string input.",
-        argument_schema={{
-            "type": "object",
-            "properties": {{"command": {{"anyOf": ({{"type": "string"}}, {{"type": "null"}})}}}},
-        }},
-        entry=PrefixEntry(prefix="!", argument="command", label="Shell command", dialect="posix"),
-    )
-
-    def invoke(self, invocation, services):
-        return CommandResult(status="ok")
-
-
-class PrefixTypeArrayCommand:
-    definition = CommandDefinition(
-        name="prefix_type_array",
-        description="A prefix command with a JSON Schema type array.",
-        argument_schema={{
-            "type": "object",
-            "properties": {{"command": {{"type": ("string", "null")}}}},
-        }},
-        entry=PrefixEntry(prefix="!", argument="command", label="Shell command", dialect="posix"),
-    )
-
-    def invoke(self, invocation, services):
-        return CommandResult(status="ok")
-
+@command(
+    name="prefix_type_array",
+    description="A prefix command with a JSON Schema type array.",
+    args=JsonArguments({{
+        "type": "object",
+        "properties": {{"command": {{"type": ("string", "null")}}}},
+    }}),
+    entry=PrefixEntry(prefix="!", argument="command", label="Shell command", dialect="posix"),
+)
+def prefix_type_array_command(args, *, invocation, services):
+    return CommandResult(status="ok")
 
 def _session_start(lifecycle, context, services):
     if lifecycle.phase != "start":
@@ -667,22 +638,22 @@ def create_plugin(config):
             os._exit(9)
     tools = []
     if {blocking!r}:
-        tools.append(Block())
+        tools.append(block)
     if {delegating!r}:
-        tools.append(Delegate())
+        tools.append(delegate)
     if {process_tool!r}:
-        tools.append(ProcessProbe("{PROCESS_TOOL}", (ToolEffect.EXECUTE,)))
-        tools.append(ProcessProbe("{PROCESS_READ_TOOL}", (ToolEffect.READ,)))
+        tools.append(process_probe_tool("{PROCESS_TOOL}", (ToolEffect.EXECUTE,)))
+        tools.append(process_probe_tool("{PROCESS_READ_TOOL}", (ToolEffect.READ,)))
     if {services_probe!r}:
-        tools.append(ServicesProbe("{SERVICES_TOOL}", (ToolEffect.WRITE,)))
+        tools.append(services_probe_tool("{SERVICES_TOOL}", (ToolEffect.WRITE,)))
     if {services_read_probe!r}:
-        tools.append(ServicesProbe("{SERVICES_READ_TOOL}", (ToolEffect.READ,)))
+        tools.append(services_probe_tool("{SERVICES_READ_TOOL}", (ToolEffect.READ,)))
     if {tools!r}:
-        tools.append(Probe())
-        tools.append(ReadNote())
-    commands = (OverlayCommand(),) if {overlay_command!r} else ()
+        tools.append(probe)
+        tools.append(read_note)
+    commands = (overlay_command_entry,) if {overlay_command!r} else ()
     if {duplicate_prefix!r}:
-        commands += (PrefixAnyOfCommand(), PrefixTypeArrayCommand())
+        commands += (prefix_any_of_command, prefix_type_array_command)
     post_tool = _post_tool if {post_tool_hook!r} else None
     pre_tool = _pre_tool if {pre_tool_gate!r} else None
     session_start = _session_start if {lifecycle_hooks!r} else None

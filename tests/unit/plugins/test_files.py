@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import inspect
 import os
 import sys
 from collections.abc import Iterable, Mapping
@@ -18,13 +17,13 @@ from tests.fixtures.narrowing import as_mapping
 from tests.fixtures.png import rgb_png
 from voidcode.capabilities.files.edit_tool import EditResultBody
 from voidcode.capabilities.files.range_edit import RangeEditResultBody
+from voidcode.capabilities.files.range_edit import range_edit as RANGE_EDIT_TOOL
 from voidcode.capabilities.files.read_tool import ReadResultBody
 from voidcode.capabilities.files.write_tool import WriteResultBody
 from voidcode.capabilities.resource_pages import MAX_RESOURCE_PAGE_BYTES
-from voidcode.plugins.files import create_plugin as _orig_create_plugin
+from voidcode.plugins.files import create_plugin
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.provider import ProviderAbortSignal
 from voidcode.sdk.resources import (
     ResourcePage,
@@ -68,34 +67,6 @@ class _DummyServices(FakeServices):
 
 
 _SERVICES = _DummyServices()
-
-
-def create_plugin(config):
-    p = _orig_create_plugin(config)
-
-    class WrappedTool:
-        def __init__(self, inner):
-            self._inner = inner
-            self.definition = inner.definition
-
-        def invoke(self, call, *, context, services=_SERVICES):
-            # ponytail: read/write take the SDK services param; edit/glob/grep
-            # predate it (P4PluginTypes is adding it). Probe, don't guess.
-            if "services" in inspect.signature(self._inner.invoke).parameters:
-                return self._inner.invoke(call, context=context, services=services)
-            if services is not _SERVICES:
-                raise TypeError(f"{type(self._inner).__name__}.invoke() takes no services argument")
-            return self._inner.invoke(call, context=context)
-
-    return Plugin(
-        tools=tuple(WrappedTool(t) for t in p.tools),
-        commands=p.commands,
-        providers=p.providers,
-        views=p.views,
-        context=p.context,
-        observer=p.observer,
-        close=p.close,
-    )
 
 
 class DummyAbortSignal:
@@ -168,6 +139,7 @@ def test_read_tool_reads_utf8_single_pass_with_offset_and_limit(tmp_path: Path) 
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "test.txt", "offset": 2, "limit": 2}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolSuccess)
     assert "line2\nline3\n" in result.output.text  # type: ignore[union-attr]
@@ -190,6 +162,7 @@ def test_read_tool_offset_page_reaching_eof_has_no_whole_file_hash(tmp_path: Pat
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "tail.txt", "offset": 2, "limit": 10}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolSuccess)
     assert isinstance(result.body, ReadResultBody)
@@ -211,6 +184,7 @@ def test_read_tool_whole_file_observation_and_empty_file(tmp_path: Path) -> None
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "full.txt", "offset": 1, "limit": 100}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolSuccess)
     assert isinstance(result.body, ReadResultBody)
@@ -228,6 +202,7 @@ def test_read_tool_whole_file_observation_and_empty_file(tmp_path: Path) -> None
     empty_result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "empty.txt"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(empty_result, ToolSuccess)
     assert isinstance(empty_result.body, ReadResultBody)
@@ -250,6 +225,7 @@ def test_read_tool_bounds_contiguous_prefix_and_truncation(tmp_path: Path) -> No
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "big.txt", "offset": 1, "limit": 1000}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolSuccess)
     assert result.output.bounds.truncated is True  # type: ignore[union-attr]
@@ -276,6 +252,7 @@ def test_read_tool_near_budget_whole_file_is_not_projection_clipped(tmp_path: Pa
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "near-budget.txt"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolSuccess)
     assert isinstance(result.body, ReadResultBody)
@@ -290,6 +267,7 @@ def test_read_tool_near_budget_whole_file_is_not_projection_clipped(tmp_path: Pa
     partial = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "over-budget.txt"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(partial, ToolSuccess)
     assert isinstance(partial.body, ReadResultBody)
@@ -307,6 +285,7 @@ def test_read_tool_rejects_removed_hash_only_argument(tmp_path: Path) -> None:
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "hash.txt", "hash_only": True}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None
@@ -319,6 +298,7 @@ def test_read_tool_invalid_path_is_typed(tmp_path: Path) -> None:
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "bad\x00path"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None and result.diagnostics.details["reason"] == "invalid_path"
@@ -332,6 +312,7 @@ def test_read_tool_partial_page_skips_unseen_invalid_utf8(tmp_path: Path) -> Non
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "mixed.txt", "limit": 1}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolSuccess)
     assert "valid first line" in result.output.text  # type: ignore[union-attr]
@@ -352,6 +333,7 @@ def test_read_tool_whole_file_page_still_rejects_invalid_utf8(tmp_path: Path) ->
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "invalid.txt"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None
@@ -446,6 +428,7 @@ def test_read_tool_handles_huge_lines_without_unbounded_allocation(tmp_path: Pat
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "huge.txt", "offset": 1, "limit": 10}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolSuccess)
     assert len(result.output.text.encode("utf-8")) <= TOOL_OUTPUT_BYTES
@@ -471,6 +454,7 @@ def test_read_tool_clipped_page_with_more_lines_reports_known_line_count(tmp_pat
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "huge-many.txt", "limit": 1000}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolSuccess)
     assert isinstance(result.body, ReadResultBody)
@@ -496,6 +480,7 @@ def test_read_tool_page_boundary_probe_reports_next_offset(tmp_path: Path) -> No
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "boundary.txt", "limit": 100}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolSuccess)
     assert isinstance(result.body, ReadResultBody)
@@ -512,6 +497,7 @@ def test_read_tool_honors_cancellation_before_reading(tmp_path: Path) -> None:
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "cancelled.txt"}),
         context=_context(tmp_path, abort_signal=DummyAbortSignal(cancelled=True)),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolFailure)
     assert "cancelled" in result.error
@@ -526,6 +512,7 @@ def test_read_tool_renders_binary_file_as_attachment(tmp_path: Path) -> None:
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "binary.bin"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
 
     assert isinstance(result, ToolSuccess)
@@ -543,6 +530,7 @@ def test_read_tool_raster_attachment_grants_no_coverage(tmp_path: Path) -> None:
     result = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "pixel.png"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
 
     assert isinstance(result, ToolSuccess)
@@ -562,6 +550,7 @@ def test_read_tool_allows_external_paths_with_absolute_display(tmp_path: Path) -
     traversal = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "../outside.txt"}),
         context=_context(workspace),
+        services=_SERVICES,
     )
     assert isinstance(traversal, ToolSuccess)
     assert "secret" in traversal.output.text  # type: ignore[union-attr]
@@ -570,6 +559,7 @@ def test_read_tool_allows_external_paths_with_absolute_display(tmp_path: Path) -
     absolute = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": str(outside.resolve())}),
         context=_context(workspace),
+        services=_SERVICES,
     )
     assert isinstance(absolute, ToolSuccess)
     assert "secret" in absolute.output.text  # type: ignore[union-attr]
@@ -579,6 +569,7 @@ def test_read_tool_allows_external_paths_with_absolute_display(tmp_path: Path) -
     through_link = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "escaped_link.txt"}),
         context=_context(workspace),
+        services=_SERVICES,
     )
     assert isinstance(through_link, ToolSuccess)
     assert "secret" in through_link.output.text  # type: ignore[union-attr]
@@ -592,6 +583,7 @@ def test_read_tool_reports_directory_and_unreadable_file_typed(tmp_path: Path) -
     directory = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "dir"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(directory, ToolFailure)
     assert directory.diagnostics is not None
@@ -603,7 +595,7 @@ def test_read_tool_reports_directory_and_unreadable_file_typed(tmp_path: Path) -
     target.write_text("secret\n", encoding="utf-8")
     target.chmod(0o000)
     try:
-        unreadable = read_tool.invoke(ToolCall(tool_name="read", arguments={"path": "secret.txt"}), context=_context(tmp_path))
+        unreadable = read_tool.invoke(ToolCall(tool_name="read", arguments={"path": "secret.txt"}), context=_context(tmp_path), services=_SERVICES)
     finally:
         target.chmod(0o600)
     assert isinstance(unreadable, ToolFailure)
@@ -619,7 +611,7 @@ def test_read_tool_treats_ansi_escapes_as_text(tmp_path: Path) -> None:
     log = ("\x1b[31mERROR\x1b[0m bad\n" * 400).encode("utf-8")
     (tmp_path / "app.log").write_bytes(log)
 
-    result = read_tool.invoke(ToolCall(tool_name="read", arguments={"path": "app.log"}), context=_context(tmp_path))
+    result = read_tool.invoke(ToolCall(tool_name="read", arguments={"path": "app.log"}), context=_context(tmp_path), services=_SERVICES)
     assert isinstance(result, ToolSuccess)
     assert isinstance(result.body, ReadResultBody)
     assert "ERROR" in result.output.text  # type: ignore[union-attr]
@@ -660,6 +652,7 @@ def test_single_edit_applies_successive_edits_without_read_history_or_hash(tmp_p
             arguments={"path": "single.txt", "oldString": "beta", "newString": "BETA"},
         ),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(first, ToolSuccess)
 
@@ -669,6 +662,7 @@ def test_single_edit_applies_successive_edits_without_read_history_or_hash(tmp_p
             arguments={"path": "single.txt", "oldString": "BETA", "newString": "beta2"},
         ),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(second, ToolSuccess)
     assert target.read_text(encoding="utf-8") == "alpha\nbeta2\n"
@@ -682,6 +676,7 @@ def test_write_tool_creates_new_file_without_expected_hash(tmp_path: Path) -> No
     result = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "sub/dir/new.txt", "content": content}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolSuccess)
     created = tmp_path / "sub" / "dir" / "new.txt"
@@ -706,6 +701,7 @@ def test_write_tool_overwrites_existing_preserving_mode_and_rejects_hash_arg(tmp
     rejected = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "exist.txt", "content": "update", "expectedHash": "000000"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(rejected, ToolFailure)
     assert rejected.diagnostics is not None
@@ -716,6 +712,7 @@ def test_write_tool_overwrites_existing_preserving_mode_and_rejects_hash_arg(tmp
     overwritten = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "exist.txt", "content": new_content}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(overwritten, ToolSuccess)
     assert target.read_text(encoding="utf-8") == new_content
@@ -730,6 +727,7 @@ def test_write_tool_rejects_oversized_content(tmp_path: Path) -> None:
     result = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "toolarge.txt", "content": oversized}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None
@@ -752,6 +750,7 @@ def test_write_tool_rejects_multibyte_content_over_the_byte_cap(tmp_path: Path) 
     result = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "emoji.txt", "content": oversized}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None and result.diagnostics.details["reason"] == "input_too_large"
@@ -768,6 +767,7 @@ def test_write_tool_rejects_symlink_and_directory(tmp_path: Path) -> None:
     res1 = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "mydir", "content": "data"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(res1, ToolFailure)
     assert res1.diagnostics is not None and res1.diagnostics.details["reason"] == "not_a_regular_file"
@@ -781,6 +781,7 @@ def test_write_tool_rejects_symlink_and_directory(tmp_path: Path) -> None:
     res2 = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "link.txt", "content": "data"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(res2, ToolFailure)
     assert res2.diagnostics is not None and res2.diagnostics.details["reason"] == "symlink_target"
@@ -797,6 +798,7 @@ def test_write_tool_honors_cancellation_before_side_effects(tmp_path: Path) -> N
     result = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "will_not_exist.txt", "content": "nope"}),
         context=_context(tmp_path, abort_signal=abort),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolFailure)
     assert "cancelled before committing the file" in result.error
@@ -811,6 +813,7 @@ def test_write_tool_returns_diff_on_overwrite_and_omits_on_create(tmp_path: Path
     created = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "notes.txt", "content": "one\ntwo\n"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(created, ToolSuccess)
     assert isinstance(created.body, WriteResultBody)
@@ -826,6 +829,7 @@ def test_write_tool_returns_diff_on_overwrite_and_omits_on_create(tmp_path: Path
             },
         ),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(overwritten, ToolSuccess)
     assert isinstance(overwritten.body, WriteResultBody)
@@ -844,6 +848,7 @@ def test_write_tool_returns_diff_on_overwrite_and_omits_on_create(tmp_path: Path
     replaced = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "large.txt", "content": "short\n"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(replaced, ToolSuccess)
     assert isinstance(replaced.body, WriteResultBody)
@@ -863,6 +868,7 @@ def test_write_create_race_is_typed_and_cleans_up(tmp_path: Path, monkeypatch: p
     result = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "race.txt", "content": "data"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None
@@ -874,17 +880,16 @@ def test_write_create_race_is_typed_and_cleans_up(tmp_path: Path, monkeypatch: p
 
 
 def test_edit_refuses_leaf_symlink_in_both_modes(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.edit_tool import edit as EDIT_TOOL
 
     real = tmp_path / "real.txt"
     real.write_text("alpha\n", encoding="utf-8")
     link = tmp_path / "link.txt"
     os.symlink(real, link)
-    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     digest = hashlib.sha256(real.read_bytes()).hexdigest()
-    tool = EditTool()
-    range_tool = RangeEditTool()
+    tool = EDIT_TOOL
+    range_tool = RANGE_EDIT_TOOL
 
     text = tool.invoke(
         ToolCall(
@@ -922,13 +927,13 @@ def test_edit_refuses_leaf_symlink_in_both_modes(tmp_path: Path) -> None:
 
 
 def test_mutations_report_committed_hash_in_changes(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
-    from voidcode.capabilities.files.range_edit import RangeEditTool
+    from voidcode.capabilities.files.edit_tool import edit as EDIT_TOOL
 
     write_tool = next(t for t in create_plugin({}).tools if t.definition.name == "write")
     created = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "notes.txt", "content": "alpha\n"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(created, ToolSuccess)
     assert isinstance(created.body, WriteResultBody)
@@ -938,13 +943,14 @@ def test_mutations_report_committed_hash_in_changes(tmp_path: Path) -> None:
     updated = write_tool.invoke(
         ToolCall(tool_name="write", arguments={"path": "notes.txt", "content": "beta\n"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(updated, ToolSuccess)
     assert isinstance(updated.body, WriteResultBody)
     assert updated.changes[0].operation == "update"
     assert updated.changes[0].content_hash == updated.body.sha256
 
-    edited = EditTool().invoke(
+    edited = EDIT_TOOL.invoke(
         ToolCall(
             tool_name="edit",
             arguments={
@@ -961,7 +967,7 @@ def test_mutations_report_committed_hash_in_changes(tmp_path: Path) -> None:
     assert isinstance(edited_body, EditResultBody)
     assert edited.changes[0].content_hash == edited_body.content_hash == hashlib.sha256(b"gamma\n").hexdigest()
 
-    ranged = RangeEditTool().invoke(
+    ranged = RANGE_EDIT_TOOL.invoke(
         ToolCall(
             tool_name="range_edit",
             arguments={
@@ -986,15 +992,14 @@ def test_mutations_report_committed_hash_in_changes(tmp_path: Path) -> None:
 
 
 def test_mutation_content_cap_covers_edit_and_range(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
-    from voidcode.capabilities.files.range_edit import RangeEditTool
+    from voidcode.capabilities.files.edit_tool import edit as EDIT_TOOL
 
     target = tmp_path / "target.txt"
     target.write_text("alpha\n", encoding="utf-8")
     digest = hashlib.sha256(target.read_bytes()).hexdigest()
     oversized = "x" * (65 * 1024)
-    tool = EditTool()
-    range_tool = RangeEditTool()
+    tool = EDIT_TOOL
+    range_tool = RANGE_EDIT_TOOL
 
     text = tool.invoke(
         ToolCall(
@@ -1938,6 +1943,7 @@ def test_searches_respect_gitignore_double_star_and_negation(tmp_path: Path, too
     result = tool.invoke(
         ToolCall(tool_name=tool_name, arguments={"pattern": pattern, "path": ".", "respect_gitignore": True}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolSuccess)
     assert "keep.log" in result.output.text
@@ -1954,6 +1960,7 @@ def test_edit_without_read_history_succeeds_and_rejects_hash_argument(tmp_path: 
     rejected = tool.invoke(
         ToolCall(tool_name="edit", arguments={"path": target.name, "oldString": "beta", "newString": "BETA", "expectedHash": "0" * 64}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(rejected, ToolFailure)
     assert rejected.diagnostics is not None
@@ -1963,6 +1970,7 @@ def test_edit_without_read_history_succeeds_and_rejects_hash_argument(tmp_path: 
     result = tool.invoke(
         ToolCall(tool_name="edit", arguments={"path": target.name, "oldString": "beta", "newString": "BETA"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(result, ToolSuccess), result
     assert target.read_text() == "alpha\nBETA\n"
@@ -1986,9 +1994,9 @@ def test_write_failure_preserves_original_and_removes_temp_file(tmp_path: Path, 
     call = ToolCall(tool_name="write", arguments={"path": target.name, "content": "updated\n"})
     if failure == "interrupt":
         with pytest.raises(KeyboardInterrupt):
-            tool.invoke(call, context=_context(tmp_path))
+            tool.invoke(call, context=_context(tmp_path), services=_SERVICES)
     else:
-        result = tool.invoke(call, context=_context(tmp_path))
+        result = tool.invoke(call, context=_context(tmp_path), services=_SERVICES)
         assert isinstance(result, ToolFailure)
         assert "injected write failure" in result.error
     assert target.read_text() == "original\n"
@@ -2001,7 +2009,6 @@ def test_write_failure_preserves_original_and_removes_temp_file(tmp_path: Path, 
     [{"startLine": True}, {"startCharacter": "1"}, {"version": False}, {"unexpected": "ignored-before"}],
 )
 def test_range_rejects_invalid_batch_before_writing(tmp_path: Path, invalid_fields: dict) -> None:
-    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "target.txt"
     target.write_text("original", encoding="utf-8")
@@ -2014,7 +2021,7 @@ def test_range_rejects_invalid_batch_before_writing(tmp_path: Path, invalid_fiel
         "newText": "X",
         "expectedHash": hashlib.sha256(target.read_bytes()).hexdigest(),
     }
-    result = RangeEditTool().invoke(
+    result = RANGE_EDIT_TOOL.invoke(
         ToolCall(tool_name="range_edit", arguments={"edits": [edit, {**edit, **invalid_fields}]}),
         context=_context(tmp_path),
         services=_VersionServices(unanswered=True),
@@ -2025,11 +2032,10 @@ def test_range_rejects_invalid_batch_before_writing(tmp_path: Path, invalid_fiel
 
 
 def test_range_edit_works_without_expected_hash_and_enforces_stale_hash_when_supplied(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "target.txt"
     target.write_text("original", encoding="utf-8")
-    stale = RangeEditTool().invoke(
+    stale = RANGE_EDIT_TOOL.invoke(
         ToolCall(
             tool_name="range_edit",
             arguments={
@@ -2054,7 +2060,7 @@ def test_range_edit_works_without_expected_hash_and_enforces_stale_hash_when_sup
     assert stale.diagnostics.details["reason"] == "content_hash_mismatch"
     assert target.read_text(encoding="utf-8") == "original"
 
-    result = RangeEditTool().invoke(
+    result = RANGE_EDIT_TOOL.invoke(
         ToolCall(
             tool_name="range_edit",
             arguments={
@@ -2071,7 +2077,6 @@ def test_range_edit_works_without_expected_hash_and_enforces_stale_hash_when_sup
 @pytest.mark.parametrize("failure", ["replace", "concurrent_change"])
 def test_range_failed_commit_preserves_target_and_cleans_temporary_file(tmp_path: Path, monkeypatch, failure: str) -> None:
     from voidcode.capabilities.files import range_edit
-    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "target.txt"
     original = b"original\r\n"
@@ -2093,7 +2098,7 @@ def test_range_failed_commit_preserves_target_and_cleans_temporary_file(tmp_path
             return None
 
     monkeypatch.setattr(range_edit, "replace_file", fail_replace)
-    result = RangeEditTool().invoke(
+    result = RANGE_EDIT_TOOL.invoke(
         ToolCall(
             tool_name="range_edit",
             arguments={
@@ -2126,7 +2131,6 @@ def test_range_failed_commit_preserves_target_and_cleans_temporary_file(tmp_path
 
 def test_range_reports_applied_prefix_when_a_later_file_fails(tmp_path: Path, monkeypatch) -> None:
     from voidcode.capabilities.files import range_edit
-    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     first = tmp_path / "first.txt"
     second = tmp_path / "second.txt"
@@ -2140,7 +2144,7 @@ def test_range_reports_applied_prefix_when_a_later_file_fails(tmp_path: Path, mo
         return original_replace(path, content, expected_content=expected_content)
 
     monkeypatch.setattr(range_edit, "replace_file", fail_second)
-    result = RangeEditTool().invoke(
+    result = RANGE_EDIT_TOOL.invoke(
         ToolCall(
             tool_name="range_edit",
             arguments={
@@ -2181,12 +2185,11 @@ def test_range_reports_applied_prefix_when_a_later_file_fails(tmp_path: Path, mo
 
 
 def test_range_preserves_executable_mode_and_crlf(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "target.txt"
     target.write_bytes(b"original\r\n")
     target.chmod(0o750)
-    result = RangeEditTool().invoke(
+    result = RANGE_EDIT_TOOL.invoke(
         ToolCall(
             tool_name="range_edit",
             arguments={
@@ -2214,12 +2217,11 @@ def test_range_preserves_executable_mode_and_crlf(tmp_path: Path) -> None:
 
 
 def test_range_preserves_lone_cr_and_reencodes_new_text(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "cr.txt"
     original = b"one\rtwo\rthree\r"
     target.write_bytes(original)
-    result = RangeEditTool().invoke(
+    result = RANGE_EDIT_TOOL.invoke(
         ToolCall(
             tool_name="range_edit",
             arguments={
@@ -2244,12 +2246,11 @@ def test_range_preserves_lone_cr_and_reencodes_new_text(tmp_path: Path) -> None:
 
 
 def test_range_preserves_missing_final_newline(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "no-final.txt"
     original = b"one\ntwo"
     target.write_bytes(original)
-    result = RangeEditTool().invoke(
+    result = RANGE_EDIT_TOOL.invoke(
         ToolCall(
             tool_name="range_edit",
             arguments={
@@ -2274,12 +2275,11 @@ def test_range_preserves_missing_final_newline(tmp_path: Path) -> None:
 
 
 def test_range_rejects_mixed_line_endings_without_writing(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.range_edit import RangeEditTool
 
     target = tmp_path / "mixed.txt"
     original = b"one\r\ntwo\n"
     target.write_bytes(original)
-    result = RangeEditTool().invoke(
+    result = RANGE_EDIT_TOOL.invoke(
         ToolCall(
             tool_name="range_edit",
             arguments={
@@ -2329,7 +2329,7 @@ def test_edit_commit_preserves_bytes_permissions_and_concurrent_changes(tmp_path
     if failure is not None:
         monkeypatch.setattr(edit_tool, "replace_file", fail_replace)
 
-    tool = edit_tool.EditTool()
+    tool = edit_tool.edit
     changed_hash = hashlib.sha256(b"changed\r\n").hexdigest()
     if failure is None:
         result = tool.invoke(ToolCall(tool_name="edit", arguments=arguments), context=_context(tmp_path), services=_SERVICES)
@@ -2349,7 +2349,7 @@ def test_edit_commit_preserves_bytes_permissions_and_concurrent_changes(tmp_path
 
 
 def test_edit_replace_all_preserves_result_count(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.edit_tool import edit as EDIT_TOOL
 
     target = tmp_path / "target.txt"
     target.write_text("old old old\n", encoding="utf-8")
@@ -2359,7 +2359,7 @@ def test_edit_replace_all_preserves_result_count(tmp_path: Path) -> None:
         "newString": "new",
         "replaceAll": True,
     }
-    result = EditTool().invoke(ToolCall(tool_name="edit", arguments=arguments), context=_context(tmp_path), services=_SERVICES)
+    result = EDIT_TOOL.invoke(ToolCall(tool_name="edit", arguments=arguments), context=_context(tmp_path), services=_SERVICES)
     assert isinstance(result, ToolSuccess)
     assert target.read_text(encoding="utf-8") == "new new new\n"
     body = result.body
@@ -2368,12 +2368,12 @@ def test_edit_replace_all_preserves_result_count(tmp_path: Path) -> None:
 
 
 def test_edit_matches_lf_old_string_in_crlf_file_and_preserves_crlf(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.edit_tool import edit as EDIT_TOOL
 
     target = tmp_path / "crlf.txt"
     original = b"one\r\ntwo\r\n"
     target.write_bytes(original)
-    result = EditTool().invoke(
+    result = EDIT_TOOL.invoke(
         ToolCall(
             tool_name="edit",
             arguments={"path": "crlf.txt", "oldString": "two", "newString": "TWO"},
@@ -2387,12 +2387,12 @@ def test_edit_matches_lf_old_string_in_crlf_file_and_preserves_crlf(tmp_path: Pa
 
 
 def test_edit_new_text_uses_the_files_crlf_ending(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.edit_tool import edit as EDIT_TOOL
 
     target = tmp_path / "crlf.txt"
     original = b"one\r\ntwo\r\n"
     target.write_bytes(original)
-    result = EditTool().invoke(
+    result = EDIT_TOOL.invoke(
         ToolCall(
             tool_name="edit",
             arguments={"path": "crlf.txt", "oldString": "two\n", "newString": "new\nline\n"},
@@ -2405,12 +2405,12 @@ def test_edit_new_text_uses_the_files_crlf_ending(tmp_path: Path) -> None:
 
 
 def test_edit_preserves_lone_cr_line_endings(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.edit_tool import edit as EDIT_TOOL
 
     target = tmp_path / "cr.txt"
     original = b"one\rtwo\rthree\r"
     target.write_bytes(original)
-    result = EditTool().invoke(
+    result = EDIT_TOOL.invoke(
         ToolCall(
             tool_name="edit",
             arguments={"path": "cr.txt", "oldString": "two\n", "newString": "TWO\n"},
@@ -2423,12 +2423,12 @@ def test_edit_preserves_lone_cr_line_endings(tmp_path: Path) -> None:
 
 
 def test_edit_preserves_pure_lf_bytes(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.edit_tool import edit as EDIT_TOOL
 
     target = tmp_path / "lf.txt"
     original = b"one\ntwo\n"
     target.write_bytes(original)
-    result = EditTool().invoke(
+    result = EDIT_TOOL.invoke(
         ToolCall(
             tool_name="edit",
             arguments={"path": "lf.txt", "oldString": "two", "newString": "TWO"},
@@ -2441,12 +2441,12 @@ def test_edit_preserves_pure_lf_bytes(tmp_path: Path) -> None:
 
 
 def test_edit_rejects_mixed_line_endings_without_writing(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.edit_tool import edit as EDIT_TOOL
 
     target = tmp_path / "mixed.txt"
     original = b"one\r\ntwo\n"
     target.write_bytes(original)
-    result = EditTool().invoke(
+    result = EDIT_TOOL.invoke(
         ToolCall(
             tool_name="edit",
             arguments={"path": "mixed.txt", "oldString": "two", "newString": "TWO"},
@@ -2460,12 +2460,12 @@ def test_edit_rejects_mixed_line_endings_without_writing(tmp_path: Path) -> None
 
 
 def test_write_rejects_external_target_with_typed_failure(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.write_tool import WriteTool
+    from voidcode.capabilities.files.write_tool import write as WRITE_TOOL
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     outside = tmp_path / "outside.txt"
-    result = WriteTool().invoke(
+    result = WRITE_TOOL.invoke(
         ToolCall(tool_name="write", arguments={"path": str(outside), "content": "nope"}),
         context=_context(workspace),
         services=_SERVICES,
@@ -2476,11 +2476,11 @@ def test_write_rejects_external_target_with_typed_failure(tmp_path: Path) -> Non
 
 
 def test_write_distinguishes_invalid_path_from_outside_workspace(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.write_tool import WriteTool
+    from voidcode.capabilities.files.write_tool import write as WRITE_TOOL
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    result = WriteTool().invoke(
+    result = WRITE_TOOL.invoke(
         ToolCall(tool_name="write", arguments={"path": "bad\x00name", "content": "x"}),
         context=_context(workspace),
         services=_SERVICES,
@@ -2491,13 +2491,13 @@ def test_write_distinguishes_invalid_path_from_outside_workspace(tmp_path: Path)
 
 
 def test_edit_rejects_external_target_with_typed_failure(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.edit_tool import edit as EDIT_TOOL
 
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     outside = tmp_path / "outside.txt"
     outside.write_text("secret\n", encoding="utf-8")
-    result = EditTool().invoke(
+    result = EDIT_TOOL.invoke(
         ToolCall(
             tool_name="edit",
             arguments={
@@ -2515,9 +2515,9 @@ def test_edit_rejects_external_target_with_typed_failure(tmp_path: Path) -> None
 
 
 def test_edit_schema_requires_replacements_and_rejects_unknown_arguments(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.edit_tool import EditTool
+    from voidcode.capabilities.files.edit_tool import edit as EDIT_TOOL
 
-    tool = EditTool()
+    tool = EDIT_TOOL
     schema = tool.definition.input_schema
     assert schema.get("additionalProperties") is False
     assert set(as_mapping(schema.get("properties"), what="properties")) == {
@@ -2600,7 +2600,7 @@ def test_read_tool_tail_reads_last_lines_and_rejects_conflicting_args(tmp_path: 
     target = tmp_path / "log.txt"
     target.write_text("".join(f"line-{i}\n" for i in range(1, 11)), encoding="utf-8")
 
-    tailed = read_tool.invoke(ToolCall(tool_name="read", arguments={"path": "log.txt", "tail": 3}), context=_context(tmp_path))
+    tailed = read_tool.invoke(ToolCall(tool_name="read", arguments={"path": "log.txt", "tail": 3}), context=_context(tmp_path), services=_SERVICES)
     assert isinstance(tailed, ToolSuccess)
     payload = tailed.body.as_payload()
     assert payload["offset"] == 8
@@ -2610,7 +2610,9 @@ def test_read_tool_tail_reads_last_lines_and_rejects_conflicting_args(tmp_path: 
     assert tailed.coverage == ()
 
     # When tail covers the entire file from line 1, whole-file coverage and hash are preserved.
-    full_tail = read_tool.invoke(ToolCall(tool_name="read", arguments={"path": "log.txt", "tail": 20}), context=_context(tmp_path))
+    full_tail = read_tool.invoke(
+        ToolCall(tool_name="read", arguments={"path": "log.txt", "tail": 20}), context=_context(tmp_path), services=_SERVICES
+    )
     assert isinstance(full_tail, ToolSuccess)
     full_payload = full_tail.body.as_payload()
     assert full_payload["offset"] == 1
@@ -2619,7 +2621,9 @@ def test_read_tool_tail_reads_last_lines_and_rejects_conflicting_args(tmp_path: 
 
     empty = tmp_path / "empty.txt"
     empty.write_text("", encoding="utf-8")
-    empty_tail = read_tool.invoke(ToolCall(tool_name="read", arguments={"path": "empty.txt", "tail": 5}), context=_context(tmp_path))
+    empty_tail = read_tool.invoke(
+        ToolCall(tool_name="read", arguments={"path": "empty.txt", "tail": 5}), context=_context(tmp_path), services=_SERVICES
+    )
     assert isinstance(empty_tail, ToolSuccess)
     assert empty_tail.body.as_payload()["line_count"] == 0
 
@@ -2628,7 +2632,7 @@ def test_read_tool_tail_reads_last_lines_and_rejects_conflicting_args(tmp_path: 
         {"path": "log.txt", "tail": 2, "limit": 2},
         {"path": "artifact://deadbeef", "tail": 2},
     ):
-        bad = read_tool.invoke(ToolCall(tool_name="read", arguments=bad_args), context=_context(tmp_path))
+        bad = read_tool.invoke(ToolCall(tool_name="read", arguments=bad_args), context=_context(tmp_path), services=_SERVICES)
         assert isinstance(bad, ToolFailure)
 
 
@@ -2882,6 +2886,7 @@ def test_read_tool_line_numbers_opt_in_keeps_raw_content_and_respects_budget(tmp
     numbered = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "numbered.py", "line_numbers": True}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(numbered, ToolSuccess)
     assert isinstance(numbered.body, ReadResultBody)
@@ -2894,6 +2899,7 @@ def test_read_tool_line_numbers_opt_in_keeps_raw_content_and_respects_budget(tmp
     plain = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "numbered.py"}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(plain, ToolSuccess)
     assert "1: first = 1" not in _text(plain)
@@ -2904,6 +2910,7 @@ def test_read_tool_line_numbers_opt_in_keeps_raw_content_and_respects_budget(tmp
     tailed = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "log.txt", "tail": 3, "line_numbers": True}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(tailed, ToolSuccess)
     assert isinstance(tailed.body, ReadResultBody)
@@ -2918,6 +2925,7 @@ def test_read_tool_line_numbers_opt_in_keeps_raw_content_and_respects_budget(tmp
     clipped = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "near.txt", "line_numbers": True}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(clipped, ToolSuccess)
     assert isinstance(clipped.body, ReadResultBody)
@@ -2932,6 +2940,7 @@ def test_read_tool_line_numbers_opt_in_keeps_raw_content_and_respects_budget(tmp
     uri_err = read_tool.invoke(
         ToolCall(tool_name="read", arguments={"path": "info://help", "line_numbers": True}),
         context=_context(tmp_path),
+        services=_SERVICES,
     )
     assert isinstance(uri_err, ToolFailure)
     assert uri_err.diagnostics is not None
@@ -2939,7 +2948,6 @@ def test_read_tool_line_numbers_opt_in_keeps_raw_content_and_respects_budget(tmp
 
 
 def test_batch_tool_uri_and_range_edit_approval_preview(tmp_path: Path) -> None:
-    from voidcode.capabilities.files.range_edit import RangeEditTool
     from voidcode.capabilities.files.resource_readers import read_tool_documentation
     from voidcode.sdk.resources import ResourceReadCaller, ResourceReadRequest
 
@@ -2972,8 +2980,9 @@ def test_batch_tool_uri_and_range_edit_approval_preview(tmp_path: Path) -> None:
 
     target = tmp_path / "sample.py"
     target.write_text("a = 1\nb = 2\n", encoding="utf-8")
-    range_tool = RangeEditTool()
-    preview = range_tool.preview_approval(
+    range_tool = RANGE_EDIT_TOOL
+    assert range_tool.preview is not None
+    preview = range_tool.preview(
         {"edits": [{"path": "sample.py", "startLine": 2, "endLine": 2, "newText": "b = 99"}]},
         tmp_path,
     )
@@ -2982,4 +2991,4 @@ def test_batch_tool_uri_and_range_edit_approval_preview(tmp_path: Path) -> None:
     assert preview.before == "a = 1\nb = 2\n"
     assert preview.after == "a = 1\nb = 99\n"
     assert target.read_text(encoding="utf-8") == "a = 1\nb = 2\n"
-    assert range_tool.preview_approval({"edits": "invalid"}, tmp_path) is None
+    assert range_tool.preview({"edits": "invalid"}, tmp_path) is None

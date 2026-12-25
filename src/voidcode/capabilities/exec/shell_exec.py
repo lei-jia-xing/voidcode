@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import CancelledError
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import ClassVar, Final, Literal, NoReturn, Protocol, final
+from typing import Final, Literal, NoReturn, Protocol
 from uuid import uuid4
 
 from pydantic import Field
@@ -42,12 +42,12 @@ from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
     EmptyOutput,
     OutputBounds,
-    PydanticTool,
-    ToolDefinition,
+    Tool,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
+    tool,
 )
 from voidcode.sdk.ui import HighlightGroup, UiViewData
 
@@ -303,47 +303,10 @@ def _progress_sink(context: ToolContext) -> Callable[[ProcessStream, bytes], Non
     return on_output
 
 
-@final
-class ShellExecTool(PydanticTool[ShellExecArgs]):
-    args_model = ShellExecArgs
-
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="shell_exec",
-        icon=Icon(glyph="⌁"),
-        description="Execute a command inside the current workspace.",
-        effects=frozenset({ToolEffect.EXECUTE}),
-        output_schema=SHELL_EXEC_RESULT_SCHEMA,
-    )
-
-    def __init__(self, *, allow_auto_background: bool = True) -> None:
-        self._allow_auto_background = allow_auto_background
-
-    @expected_failures
-    def invoke_args(self, args: ShellExecArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        workspace = context.require_workspace()
-        command_text = args.command
-        workspace_root = Path(workspace).resolve()
-        if not workspace_root.is_dir():
-            raise_tool_diagnostic(
-                message=f"shell_exec workspace is not an existing directory: {workspace_root}",
-                error_kind="tool_environment_error",
-                reason="invalid_workspace",
-                retry_guidance="Retry from an existing workspace directory.",
-            )
-        timeout_seconds = args.timeout
-
-        return self._run_supervised_foreground(
-            command_text=command_text,
-            description=args.description or "",
-            workspace_root=workspace_root,
-            timeout_seconds=timeout_seconds,
-            auto_background=args.auto_background and self._allow_auto_background,
-            context=context,
-            services=services,
-        )
+def create_shell_exec_tool(*, allow_auto_background: bool = True) -> Tool:
+    _registered_name = "shell_exec"
 
     def _run_supervised_foreground(
-        self,
         *,
         command_text: str,
         description: str,
@@ -477,7 +440,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                     duration_ms=duration_ms,
                 )
                 return ToolFailure(
-                    tool_name=self.definition.name,
+                    tool_name=_registered_name,
                     error=f"shell_exec command timed out after {timeout_seconds}s",
                     output=EmptyOutput(presentation=refs_text, bounds=partial_bounds),
                     body=stopped_body,
@@ -499,7 +462,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                 duration_ms=duration_ms,
             )
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 error="User aborted the command.",
                 output=EmptyOutput(presentation=f"User aborted the command.\n\n{refs_text}", bounds=partial_bounds),
                 body=stopped_body,
@@ -535,7 +498,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
             badge = build_shell_exec_display(body, preview.rstrip())
             if truncated:
                 return ToolFailure(
-                    tool_name=self.definition.name,
+                    tool_name=_registered_name,
                     error="shell_exec output exceeded the 128 MiB capture limit; partial output is attached.",
                     output=EmptyOutput(presentation=output, bounds=bounds),
                     body=body,
@@ -555,7 +518,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                 if preview:
                     err_msg = f"{err_msg}\n{preview}"
                 return ToolFailure(
-                    tool_name=self.definition.name,
+                    tool_name=_registered_name,
                     error=err_msg,
                     output=EmptyOutput(presentation=output, bounds=bounds),
                     body=body,
@@ -566,7 +529,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                 if stderr_tail:
                     output = f"{output}\n[stderr]\n{stderr_tail}"
             return ToolSuccess(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 output=EmptyOutput(presentation=output, bounds=bounds),
                 body=body,
                 display=badge,
@@ -615,7 +578,7 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
         )
         if cancelled:
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 error=headline,
                 output=EmptyOutput(presentation=presentation, bounds=partial_bounds),
                 body=bg_body,
@@ -623,10 +586,44 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                 timeout_seconds=timeout_seconds,
             )
         return ToolSuccess(
-            tool_name=self.definition.name,
+            tool_name=_registered_name,
             output=EmptyOutput(presentation=presentation, bounds=partial_bounds),
             body=bg_body,
         )
+
+    @tool(
+        args=ShellExecArgs,
+        name=_registered_name,
+        icon=Icon(glyph="⌁"),
+        description="Execute a command inside the current workspace.",
+        effects=frozenset({ToolEffect.EXECUTE}),
+        output_schema=SHELL_EXEC_RESULT_SCHEMA,
+    )
+    @expected_failures(tool_name="shell_exec")
+    def handle(args: ShellExecArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        workspace = context.require_workspace()
+        command_text = args.command
+        workspace_root = Path(workspace).resolve()
+        if not workspace_root.is_dir():
+            raise_tool_diagnostic(
+                message=f"shell_exec workspace is not an existing directory: {workspace_root}",
+                error_kind="tool_environment_error",
+                reason="invalid_workspace",
+                retry_guidance="Retry from an existing workspace directory.",
+            )
+        timeout_seconds = args.timeout
+
+        return _run_supervised_foreground(
+            command_text=command_text,
+            description=args.description or "",
+            workspace_root=workspace_root,
+            timeout_seconds=timeout_seconds,
+            auto_background=args.auto_background and allow_auto_background,
+            context=context,
+            services=services,
+        )
+
+    return handle
 
 
 def _format_stream_tail(chunks: list[bytes], *, max_bytes: int) -> str:

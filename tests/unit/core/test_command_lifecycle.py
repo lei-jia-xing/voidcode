@@ -23,46 +23,47 @@ from voidcode.sdk.tools import Change
 
 _SOURCE = """
 from uuid import uuid4
-from voidcode.sdk.commands import CommandDefinition, CommandResult, ConfirmationRequest
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command, CommandResult, ConfirmationRequest
 from voidcode.sdk.plugin import Plugin, StateSchema
 from voidcode.sdk.tools import ToolEffect
 
-class Probe:
-    definition = CommandDefinition(
-        name="probe", description="Exercise a command process",
-        effects=frozenset({ToolEffect.EXECUTE, ToolEffect.SESSION}),
-        argument_schema={"type": "object", "properties": {
-            "argv": {"type": "array", "items": {"type": "string"}},
-            "confirm": {"type": "boolean"}, "fail": {"type": "boolean"}, "identity": {"type": "boolean"}
-        }, "required": ["argv"], "additionalProperties": False},
-    )
-    def invoke(self, invocation, services):
-        if invocation.arguments.get("identity"):
-            context = invocation.context
-            return CommandResult(status="ok", data={
-                "session_id": context.session_id, "run_id": context.run_id,
-                "invocation_id": context.invocation_id, "revision_id": context.revision_id,
-                "actor": context.actor, "logical_turn": context.logical_turn,
-                "root_action_id": context.root_action_id, "initial_root_budget": context.initial_root_budget,
-                "origin_visible_tools": None if context.origin_visible_tools is None else list(context.origin_visible_tools),
-                "origin_readonly": context.origin_readonly,
-            })
-        if invocation.arguments.get("confirm") and invocation.context.actor != "user":
-            request_id = uuid4().hex
-            return CommandResult(status="pending_confirmation", confirmation=ConfirmationRequest(
-                request_id=request_id, owner=services.owner, command_name="probe",
-                arguments=invocation.arguments, ui_type="confirmation", ui_data={"request_id": request_id, "message": "Run probe?"}
-            ))
-        result = services.run_process(invocation.arguments["argv"], timeout_seconds=30)
-        if invocation.arguments.get("fail"):
-            raise RuntimeError("failure after external effect")
-        _, version = services.get_state("session")
-        services.replace_state({"completed": True}, expected_version=version, scope="session")
-        services.stage_event("finished", {"cancelled": result.cancelled})
-        return CommandResult(status="ok", output=result.stdout)
+@command(
+    name="probe", description="Exercise a command process",
+    effects=frozenset({ToolEffect.EXECUTE, ToolEffect.SESSION}),
+    args=JsonArguments({"type": "object", "properties": {
+        "argv": {"type": "array", "items": {"type": "string"}},
+        "confirm": {"type": "boolean"}, "fail": {"type": "boolean"}, "identity": {"type": "boolean"}
+    }, "required": ["argv"], "additionalProperties": False}),
+)
+def probe(args, *, invocation, services):
+    if args.get("identity"):
+        context = invocation.context
+        return CommandResult(status="ok", data={
+            "session_id": context.session_id, "run_id": context.run_id,
+            "invocation_id": context.invocation_id, "revision_id": context.revision_id,
+            "actor": context.actor, "logical_turn": context.logical_turn,
+            "root_action_id": context.root_action_id, "initial_root_budget": context.initial_root_budget,
+            "origin_visible_tools": None if context.origin_visible_tools is None else list(context.origin_visible_tools),
+            "origin_readonly": context.origin_readonly,
+        })
+    if args.get("confirm") and invocation.context.actor != "user":
+        request_id = uuid4().hex
+        return CommandResult(status="pending_confirmation", confirmation=ConfirmationRequest(
+            request_id=request_id, owner=services.owner, command_name="probe",
+            arguments=args, ui_type="confirmation", ui_data={"request_id": request_id, "message": "Run probe?"}
+        ))
+    result = services.run_process(args["argv"], timeout_seconds=30)
+    if args.get("fail"):
+        raise RuntimeError("failure after external effect")
+    _, version = services.get_state("session")
+    services.replace_state({"completed": True}, expected_version=version, scope="session")
+    services.stage_event("finished", {"cancelled": result.cancelled})
+    return CommandResult(status="ok", output=result.stdout)
+
 
 def create_plugin(config):
-    return Plugin(commands=(Probe(),), state=StateSchema(version=1))
+    return Plugin(commands=(probe,), state=StateSchema(version=1))
 """
 
 

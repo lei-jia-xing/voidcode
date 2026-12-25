@@ -6,7 +6,6 @@ import threading
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import ClassVar
 from uuid import uuid4
 
 from pydantic import Field
@@ -14,13 +13,13 @@ from pydantic import Field
 from voidcode.sdk import ui
 from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.commands import (
-    CommandDefinition,
+    Command,
     CommandInvocation,
     CommandPresentation,
     CommandResult,
     ConfirmationRequest,
-    PydanticCommand,
     SlashEntry,
+    command,
 )
 from voidcode.sdk.hooks import (
     InvocationFinishedFact,
@@ -365,17 +364,9 @@ def _format_receipt_summary(receipt: RestoreReceipt) -> str:
     return "\n".join(parts)
 
 
-class _SnapshotsOverviewCommand(PydanticCommand[NoArguments]):
-    args_model = NoArguments
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="snapshots",
-        description="Inspect tracked workspace file snapshots, external command boundaries, and restore files without rewinding conversation.",
-        effects=frozenset({ToolEffect.READ}),
-        entry=SlashEntry(path=("snapshots",)),
-        busy_gate=False,
-    )
+def create_snapshots_overview_command() -> Command:
 
-    def _build_view(self, context: ToolContext, services: PluginServices) -> tuple[SnapshotsState, dict[str, object], UiViewData]:
+    def _build_view(context: ToolContext, services: PluginServices) -> tuple[SnapshotsState, dict[str, object], UiViewData]:
         state, _ = _load_with_fork_backfill(services, context.session_id)
         fork_origin = state.fork_links.get(context.session_id)
         recent_file_count = 0
@@ -409,22 +400,30 @@ class _SnapshotsOverviewCommand(PydanticCommand[NoArguments]):
         }
         return state, data, ui_view
 
-    def prepare_input(self, invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
-        _, _data, ui_view = self._build_view(invocation.context, services)
+    def prepare_input(invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
+        _, _data, ui_view = _build_view(invocation.context, services)
         return ui.ui_presentation(
             title=f"Workspace Snapshots ({invocation.context.session_id[:8]})",
             root=ui_view.root,
             actions=ui_view.actions,
         )
 
-    def invoke_args(
-        self,
+    @command(
+        args=NoArguments,
+        prepare_input=prepare_input,
+        name="snapshots",
+        description="Inspect tracked workspace file snapshots, external command boundaries, and restore files without rewinding conversation.",
+        effects=frozenset({ToolEffect.READ}),
+        entry=SlashEntry(path=("snapshots",)),
+        busy_gate=False,
+    )
+    def handle(
         args: NoArguments,
         invocation: CommandInvocation,
         services: PluginServices,
     ) -> CommandResult:
         _ = args
-        _state, data, ui_view = self._build_view(invocation.context, services)
+        _state, data, ui_view = _build_view(invocation.context, services)
         summary = (
             f"Snapshots: {data['file_entry_count']} file record(s) in session {invocation.context.session_id[:8]} "
             f"({data['total_file_entries']} total in workspace)."
@@ -440,60 +439,56 @@ class _SnapshotsOverviewCommand(PydanticCommand[NoArguments]):
             ),
         )
 
+    return handle
 
-class _SnapshotsPreviewCommand(PydanticCommand[SnapshotPreviewArgs]):
-    args_model = SnapshotPreviewArgs
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="snapshots.preview",
-        description="Preview workspace file undo actions back to a session sequence cutoff.",
-        effects=frozenset({ToolEffect.READ}),
-        entry=None,
-        busy_gate=False,
+
+@command(
+    args=SnapshotPreviewArgs,
+    name="snapshots.preview",
+    description="Preview workspace file undo actions back to a session sequence cutoff.",
+    effects=frozenset({ToolEffect.READ}),
+    entry=None,
+    busy_gate=False,
+)
+def _snapshots_preview_command(
+    args: SnapshotPreviewArgs,
+    invocation: CommandInvocation,
+    services: PluginServices,
+) -> CommandResult:
+    target_sid = args.source_session_id or invocation.context.session_id
+    state, _ = _load_with_fork_backfill(services, target_sid)
+    plan = plan_restore(
+        invocation.context.workspace,
+        state,
+        session_id=target_sid,
+        through_sequence=args.through_sequence,
+        include_conflicts=args.include_conflicts,
+    )
+    preview_ui = build_preview_ui(plan)
+    return CommandResult(
+        status="ok",
+        output=_format_plan_summary(plan),
+        data=plan.as_payload(),
+        presentation=ui.ui_presentation(
+            title=f"File Undo Preview ({target_sid[:8]} @ seq {args.through_sequence})",
+            root=preview_ui.root,
+            actions=preview_ui.actions,
+        ),
     )
 
-    def invoke_args(
-        self,
-        args: SnapshotPreviewArgs,
-        invocation: CommandInvocation,
-        services: PluginServices,
-    ) -> CommandResult:
-        target_sid = args.source_session_id or invocation.context.session_id
-        state, _ = _load_with_fork_backfill(services, target_sid)
-        plan = plan_restore(
-            invocation.context.workspace,
-            state,
-            session_id=target_sid,
-            through_sequence=args.through_sequence,
-            include_conflicts=args.include_conflicts,
-        )
-        preview_ui = build_preview_ui(plan)
-        return CommandResult(
-            status="ok",
-            output=_format_plan_summary(plan),
-            data=plan.as_payload(),
-            presentation=ui.ui_presentation(
-                title=f"File Undo Preview ({target_sid[:8]} @ seq {args.through_sequence})",
-                root=preview_ui.root,
-                actions=preview_ui.actions,
-            ),
-        )
 
+def create_snapshots_restore_command(max_entries: int) -> Command:
+    _registered_name = "snapshots.restore"
 
-class _SnapshotsRestoreCommand(PydanticCommand[SnapshotRestoreArgs]):
-    args_model = SnapshotRestoreArgs
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="snapshots.restore",
+    @command(
+        args=SnapshotRestoreArgs,
+        name=_registered_name,
         description="Restore tracked workspace files back to their pre-change snapshots without rewinding conversation history.",
         effects=frozenset({ToolEffect.WRITE}),
         entry=None,
         busy_gate=True,
     )
-
-    def __init__(self, max_entries: int) -> None:
-        self._max_entries = max_entries
-
-    def invoke_args(
-        self,
+    def handle(
         args: SnapshotRestoreArgs,
         invocation: CommandInvocation,
         services: PluginServices,
@@ -518,7 +513,7 @@ class _SnapshotsRestoreCommand(PydanticCommand[SnapshotRestoreArgs]):
                 confirmation=ConfirmationRequest(
                     request_id=request_id,
                     owner=OWNER_ID,
-                    command_name=self.definition.name,
+                    command_name=_registered_name,
                     arguments=dict(invocation.arguments),
                     ui_type="confirmation",
                     ui_data={
@@ -542,12 +537,14 @@ class _SnapshotsRestoreCommand(PydanticCommand[SnapshotRestoreArgs]):
                     return updated
                 return replace(updated, disk_baselines={**cur.disk_baselines, **applied_baselines})
 
-            _mutate_workspace_state(services, max_entries=self._max_entries, transform=_record_restore)
+            _mutate_workspace_state(services, max_entries=max_entries, transform=_record_restore)
         return CommandResult(
             status="ok",
             output=_format_receipt_summary(receipt),
             data=receipt.as_payload(),
         )
+
+    return handle
 
 
 def _receipt_disk_baselines(plan: RestorePlan, receipt: RestoreReceipt) -> dict[str, DiskBaseline]:
@@ -581,18 +578,9 @@ class SnapshotDiffArgs(Arguments):
     source_session_id: str | None = Field(default=None, min_length=1, description="Optional source session id.")
 
 
-class _SnapshotsDiffCommand(PydanticCommand[SnapshotDiffArgs]):
-    args_model = SnapshotDiffArgs
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="snapshots.diff",
-        description="Show unified diffs for tracked workspace file changes against pre-change snapshots.",
-        entry=SlashEntry(path=("diff",), argument="path"),
-        effects=frozenset({ToolEffect.READ}),
-        busy_gate=False,
-    )
+def create_snapshots_diff_command() -> Command:
 
     def _build(
-        self,
         args: SnapshotDiffArgs,
         context: ToolContext,
         services: PluginServices,
@@ -624,21 +612,29 @@ class _SnapshotsDiffCommand(PydanticCommand[SnapshotDiffArgs]):
             summary = "\n".join(summary_lines)
         return summary, diff_plan.as_payload(), view
 
-    def prepare_input(self, invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
-        _summary, _data, view = self._build(SnapshotDiffArgs(), invocation.context, services)
+    def prepare_input(invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
+        _summary, _data, view = _build(SnapshotDiffArgs(), invocation.context, services)
         return ui.ui_presentation(
             title=f"Workspace Diff ({invocation.context.session_id[:8]})",
             root=view.root,
             actions=view.actions,
         )
 
-    def invoke_args(
-        self,
+    @command(
+        args=SnapshotDiffArgs,
+        prepare_input=prepare_input,
+        name="snapshots.diff",
+        description="Show unified diffs for tracked workspace file changes against pre-change snapshots.",
+        entry=SlashEntry(path=("diff",), argument="path"),
+        effects=frozenset({ToolEffect.READ}),
+        busy_gate=False,
+    )
+    def handle(
         args: SnapshotDiffArgs,
         invocation: CommandInvocation,
         services: PluginServices,
     ) -> CommandResult:
-        summary, data, view = self._build(args, invocation.context, services)
+        summary, data, view = _build(args, invocation.context, services)
         return CommandResult(
             status="ok",
             output=summary,
@@ -650,6 +646,8 @@ class _SnapshotsDiffCommand(PydanticCommand[SnapshotDiffArgs]):
             ),
         )
 
+    return handle
+
 
 def create_snapshots_plugin(config: Mapping[str, object] | None = None) -> tuple[SnapshotsCoordinator, object]:
     from voidcode.sdk.plugin import Plugin, StateSchema
@@ -658,10 +656,10 @@ def create_snapshots_plugin(config: Mapping[str, object] | None = None) -> tuple
     coord = SnapshotsCoordinator(parsed)
     plugin = Plugin(
         commands=(
-            _SnapshotsOverviewCommand(),
-            _SnapshotsDiffCommand(),
-            _SnapshotsPreviewCommand(),
-            _SnapshotsRestoreCommand(parsed.max_entries),
+            create_snapshots_overview_command(),
+            create_snapshots_diff_command(),
+            _snapshots_preview_command,
+            create_snapshots_restore_command(parsed.max_entries),
         ),
         pre_tool=coord.pre_tool,
         pre_tool_match=("*",),

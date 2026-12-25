@@ -306,20 +306,20 @@ def test_command_input_returns_dynamic_values_without_invoking(remote, tmp_path:
     probe_dir.mkdir(parents=True, exist_ok=True)
     (probe_dir / "__init__.py").write_text(
         (
-            "from voidcode.sdk.commands import CommandDefinition, CommandPresentation, CommandResult\n"
+            "from voidcode.sdk.arguments import JsonArguments\n"
+            "from voidcode.sdk.commands import command, CommandPresentation, CommandResult\n"
             "from voidcode.sdk.plugin import Plugin\n"
-            "class PickCommand:\n"
-            "    definition = CommandDefinition(name='probe.pick', description='Pick item')\n"
-            "    def prepare_input(self, invocation, services):\n"
-            "        opts = [{'id': 'review', 'label': 'Review'}]\n"
-            "        data = {'action': 'probe.pick', 'fields': [{'name': 'item', 'label': 'Item', 'options': opts}]}\n"
-            "        return CommandPresentation(title='Pick', view_type='form', data=data)\n"
-            "    def invoke(self, invocation, services):\n"
-            "        value, ver = services.get_state('session')\n"
-            "        services.replace_state({'picked': invocation.arguments.get('item')}, expected_version=ver)\n"
-            "        return CommandResult(status='ok')\n"
+            "def prepare_pick(invocation, services):\n"
+            "    opts = [{'id': 'review', 'label': 'Review'}]\n"
+            "    data = {'action': 'probe.pick', 'fields': [{'name': 'item', 'label': 'Item', 'options': opts}]}\n"
+            "    return CommandPresentation(title='Pick', view_type='form', data=data)\n"
+            "@command(name='probe.pick', description='Pick item', args=JsonArguments({}), prepare_input=prepare_pick)\n"
+            "def pick(args, *, invocation, services):\n"
+            "    value, ver = services.get_state('session')\n"
+            "    services.replace_state({'picked': invocation.arguments.get('item')}, expected_version=ver)\n"
+            "    return CommandResult(status='ok')\n"
             "def create_plugin(config):\n"
-            "    return Plugin(commands=(PickCommand(),))\n"
+            "    return Plugin(commands=(pick,))\n"
         ),
         encoding="utf-8",
     )

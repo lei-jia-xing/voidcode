@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from string import punctuation
-from typing import Annotated, Literal, Protocol, runtime_checkable
+from typing import Annotated, Literal, Protocol
 
 from pydantic import Field, ValidationError
 
-from .arguments import Arguments, validation_error_message
+from .arguments import ArgumentInput, _ArgumentSpec, argument_spec, validation_error_message
 from .invocation import ToolContext
 from .json_values import decode_payload, json_wire_object, own_json_object
 from .services import PluginServices
@@ -418,48 +417,73 @@ class CommandDefinition:
             object.__setattr__(self, "default_shortcut", normalize_default_shortcut(self.default_shortcut))
 
 
-@runtime_checkable
-class Command(Protocol):
-    """A registered plugin command executable via core."""
-
-    @property
-    def definition(self) -> CommandDefinition: ...
-
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult: ...
+class CommandHandler[A](Protocol):
+    def __call__(self, args: A, /, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult: ...
 
 
-class PydanticCommand[Args: Arguments](ABC):
-    """Command adapter whose declared model is both schema and parsing authority."""
+type PrepareInput = Callable[[CommandInvocation, PluginServices], CommandPresentation]
 
-    args_model: type[Args]
 
-    @property
-    @abstractmethod
-    def definition(self) -> CommandDefinition: ...
+@dataclass(frozen=True, slots=True)
+class Command:
+    """An immutable command registration, including optional readonly input preparation."""
 
-    def argument_schema(self) -> dict[str, object]:
-        return self.args_model.model_json_schema()
+    definition: CommandDefinition
+    _handler: Callable[[CommandInvocation, PluginServices], CommandResult]
+    _arguments: _ArgumentSpec[object]
+    prepare_input: PrepareInput | None = None
+
+    def __post_init__(self) -> None:
+        if self.definition.argument_schema != self._arguments.schema:
+            raise ValueError("command definition must match its registered argument contract")
 
     def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        try:
-            args = self.args_model.model_validate(json_wire_object(invocation.arguments))
-        except ValidationError as exc:
-            return CommandResult(status="error", error=validation_error_message(invocation.name, exc))
-        return self.invoke_args(args, invocation=invocation, services=services)
-
-    @abstractmethod
-    def invoke_args(self, args: Args, invocation: CommandInvocation, services: PluginServices) -> CommandResult: ...
+        return self._handler(invocation, services)
 
 
-@runtime_checkable
-class CommandInput(Protocol):
-    """Optional command input preparation, called with strictly read-only services."""
+def command[A](
+    *,
+    name: str,
+    description: str,
+    args: ArgumentInput[A],
+    effects: frozenset[ToolEffect] | set[ToolEffect] = frozenset(),
+    busy_gate: bool = False,
+    entry: CommandEntry | None = SlashEntry(),
+    default_shortcut: str | None = None,
+    preserve_cancelled_result: bool = False,
+    retry_state_conflict: bool = False,
+    prepare_input: PrepareInput | None = None,
+) -> Callable[[CommandHandler[A]], Command]:
+    """Declare a command; the argument contract generates its admitted schema."""
+    spec = argument_spec(args)
+    definition = CommandDefinition(
+        name=name,
+        description=description,
+        argument_schema=spec.schema,
+        effects=frozenset(effects),
+        busy_gate=busy_gate,
+        entry=entry,
+        default_shortcut=default_shortcut,
+        preserve_cancelled_result=preserve_cancelled_result,
+        retry_state_conflict=retry_state_conflict,
+    )
 
-    def prepare_input(self, invocation: CommandInvocation, services: PluginServices) -> CommandPresentation: ...
+    def register(handler: CommandHandler[A]) -> Command:
+        def execute(invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+            try:
+                parsed = spec.decode(invocation.arguments)
+            except ValidationError as exc:
+                return CommandResult(status="error", error=validation_error_message(name, exc))
+            return handler(parsed, invocation=invocation, services=services)
+
+        return Command(definition, execute, spec, prepare_input)
+
+    return register
 
 
 __all__ = [
     "Command",
+    "command",
     "CommandCatalog",
     "CommandDefinition",
     "CommandDescriptor",
@@ -467,11 +491,9 @@ __all__ = [
     "PrefixEntry",
     "SlashEntry",
     "CommandInvocation",
-    "CommandInput",
     "CommandInputSnapshot",
     "CommandResult",
     "CommandPresentation",
-    "PydanticCommand",
     "ConfirmationRequest",
     "ConfirmationUIType",
     "normalize_default_shortcut",

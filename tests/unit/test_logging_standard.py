@@ -28,10 +28,11 @@ from __future__ import annotations
 
 import logging
 
-from voidcode.sdk.commands import CommandDefinition, CommandResult
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command, CommandResult
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.provider import ProviderTurnResult
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.tools import tool, TextOutput, ToolCall, ToolEffect, ToolSuccess
 
 logger = logging.getLogger("voidcode.plugins.probe_test")
 
@@ -53,35 +54,23 @@ class ProbeProvider:
         )
 
 
-class ProbeReadTool:
-    @property
-    def definition(self):
-        return ToolDefinition(
-            name="probe_read",
-            description="Read probe for logging context tests",
-            effects=frozenset({ToolEffect.READ}),
-        )
-
-    def invoke(self, call, *, context, services):
-        logger.info("tool executing tag=%s api_key=tool-secret-123", call.arguments.get("tag"))
-        return ToolSuccess(call.tool_name, TextOutput(f"ok:{call.arguments.get('tag')}"))
+@tool(name="probe_read", description="Read probe for logging context tests", effects=frozenset({ToolEffect.READ}), args=JsonArguments({}))
+def probe_read_tool(args, *, context, services):
+    logger.info("tool executing tag=%s api_key=tool-secret-123", args.get("tag"))
+    return ToolSuccess("probe_read", TextOutput(f"ok:{args.get('tag')}"))
 
 
-class ProbePingCommand:
-    @property
-    def definition(self):
-        return CommandDefinition(name="probe.ping", description="Command probe for logging context tests")
-
-    def invoke(self, invocation, services):
-        logger.info("command executing session=%s", invocation.context.session_id)
-        return CommandResult(status="ok", output="pong")
+@command(name="probe.ping", description="Command probe for logging context tests", args=JsonArguments({}))
+def probe_ping_command(args, *, invocation, services):
+    logger.info("command executing session=%s", invocation.context.session_id)
+    return CommandResult(status="ok", output="pong")
 
 
 def create_plugin(config=None):
     return Plugin(
         providers=(ProbeProvider(),),
-        tools=(ProbeReadTool(),),
-        commands=(ProbePingCommand(),),
+        tools=(probe_read_tool,),
+        commands=(probe_ping_command,),
     )
 """
 

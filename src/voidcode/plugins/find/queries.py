@@ -22,7 +22,7 @@ class _FindCancelled(Exception):
 
 # NOTE (query-composition fence): find asks the files plugin for its grep/read
 # results instead of importing those tools. The files plugin answers by invoking
-# the same GrepTool/ReadTool implementations the model uses, so behavior, path
+# the same grep/read implementations the model uses, so behavior, path
 # validation and effects stay owned there; disabling files removes the query and
 # find fails visibly instead of reading the workspace itself. Intermediate pages
 # reach no session model: grep matches feed a tool-free judge prompt plus local

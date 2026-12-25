@@ -13,13 +13,13 @@ import pytest
 from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.goal import create_plugin
 from voidcode.plugins.goal.commands import (
-    GoalClearCommand,
-    GoalCommand,
-    GoalEditCommand,
-    GoalLoadObjectiveCommand,
-    GoalPauseCommand,
-    GoalResumeCommand,
-    GoalSetCommand,
+    goal_clear,
+    goal_command,
+    goal_edit,
+    goal_load_objective,
+    goal_pause,
+    goal_resume,
+    goal_set,
 )
 from voidcode.plugins.goal.context import render_context_prompt
 from voidcode.plugins.goal.continuations import _enqueue_pursuit
@@ -39,9 +39,9 @@ from voidcode.plugins.goal.state import (
     unbound_run_id,
 )
 from voidcode.plugins.goal.tool import (
-    CreateGoalTool,
-    GetGoalTool,
-    UpdateGoalTool,
+    create_goal,
+    get_goal,
+    update_goal,
 )
 from voidcode.plugins.goal.views import GoalDetailsView
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult, ConfirmationRequest, SlashEntry
@@ -246,7 +246,7 @@ def test_spill_and_read_long_objective(tmp_path: Path) -> None:
 
 
 def test_get_goal_tool(tmp_path: Path) -> None:
-    tool = GetGoalTool()
+    tool = get_goal
     services = FakeServices()
     ctx = _make_context(tmp_path)
     now = int(time.time() * 1000)
@@ -280,7 +280,7 @@ def test_get_goal_tool(tmp_path: Path) -> None:
 
 
 def test_create_goal_tool(tmp_path: Path) -> None:
-    tool = CreateGoalTool()
+    tool = create_goal
     services = FakeServices(through_sequence=3)
     ctx = _make_context(tmp_path)
     now = int(time.time() * 1000)
@@ -319,7 +319,7 @@ def test_create_goal_tool_preserves_unicode_objective_without_workspace_mutation
     services = FakeServices(through_sequence=5)
     ctx = _make_context(tmp_path)
     objective = " \n" + ("🎯 完全自动化端到端测试与真实验证。\n" * repetitions) + "Final acceptance.\n\t"
-    res = CreateGoalTool().invoke(
+    res = create_goal.invoke(
         ToolCall(tool_name="create_goal", arguments={"objective": objective}),
         context=ctx,
         services=services,
@@ -331,14 +331,14 @@ def test_create_goal_tool_preserves_unicode_objective_without_workspace_mutation
         objective_ref = state["objective_file_ref"]
         assert isinstance(objective_ref, str)
         assert objective_ref.startswith("artifact://")
-    loaded = GoalLoadObjectiveCommand().invoke(CommandInvocation(context=ctx, name="goal.load_objective"), services)
+    loaded = goal_load_objective.invoke(CommandInvocation(context=ctx, name="goal.load_objective"), services)
     assert loaded.status == "ok", loaded.error
     assert _data(loaded)["objective"] == objective
     assert list(tmp_path.iterdir()) == []
 
 
 def test_update_goal_tool_complete(tmp_path: Path) -> None:
-    tool = UpdateGoalTool()
+    tool = update_goal
     services = FakeServices(through_sequence=12)
     ctx = _make_context(tmp_path)
     now = int(time.time() * 1000)
@@ -365,7 +365,7 @@ def test_update_goal_tool_complete(tmp_path: Path) -> None:
 
 
 def test_update_goal_tool_3_turn_blocked_discipline(tmp_path: Path) -> None:
-    tool = UpdateGoalTool()
+    tool = update_goal
     services = FakeServices(through_sequence=10)
     now = int(time.time() * 1000)
 
@@ -410,20 +410,20 @@ def test_update_goal_tool_3_turn_blocked_discipline(tmp_path: Path) -> None:
 
 
 def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
-    assert GoalCommand.definition.entry == SlashEntry()
-    assert GoalSetCommand.definition.entry == SlashEntry(path=("goal", "set"), argument="objective")
-    assert GoalEditCommand.definition.entry is None
-    assert GoalPauseCommand.definition.entry is None
-    assert GoalResumeCommand.definition.entry is None
-    assert GoalClearCommand.definition.entry is None
-    assert GoalLoadObjectiveCommand.definition.entry is None
+    assert goal_command.definition.entry == SlashEntry()
+    assert goal_set.definition.entry == SlashEntry(path=("goal", "set"), argument="objective")
+    assert goal_edit.definition.entry is None
+    assert goal_pause.definition.entry is None
+    assert goal_resume.definition.entry is None
+    assert goal_clear.definition.entry is None
+    assert goal_load_objective.definition.entry is None
 
     services = FakeServices(through_sequence=5)
     ctx_client = _make_context(tmp_path, actor="client")
     ctx_user = _make_context(tmp_path, actor="user")
 
     # 1. goal.set: initial creation
-    set_cmd = GoalSetCommand()
+    set_cmd = goal_set
     inv_set = CommandInvocation(context=ctx_client, name="goal.set", arguments={"objective": "Test Goal", "token_budget": 3000})
     res_set = set_cmd.invoke(inv_set, services)
     assert res_set.status == "ok"
@@ -456,7 +456,7 @@ def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
     assert st_replaced["objective"] == "Replace Goal"
 
     # 3. goal.edit
-    edit_cmd = GoalEditCommand()
+    edit_cmd = goal_edit
     inv_edit = CommandInvocation(context=ctx_client, name="goal.edit", arguments={"objective": "Edited Objective"})
     res_edit = edit_cmd.invoke(inv_edit, services)
     assert res_edit.status == "ok"
@@ -465,7 +465,7 @@ def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
     assert st_edited["objective"] == "Edited Objective"
 
     # 4. goal.pause
-    pause_cmd = GoalPauseCommand()
+    pause_cmd = goal_pause
     res_pause = pause_cmd.invoke(CommandInvocation(context=ctx_client, name="goal.pause"), services)
     assert res_pause.status == "ok"
     st_paused, ver = services.get_state("session")
@@ -474,7 +474,7 @@ def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
     assert services.budget is None
 
     # 5. goal.resume
-    resume_cmd = GoalResumeCommand()
+    resume_cmd = goal_resume
     res_resume = resume_cmd.invoke(CommandInvocation(context=ctx_client, name="goal.resume"), services)
     assert res_resume.status == "ok"
     st_resumed, ver = services.get_state("session")
@@ -482,7 +482,7 @@ def test_commands_set_edit_pause_resume_clear(tmp_path: Path) -> None:
     assert st_resumed["status"] == "active"
 
     # 6. goal.clear: explicit clear with NO extra confirmation prompt!
-    clear_cmd = GoalClearCommand()
+    clear_cmd = goal_clear
     res_clear = clear_cmd.invoke(CommandInvocation(context=ctx_client, name="goal.clear"), services)
     assert res_clear.status == "ok"
     assert res_clear.confirmation is None
@@ -496,7 +496,7 @@ def test_commands_edge_cases(tmp_path: Path) -> None:
     now = int(time.time() * 1000)
 
     # Pause on non-existent goal -> error
-    pause_cmd = GoalPauseCommand()
+    pause_cmd = goal_pause
     res = pause_cmd.invoke(CommandInvocation(context=ctx, name="goal.pause"), services)
     assert res.status == "error"
     assert "No goal exists" in (res.error or "")
@@ -506,7 +506,7 @@ def test_commands_edge_cases(tmp_path: Path) -> None:
     services.replace_state(complete_goal.to_dict(), expected_version=0)
 
     # Resume on complete goal -> error
-    resume_cmd = GoalResumeCommand()
+    resume_cmd = goal_resume
     res_res = resume_cmd.invoke(CommandInvocation(context=ctx, name="goal.resume"), services)
     assert res_res.status == "error"
     assert "Cannot resume" in (res_res.error or "")
@@ -517,7 +517,7 @@ def test_commands_edge_cases(tmp_path: Path) -> None:
     assert "Cannot pause" in (res_p2.error or "")
 
     # Replacement of COMPLETE goal does NOT require confirmation even from client actor
-    set_cmd = GoalSetCommand()
+    set_cmd = goal_set
     res_replace = set_cmd.invoke(
         CommandInvocation(context=ctx, name="goal.set", arguments={"objective": "Next task"}),
         services,
@@ -530,13 +530,13 @@ def test_commands_edge_cases(tmp_path: Path) -> None:
     assert st["status"] == "active"
 
     # Load objective on unspilled goal -> returns objective text directly
-    load_cmd = GoalLoadObjectiveCommand()
+    load_cmd = goal_load_objective
     res_load = load_cmd.invoke(CommandInvocation(context=ctx, name="goal.load_objective"), services)
     assert res_load.status == "ok"
     assert _data(res_load)["objective"] == "Next task"
 
     # Clear goal
-    clear_cmd = GoalClearCommand()
+    clear_cmd = goal_clear
     res_clear = clear_cmd.invoke(CommandInvocation(context=ctx, name="goal.clear"), services)
     assert res_clear.status == "ok"
     st_cleared, _ = services.get_state("session")
@@ -556,7 +556,7 @@ def test_goal_edit_with_long_objective_and_budget_adjust(tmp_path: Path) -> None
     state = GoalState(goal_id="g1", status="active", objective="Short objective", created_at=now, updated_at=now, token_budget=1000)
     services.replace_state(state.to_dict(), expected_version=0)
 
-    edit_cmd = GoalEditCommand()
+    edit_cmd = goal_edit
 
     # 1. Edit with long objective (>4000 chars) -> spills to unique attachment
     huge_objective = "A" * 5000
@@ -585,7 +585,7 @@ def test_goal_edit_with_long_objective_and_budget_adjust(tmp_path: Path) -> None
     assert "objective" not in initial_values
     assert query_data["load_action"] == "goal.load_objective"
 
-    load_cmd = GoalLoadObjectiveCommand()
+    load_cmd = goal_load_objective
     loaded = load_cmd.invoke(CommandInvocation(context=ctx, name="goal.load_objective"), services)
     assert loaded.status == "ok"
     assert loaded.output is None  # full text crosses the wire exactly once
@@ -627,7 +627,7 @@ def test_edit_budget_unknown_lifetime_refuses_finite_raise_and_allows_uncap(tmp_
     services.replace_state(limited.to_dict(), expected_version=0)
 
     # 1. Finite budget raise on unknown spend is refused!
-    res = GoalEditCommand().invoke(
+    res = goal_edit.invoke(
         CommandInvocation(context=ctx, name="goal.edit", arguments={"token_budget": 4000}),
         services,
     )
@@ -635,7 +635,7 @@ def test_edit_budget_unknown_lifetime_refuses_finite_raise_and_allows_uncap(tmp_
     assert "prior closed-window usage is unknown" in (res.error or "")
 
     # 2. Explicit uncap (token_budget=null) succeeds!
-    res_uncap = GoalEditCommand().invoke(
+    res_uncap = goal_edit.invoke(
         CommandInvocation(context=ctx, name="goal.edit", arguments={"token_budget": None}),
         services,
     )
@@ -706,7 +706,7 @@ def test_observer_usage_accounting_and_windows(tmp_path: Path) -> None:
 
     # Pause goal at dispatch sequence 20
     services.through_sequence = 20
-    pause_cmd = GoalPauseCommand()
+    pause_cmd = goal_pause
     pause_cmd.invoke(CommandInvocation(context=ctx, name="goal.pause"), services)
 
     # Late usage arriving after pause, but dispatched at seq 15 (within closed window (10, 20]) -> STILL CHARGED!
@@ -746,7 +746,7 @@ def test_observer_usage_accounting_and_windows(tmp_path: Path) -> None:
     assert st["status"] == "paused"
 
     # But later resume is refused because closed-window usage is unknown!
-    resume_cmd = GoalResumeCommand()
+    resume_cmd = goal_resume
     res_resume = resume_cmd.invoke(CommandInvocation(context=ctx, name="goal.resume"), services)
     assert res_resume.status == "error"
     assert "prior usage is unknown or pending" in (res_resume.error or "")
@@ -1151,7 +1151,7 @@ def test_update_goal_blocked_without_turn_identity_never_credits_a_turn(tmp_path
     A native batch that repeats `blocked` without identifiable turns must never accumulate
     the audit counter; the tool refuses explicitly instead of fabricating turns.
     """
-    tool = UpdateGoalTool()
+    tool = update_goal
     services = FakeServices(through_sequence=3)
     now = int(time.time() * 1000)
     state = GoalState(goal_id="g1", status="active", objective="Noisy batch", created_at=now, updated_at=now)
@@ -1309,7 +1309,7 @@ def test_rejected_goal_edit_does_not_write_objective_attachment(tmp_path: Path, 
     )
     services.replace_state(goal.to_dict(), expected_version=0)
     before = services.get_state()
-    result = GoalEditCommand().invoke(
+    result = goal_edit.invoke(
         CommandInvocation(
             context=_make_context(tmp_path),
             name="goal.edit",
@@ -1391,14 +1391,14 @@ def test_usage_window_updates_share_truthful_lifetime_metrics(
     ],
 )
 def test_goal_details_offer_applicable_actions_without_mutation(tmp_path: Path, status: GoalStatus, expected: set[str]):
-    from voidcode.plugins.goal.commands import GoalCommand
+    from voidcode.plugins.goal.commands import goal_command
     from voidcode.sdk.views import MarkdownViewData
 
     services = FakeServices()
     goal = GoalState(goal_id="g1", status=status, objective="🙂" * 7000, created_at=1, updated_at=1)
     services.replace_state(goal.to_dict(), expected_version=0)
     before = services.get_state("session")
-    result = GoalCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal"), services)
+    result = goal_command.invoke(CommandInvocation(context=_make_context(tmp_path), name="goal"), services)
     detail = MarkdownViewData.from_payload(_presentation(result).data)
     assert {action.action for action in detail.actions} == expected | {"goal.set"}
     assert {action.action for action in detail.actions if action.prepare_input} == {"goal.edit", "goal.set"}
@@ -1476,7 +1476,7 @@ def test_goal_edit_refuses_finite_budget_at_or_below_closed_spend(tmp_path: Path
     )
     services.replace_state(goal.to_dict(), expected_version=0)
     before = services.get_state()
-    result = GoalEditCommand().invoke(
+    result = goal_edit.invoke(
         CommandInvocation(context=_make_context(tmp_path), name="goal.edit", arguments={"token_budget": new_budget}),
         services,
     )
@@ -1503,7 +1503,7 @@ def test_goal_edit_refuses_finite_budget_underfunding_the_open_window(tmp_path: 
     )
     services.replace_state(goal.to_dict(), expected_version=0)
     before = services.get_state()
-    result = GoalEditCommand().invoke(
+    result = goal_edit.invoke(
         CommandInvocation(context=_make_context(tmp_path), name="goal.edit", arguments={"token_budget": 800}),
         services,
     )
@@ -1512,7 +1512,7 @@ def test_goal_edit_refuses_finite_budget_underfunding_the_open_window(tmp_path: 
     assert services.get_state() == before
     assert services.budget is None
 
-    accepted = GoalEditCommand().invoke(
+    accepted = goal_edit.invoke(
         CommandInvocation(context=_make_context(tmp_path), name="goal.edit", arguments={"token_budget": 900}),
         services,
     )
@@ -1541,14 +1541,14 @@ def test_goal_edit_non_active_budget_edit_matches_resume_refusal_and_allowance(t
         active_windows=(ActiveWindow(0, 10),),
     )
     services.replace_state(goal.to_dict(), expected_version=0)
-    refused = GoalEditCommand().invoke(
+    refused = goal_edit.invoke(
         CommandInvocation(context=_make_context(tmp_path), name="goal.edit", arguments={"token_budget": 800}),
         services,
     )
     assert refused.status == "error"
     assert "at or below already spent tokens" in (refused.error or "")
 
-    accepted = GoalEditCommand().invoke(
+    accepted = goal_edit.invoke(
         CommandInvocation(context=_make_context(tmp_path), name="goal.edit", arguments={"token_budget": 1000}),
         services,
     )
@@ -1563,7 +1563,7 @@ def test_goal_edit_non_active_budget_edit_matches_resume_refusal_and_allowance(t
 def test_create_then_run_finished_leaves_one_pending_pursuit(tmp_path: Path) -> None:
     services = _QueueServices(through_sequence=3)
     ctx = _make_context(tmp_path)
-    created = CreateGoalTool().invoke(
+    created = create_goal.invoke(
         ToolCall(tool_name="create_goal", arguments={"objective": "Task"}),
         context=ctx,
         services=services,
@@ -1592,7 +1592,7 @@ def test_create_then_run_finished_leaves_one_pending_pursuit(tmp_path: Path) -> 
 def test_busy_set_and_resume_leave_one_pending_pursuit(tmp_path: Path) -> None:
     services = _QueueServices(through_sequence=5)
     ctx_user = _make_context(tmp_path, actor="user")
-    set_cmd = GoalSetCommand()
+    set_cmd = goal_set
     assert set_cmd.invoke(CommandInvocation(context=ctx_user, name="goal.set", arguments={"objective": "Base"}), services).status == "ok"
     assert len(services.pending_pursuits) == 1
 
@@ -1615,9 +1615,9 @@ def test_busy_set_and_resume_leave_one_pending_pursuit(tmp_path: Path) -> None:
     )
     assert len(services.pending_pursuits) == 1
 
-    assert GoalPauseCommand().invoke(CommandInvocation(context=ctx_user, name="goal.pause"), services).status == "ok"
+    assert goal_pause.invoke(CommandInvocation(context=ctx_user, name="goal.pause"), services).status == "ok"
     assert services.pending_pursuits == {}
-    resumed = GoalResumeCommand().invoke(CommandInvocation(context=ctx_user, name="goal.resume"), services)
+    resumed = goal_resume.invoke(CommandInvocation(context=ctx_user, name="goal.resume"), services)
     assert resumed.status == "ok"
     assert len(services.pending_pursuits) == 1
     assert services.pending_pursuits[next(iter(services.pending_pursuits))][0]["action"] == "pursue_goal"
@@ -1742,7 +1742,7 @@ def test_state_parse_requires_window_end_key() -> None:
 
 
 def test_update_goal_rejects_blocked_from_complete_and_paused(tmp_path: Path) -> None:
-    tool = UpdateGoalTool()
+    tool = update_goal
     ctx = _make_context(tmp_path)
     for status in ("complete", "paused"):
         services = FakeServices(through_sequence=10)
@@ -1764,7 +1764,7 @@ def test_update_goal_rejects_blocked_from_complete_and_paused(tmp_path: Path) ->
 
 
 def test_update_goal_repeated_same_status_is_idempotent(tmp_path: Path) -> None:
-    tool = UpdateGoalTool()
+    tool = update_goal
     ctx = _make_context(tmp_path)
 
     complete_services = FakeServices(through_sequence=10)
@@ -1847,7 +1847,7 @@ def test_budget_only_edit_preserves_blocked_audit_but_objective_edit_resets_it(t
         active_windows=(ActiveWindow(0, 5),),
     )
     services.replace_state(goal.to_dict(), expected_version=0)
-    edit_cmd = GoalEditCommand()
+    edit_cmd = goal_edit
 
     budget_edit = edit_cmd.invoke(
         CommandInvocation(context=_make_context(tmp_path), name="goal.edit", arguments={"token_budget": 5000}),
@@ -1931,7 +1931,7 @@ def test_goal_clear_without_goal_clears_stale_budget_and_queue(tmp_path: Path) -
     services.set_budget(since_sequence=0, max_total_tokens=500)
     services.enqueue_continuation({"action": "pursue_goal", "goal_id": "stale"}, idempotency_key="stale")
     assert services.pending_pursuits
-    result = GoalClearCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.clear"), services)
+    result = goal_clear.invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.clear"), services)
     assert result.status == "ok"
     assert result.output == "No goal to clear"
     assert services.budget is None
@@ -1944,7 +1944,7 @@ def test_goal_clear_with_malformed_state_stays_fail_visible(tmp_path: Path) -> N
     services.set_budget(since_sequence=0, max_total_tokens=500)
     services.seed_state({"not_a_goal": True})
     with pytest.raises(ValueError, match="unknown extra fields"):
-        GoalClearCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.clear"), services)
+        goal_clear.invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.clear"), services)
     assert services.budget is not None
     assert not services.cancelled_continuations
 
@@ -1955,13 +1955,14 @@ def test_goal_panel_form_cannot_update_a_replaced_goal(tmp_path: Path, name: str
 
     services = FakeServices()
     ctx = _make_context(tmp_path, actor="user")
-    setter = GoalSetCommand()
+    setter = goal_set
     assert setter.invoke(CommandInvocation(context=ctx, name="goal.set", arguments={"objective": "Original"}), services).status == "ok"
-    panel = GoalCommand().invoke(CommandInvocation(context=ctx, name="goal"), services)
+    panel = goal_command.invoke(CommandInvocation(context=ctx, name="goal"), services)
     detail = MarkdownViewData.from_payload(_presentation(panel).data)
     action = next(action for action in detail.actions if action.action == name)
-    command = GoalEditCommand() if name == "goal.edit" else setter
+    command = goal_edit if name == "goal.edit" else setter
     prepare = CommandInvocation(context=ctx, name=name, arguments=action.arguments)
+    assert command.prepare_input is not None
     form = FormViewData.from_payload(command.prepare_input(prepare, services).data)
     assert form.initial_values == ({"objective": "Original"} if name == "goal.edit" else {})
 
@@ -1997,7 +1998,7 @@ def test_goal_details_note_truncated_objective_and_pause_reports_remaining(tmp_p
     assert isinstance(detail_rows, Sequence)
     rows = {row["label"]: row["value"] for row in detail_rows if isinstance(row, Mapping)}
     assert "Objective preview" in rows["Objective"]
-    pause = GoalPauseCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.pause"), services)
+    pause = goal_pause.invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.pause"), services)
     assert pause.status == "ok"
     assert _data(pause)["remaining_tokens"] == 800
 
@@ -2170,7 +2171,7 @@ def test_limit_reached_pauses_active_goal_with_typed_exhaustion(tmp_path: Path, 
     assert payload["stop_cause"] == "limit_reached"
     assert payload["budget_exhaustion"] == exhaustion.as_payload()
 
-    resumed = GoalResumeCommand().invoke(CommandInvocation(context=ctx, name="goal.resume"), services)
+    resumed = goal_resume.invoke(CommandInvocation(context=ctx, name="goal.resume"), services)
     assert resumed.status == "ok"
     state, _ = services.get_state("session")
     assert state is not None
@@ -2227,7 +2228,7 @@ def test_limit_reached_without_typed_source_still_pauses_active_goal(tmp_path: P
     assert payload["stop_cause"] == "limit_reached"
     assert "budget_exhaustion" not in payload
 
-    resumed = GoalResumeCommand().invoke(CommandInvocation(context=ctx, name="goal.resume"), services)
+    resumed = goal_resume.invoke(CommandInvocation(context=ctx, name="goal.resume"), services)
     assert resumed.status == "ok"
 
 
@@ -2286,7 +2287,7 @@ def test_replacement_confirmation_survives_usage_but_refuses_identity_or_status_
     services = FakeServices(through_sequence=5)
     client = _make_context(tmp_path, actor="client")
     user = _make_context(tmp_path, actor="user")
-    set_cmd = GoalSetCommand()
+    set_cmd = goal_set
 
     assert set_cmd.invoke(CommandInvocation(context=client, name="goal.set", arguments={"objective": "first"}), services).status == "ok"
     goal, _ = _store(services).load()
@@ -2326,7 +2327,7 @@ def test_replacement_confirmation_survives_usage_but_refuses_identity_or_status_
     assert set_cmd.invoke(CommandInvocation(context=client, name="goal.set", arguments={"objective": "first"}), status_services).status == "ok"
     pending_status = set_cmd.invoke(CommandInvocation(context=client, name="goal.set", arguments={"objective": "second"}), status_services)
     assert pending_status.confirmation is not None
-    assert GoalPauseCommand().invoke(CommandInvocation(context=client, name="goal.pause"), status_services).status == "ok"
+    assert goal_pause.invoke(CommandInvocation(context=client, name="goal.pause"), status_services).status == "ok"
     refused_status = set_cmd.invoke(
         CommandInvocation(context=user, name="goal.set", arguments=pending_status.confirmation.arguments), status_services
     )
@@ -2353,7 +2354,7 @@ def test_replacement_retires_the_previous_pursuing_run(tmp_path: Path) -> None:
     services = FakeServices(through_sequence=5)
     client = _make_context(tmp_path, actor="client")
     user = _make_context(tmp_path, actor="user")
-    set_cmd = GoalSetCommand()
+    set_cmd = goal_set
     assert set_cmd.invoke(CommandInvocation(context=client, name="goal.set", arguments={"objective": "first"}), services).status == "ok"
     goal, version = _store(services).load()
     assert goal is not None
@@ -2395,41 +2396,40 @@ def test_objective_edited_prompt_contains_objective_once_and_preserves_other_pro
 
 def test_view_actions_pin_identity_status_and_state_version(tmp_path: Path) -> None:
     def actions_for(services: FakeServices) -> dict[str, Mapping[str, object]]:
-        result = GoalCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal"), services)
+        result = goal_command.invoke(CommandInvocation(context=_make_context(tmp_path), name="goal"), services)
         assert result.presentation is not None
         markdown = MarkdownViewData.from_payload(_presentation(result).data)
         return {action.action: action.arguments for action in markdown.actions}
 
     services = FakeServices(through_sequence=5)
     assert (
-        GoalSetCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.set", arguments={"objective": "Task"}), services).status
-        == "ok"
+        goal_set.invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.set", arguments={"objective": "Task"}), services).status == "ok"
     )
     goal, version = _store(services).load()
     assert goal is not None
     pause_args = actions_for(services)["goal.pause"]
     assert pause_args == {"expected_goal_id": goal.goal_id, "expected_goal_status": "active", "expected_state_version": version}
     services.replace_state(replace(goal, tokens_used=7).to_dict(), expected_version=version)
-    stale_pause = GoalPauseCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.pause", arguments=pause_args), services)
+    stale_pause = goal_pause.invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.pause", arguments=pause_args), services)
     assert stale_pause.status == "error" and "state changed" in (stale_pause.error or "")
-    assert GoalPauseCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.pause"), services).status == "ok"
+    assert goal_pause.invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.pause"), services).status == "ok"
 
     paused, paused_version = _store(services).load()
     assert paused is not None and paused.status == "paused"
     resume_args = actions_for(services)["goal.resume"]
     services.replace_state(replace(paused, tokens_used=9).to_dict(), expected_version=paused_version)
-    stale_resume = GoalResumeCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.resume", arguments=resume_args), services)
+    stale_resume = goal_resume.invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.resume", arguments=resume_args), services)
     assert stale_resume.status == "error" and "state changed" in (stale_resume.error or "")
-    assert GoalResumeCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.resume"), services).status == "ok"
+    assert goal_resume.invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.resume"), services).status == "ok"
 
     active, active_version = _store(services).load()
     assert active is not None and active.status == "active"
     clear_args = actions_for(services)["goal.clear"]
     services.replace_state(replace(active, tokens_used=11).to_dict(), expected_version=active_version)
-    stale_clear = GoalClearCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.clear", arguments=clear_args), services)
+    stale_clear = goal_clear.invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.clear", arguments=clear_args), services)
     assert stale_clear.status == "error" and "state changed" in (stale_clear.error or "")
     assert _store(services).load()[0] is not None
-    assert GoalClearCommand().invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.clear"), services).status == "ok"
+    assert goal_clear.invoke(CommandInvocation(context=_make_context(tmp_path), name="goal.clear"), services).status == "ok"
 
 
 @pytest.mark.parametrize(

@@ -7,16 +7,16 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Literal
 
 from pydantic import ValidationError
 
 from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.capabilities.prompts import load_prompt
 from voidcode.capabilities.resource_pages import render_stored_artifact_page
-from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.arguments import Arguments, JsonArguments
 from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
+from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult, SlashEntry, command
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.resources import ResourceReadCaller
@@ -365,138 +365,138 @@ def _outcome_result(
     return _failed_result(child_id, outcome, services, context, data)
 
 
-class ReviewCommand(PydanticCommand[_ReviewArgs]):
-    args_model = _ReviewArgs
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="review",
-        entry=SlashEntry(argument="focus", hint="[focus]"),
-        description="Review current workspace Git changes with a read-only child (not the review subagent profile).",
-        # SESSION is required to stage this command's durable dispatch event. The
-        # host git reads stay host-side, trusted read-side behavior: this command
-        # deliberately does not declare EXECUTE, so it remains admissible in a
-        # read-only/plan session while the child is forced read-only.
-        effects=frozenset({ToolEffect.READ, ToolEffect.SPAWN, ToolEffect.SESSION}),
-        busy_gate=True,
+def _prepare_review_command(invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
+    _ = (invocation, services)
+    return CommandPresentation(
+        title="Review changes",
+        view_type="form",
+        data={
+            "action": review_command.definition.name,
+            "initial_values": {"target": "uncommitted"},
+            "fields": [
+                {
+                    "name": "target",
+                    "label": "Changes to review",
+                    "field_type": "text",
+                    "options": [
+                        {"id": "uncommitted", "label": "Workspace changes (staged, unstaged and untracked; likely-secret files omitted)"},
+                        {"id": "base_branch", "label": "Changes against a base branch (branch required)"},
+                        {"id": "commit", "label": "One commit (commit SHA required)"},
+                        {"id": "custom", "label": "Workspace changes with custom instructions (focus required)"},
+                    ],
+                },
+                {"name": "branch", "label": "Base branch — required for branch comparison, e.g. main", "field_type": "text", "required": False},
+                {"name": "sha", "label": "Commit SHA — required for one-commit review", "field_type": "text", "required": False},
+                {"name": "focus", "label": "Reviewer focus — required for custom instructions", "field_type": "multiline", "required": False},
+            ],
+        },
     )
 
-    def prepare_input(self, invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
-        _ = (invocation, services)
-        return CommandPresentation(
-            title="Review changes",
-            view_type="form",
-            data={
-                "action": self.definition.name,
-                "initial_values": {"target": "uncommitted"},
-                "fields": [
-                    {
-                        "name": "target",
-                        "label": "Changes to review",
-                        "field_type": "text",
-                        "options": [
-                            {"id": "uncommitted", "label": "Workspace changes (staged, unstaged and untracked; likely-secret files omitted)"},
-                            {"id": "base_branch", "label": "Changes against a base branch (branch required)"},
-                            {"id": "commit", "label": "One commit (commit SHA required)"},
-                            {"id": "custom", "label": "Workspace changes with custom instructions (focus required)"},
-                        ],
-                    },
-                    {"name": "branch", "label": "Base branch — required for branch comparison, e.g. main", "field_type": "text", "required": False},
-                    {"name": "sha", "label": "Commit SHA — required for one-commit review", "field_type": "text", "required": False},
-                    {"name": "focus", "label": "Reviewer focus — required for custom instructions", "field_type": "multiline", "required": False},
-                ],
+
+def _invoke_review_command(args: _ReviewArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    _ = args
+    workspace = invocation.context.require_workspace()
+    try:
+        parsed = _parse_review_args(invocation.arguments)
+        target = resolve_review_target(_target_input(parsed), focus=parsed.focus)
+        prompt = build_review_prompt(workspace=workspace, target=target, focus=parsed.focus)
+        allowlist = _inspection_allowlist(invocation.context)
+    except ValueError as exc:
+        return CommandResult(status="error", error=str(exc))
+    try:
+        role_model = resolve_role_model(services, "judge", "slow")
+        child_id = services.spawn_child(
+            prompt.text,
+            label=REVIEW_CHILD_LABEL,
+            tool_allowlist=allowlist,
+            max_steps=REVIEW_MAX_STEPS,
+            readonly=True,
+            # A synchronous join owns the result. Pushing a completion notice as well
+            # would start a duplicate parent turn; timed-out children stay recoverable
+            # through the dispatch event, monitor, and show instead.
+            notify_on_completion=False,
+            model=role_model,
+        )
+    except (ValueError, PermissionError, RuntimeError) as exc:
+        return CommandResult(status="error", error=str(exc))
+    try:
+        services.stage_event(
+            "review_dispatched",
+            {
+                "target_type": target.type,
+                "branch": target.branch,
+                "sha": target.sha,
+                "focus": parsed.focus,
+                "child_session_id": child_id,
+                "prompt_sha256": prompt.prompt_sha256,
+                "diff_sha256": prompt.diff_sha256,
+                "skipped_untracked_count": prompt.skipped_untracked_count,
             },
         )
-
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    except (ValueError, PermissionError, RuntimeError) as exc:
+        cancel_error: str | None = None
+        cancelled = False
         try:
-            args = self.args_model.model_validate(json_wire_object(invocation.arguments))
-        except ValidationError:
-            try:
-                _parse_review_args(invocation.arguments)
-            except ValueError as exc:
-                return CommandResult(status="error", error=str(exc))
-            return CommandResult(status="error", error="review rejected invalid arguments")
-        return self.invoke_args(args, invocation, services)
+            cancelled = services.cancel_child(child_id, reason="review dispatch record could not be committed")
+        except (ValueError, PermissionError, RuntimeError) as cancel_exc:
+            cancel_error = f"{type(cancel_exc).__name__}: {cancel_exc}"
+        message = f"review child {child_id} was created but its dispatch event could not be staged: {type(exc).__name__}: {exc}"
+        if cancelled:
+            message += " The child cancellation was accepted."
+        elif cancel_error:
+            message += f" Cancelling the child also failed: {cancel_error}; inspect it with `voidcode show {child_id}`."
+        else:
+            message += f" The child cancellation was not accepted; inspect it with `voidcode show {child_id}`."
+        return CommandResult(
+            status="error",
+            error=message,
+            data={
+                "target_type": target.type,
+                "child_session_id": child_id,
+                "staging_error": f"{type(exc).__name__}: {exc}",
+                "child_cancelled": cancelled,
+                **({"cancel_error": cancel_error} if cancel_error else {}),
+            },
+        )
+    started = time.monotonic()
+    try:
+        outcome = services.join_child(child_id, timeout_seconds=DEFAULT_JOIN_TIMEOUT_SECONDS)
+    except (ValueError, PermissionError, RuntimeError) as exc:
+        return CommandResult(
+            status="error",
+            error=str(exc),
+            data={"child_session_id": child_id, "target_type": target.type},
+        )
+    return _outcome_result(
+        target,
+        child_id,
+        outcome,
+        services,
+        invocation.context,
+        waited_seconds=time.monotonic() - started,
+    )
 
-    def invoke_args(self, args: _ReviewArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = args
-        workspace = invocation.context.require_workspace()
+
+@command(
+    args=JsonArguments(_ReviewArgs.model_json_schema()),
+    prepare_input=_prepare_review_command,
+    name="review",
+    entry=SlashEntry(argument="focus", hint="[focus]"),
+    description="Review current workspace Git changes with a read-only child (not the review subagent profile).",
+    # SESSION is required to stage this command's durable dispatch event. The
+    # host git reads stay host-side, trusted read-side behavior: this command
+    # deliberately does not declare EXECUTE, so it remains admissible in a
+    # read-only/plan session while the child is forced read-only.
+    effects=frozenset({ToolEffect.READ, ToolEffect.SPAWN, ToolEffect.SESSION}),
+    busy_gate=True,
+)
+def review_command(raw_arguments: Mapping[str, object], *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    try:
+        args = _ReviewArgs.model_validate(json_wire_object(raw_arguments))
+    except ValidationError:
         try:
-            parsed = _parse_review_args(invocation.arguments)
-            target = resolve_review_target(_target_input(parsed), focus=parsed.focus)
-            prompt = build_review_prompt(workspace=workspace, target=target, focus=parsed.focus)
-            allowlist = _inspection_allowlist(invocation.context)
+            _parse_review_args(invocation.arguments)
         except ValueError as exc:
             return CommandResult(status="error", error=str(exc))
-        try:
-            role_model = resolve_role_model(services, "judge", "slow")
-            child_id = services.spawn_child(
-                prompt.text,
-                label=REVIEW_CHILD_LABEL,
-                tool_allowlist=allowlist,
-                max_steps=REVIEW_MAX_STEPS,
-                readonly=True,
-                # A synchronous join owns the result. Pushing a completion notice as well
-                # would start a duplicate parent turn; timed-out children stay recoverable
-                # through the dispatch event, monitor, and show instead.
-                notify_on_completion=False,
-                model=role_model,
-            )
-        except (ValueError, PermissionError, RuntimeError) as exc:
-            return CommandResult(status="error", error=str(exc))
-        try:
-            services.stage_event(
-                "review_dispatched",
-                {
-                    "target_type": target.type,
-                    "branch": target.branch,
-                    "sha": target.sha,
-                    "focus": parsed.focus,
-                    "child_session_id": child_id,
-                    "prompt_sha256": prompt.prompt_sha256,
-                    "diff_sha256": prompt.diff_sha256,
-                    "skipped_untracked_count": prompt.skipped_untracked_count,
-                },
-            )
-        except (ValueError, PermissionError, RuntimeError) as exc:
-            cancel_error: str | None = None
-            cancelled = False
-            try:
-                cancelled = services.cancel_child(child_id, reason="review dispatch record could not be committed")
-            except (ValueError, PermissionError, RuntimeError) as cancel_exc:
-                cancel_error = f"{type(cancel_exc).__name__}: {cancel_exc}"
-            message = f"review child {child_id} was created but its dispatch event could not be staged: {type(exc).__name__}: {exc}"
-            if cancelled:
-                message += " The child cancellation was accepted."
-            elif cancel_error:
-                message += f" Cancelling the child also failed: {cancel_error}; inspect it with `voidcode show {child_id}`."
-            else:
-                message += f" The child cancellation was not accepted; inspect it with `voidcode show {child_id}`."
-            return CommandResult(
-                status="error",
-                error=message,
-                data={
-                    "target_type": target.type,
-                    "child_session_id": child_id,
-                    "staging_error": f"{type(exc).__name__}: {exc}",
-                    "child_cancelled": cancelled,
-                    **({"cancel_error": cancel_error} if cancel_error else {}),
-                },
-            )
-        started = time.monotonic()
-        try:
-            outcome = services.join_child(child_id, timeout_seconds=DEFAULT_JOIN_TIMEOUT_SECONDS)
-        except (ValueError, PermissionError, RuntimeError) as exc:
-            return CommandResult(
-                status="error",
-                error=str(exc),
-                data={"child_session_id": child_id, "target_type": target.type},
-            )
-        return _outcome_result(
-            target,
-            child_id,
-            outcome,
-            services,
-            invocation.context,
-            waited_seconds=time.monotonic() - started,
-        )
+        return CommandResult(status="error", error="review rejected invalid arguments")
+    return _invoke_review_command(args, invocation, services)

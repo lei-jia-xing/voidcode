@@ -14,14 +14,15 @@ from tests.provider_loopback import openai_response
 from voidcode.bootstrap import admit_live, bundled_sources, config_from_snapshot, open_core
 from voidcode.capabilities.model_roles import MODEL_ROLES, ModelRoleRequest, resolve_role_model
 from voidcode.config import dumps_toml, parse_config
-from voidcode.plugins.btw.btw_plugin import BtwCommand
+from voidcode.plugins.btw.btw_plugin import btw_command
 from voidcode.plugins.compaction.compaction_plugin import CompactionConfig, CompactionState, apply_projection
 from voidcode.plugins.find.models import FindArgs
-from voidcode.plugins.find.tool import FindTool
-from voidcode.plugins.review.review_plugin import ReviewCommand
+from voidcode.plugins.find.tool import find as FIND_TOOL
+from voidcode.plugins.review.review_plugin import review_command
 from voidcode.sdk.commands import CommandInvocation
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
+from voidcode.sdk.tools import ToolCall
 
 
 def test_parse_config_strictly_validates_model_roles() -> None:
@@ -125,7 +126,7 @@ def test_compaction_btw_find_and_review_consume_role_models(tmp_path: Path) -> N
     target = tmp_path / "src.py"
     target.write_text("def target_fn():\n    return 42\n", encoding="utf-8")
 
-    # Initialize clean git repo with uncommitted diff for ReviewCommand
+    # Initialize clean git repo with uncommitted diff for review_command
     subprocess.run(["git", "init", "--quiet", "--initial-branch=main"], cwd=tmp_path, check=True)
     subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True)
     subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
@@ -212,7 +213,7 @@ def test_compaction_btw_find_and_review_consume_role_models(tmp_path: Path) -> N
 
     # 2. btw -> "smol" role
     btw_services = _RoleServices(model_answer="quick answer")
-    btw_res = BtwCommand().invoke(
+    btw_res = btw_command.invoke(
         CommandInvocation(name="btw", arguments={"question": "why?"}, context=ctx),
         btw_services,
     )
@@ -234,13 +235,13 @@ def test_compaction_btw_find_and_review_consume_role_models(tmp_path: Path) -> N
             }
         )
     )
-    find_res = FindTool().invoke_args(FindArgs(query="target_fn"), context=ctx, services=find_services)
+    find_res = FIND_TOOL.invoke(ToolCall("find", FindArgs(query="target_fn").model_dump()), context=ctx, services=find_services)
     assert getattr(find_res, "error", None) is None
     assert recorded_find_models == ["openai/judge-pro"]
 
     # 4. review -> spawns read-only child with "judge" role
     rev_services = _RoleServices()
-    rev_res = ReviewCommand().invoke(
+    rev_res = review_command.invoke(
         CommandInvocation(name="review", arguments={}, context=ctx),
         rev_services,
     )

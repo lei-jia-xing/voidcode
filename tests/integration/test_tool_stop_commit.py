@@ -26,46 +26,43 @@ from __future__ import annotations
 import time
 
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import __OBSERVATION__, TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import __OBSERVATION__, TextOutput, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk import JsonArguments, tool
 
 _EMPTY_SCHEMA = {"type": "object", "properties": {}, "additionalProperties": False}
 
 
-class StopProbe:
-    definition = ToolDefinition(
-        name="stop_probe",
-        description="Block until cancelled, then report the tool's own stop observation.",
-        input_schema=_EMPTY_SCHEMA,
-        effects=frozenset({ToolEffect.WRITE}),
+@tool(
+    name="stop_probe",
+    description="Block until cancelled, then report the tool's own stop observation.",
+    args=JsonArguments(_EMPTY_SCHEMA),
+    effects=frozenset({ToolEffect.WRITE}),
+)
+def stop_probe(args, *, context, services):
+    _ = services
+    (context.workspace / "stop.started").touch()
+    while not context.abort_signal.cancelled:
+        time.sleep(0.01)
+    return ToolFailure(
+        "stop_probe",
+        "the tool observed its own stop",
+        execution=__OBSERVATION__(cancellation_signalled=True),
     )
 
-    def invoke(self, call, *, context, services):
-        _ = services
-        (context.workspace / "stop.started").touch()
-        while not context.abort_signal.cancelled:
-            time.sleep(0.01)
-        return ToolFailure(
-            call.tool_name,
-            "the tool observed its own stop",
-            execution=__OBSERVATION__(cancellation_signalled=True),
-        )
 
-
-class NeverRun:
-    definition = ToolDefinition(
-        name="never_run",
-        description="Must never execute after the preceding batch member is interrupted.",
-        input_schema=_EMPTY_SCHEMA,
-        effects=frozenset({ToolEffect.WRITE}),
-    )
-
-    def invoke(self, call, *, context, services):
-        (context.workspace / "never.ran").touch()
-        return ToolSuccess(call.tool_name, TextOutput("unexpected"))
+@tool(
+    name="never_run",
+    description="Must never execute after the preceding batch member is interrupted.",
+    args=JsonArguments(_EMPTY_SCHEMA),
+    effects=frozenset({ToolEffect.WRITE}),
+)
+def never_run(args, *, context, services):
+    (context.workspace / "never.ran").touch()
+    return ToolSuccess("never_run", TextOutput("unexpected"))
 
 
 def create_plugin(config):
-    return Plugin(tools=(StopProbe(), NeverRun()))
+    return Plugin(tools=(stop_probe, never_run))
 '''
 
 

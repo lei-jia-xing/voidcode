@@ -11,7 +11,6 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import ClassVar
 from uuid import uuid4
 
 from pydantic import Field
@@ -19,13 +18,12 @@ from pydantic import Field
 from voidcode.sdk import ui
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import (
-    CommandDefinition,
     CommandInvocation,
     CommandPresentation,
     CommandResult,
     ConfirmationRequest,
-    PydanticCommand,
     SlashEntry,
+    command,
 )
 from voidcode.sdk.services import ChildStatus, DescendantNode, PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -432,94 +430,90 @@ class _MonitorCancelArgs(Arguments):
     expected_run_id: str | None
 
 
-class MonitorCommand(PydanticCommand[_MonitorArgs]):
-    args_model = _MonitorArgs
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name=MONITOR_COMMAND,
-        description="Inspect running subagents and their recent activity.",
-        effects=frozenset({ToolEffect.READ}),
-        busy_gate=False,
-        entry=SlashEntry(path=("subagents", "monitor"), hint=""),
-        default_shortcut="alt+a",
-    )
-
-    def prepare_input(self, invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
-        return _render(invocation.arguments, services)
-
-    def invoke_args(self, args: _MonitorArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = args
-        try:
-            presentation = _render(invocation.arguments, services)
-        except (ValueError, PermissionError, RuntimeError) as exc:
-            return CommandResult(status="error", error=str(exc))
-        return CommandResult(status="ok", output="Subagent monitor", presentation=presentation)
+def _prepare_monitor_input(invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
+    return _render(invocation.arguments, services)
 
 
-class MonitorCancelCommand(PydanticCommand[_MonitorCancelArgs]):
-    args_model = _MonitorCancelArgs
+@command(
+    name=MONITOR_COMMAND,
+    description="Inspect running subagents and their recent activity.",
+    effects=frozenset({ToolEffect.READ}),
+    busy_gate=False,
+    entry=SlashEntry(path=("subagents", "monitor"), hint=""),
+    default_shortcut="alt+a",
+    args=_MonitorArgs,
+    prepare_input=_prepare_monitor_input,
+)
+def monitor_command(args: _MonitorArgs, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    _ = args
+    try:
+        presentation = _render(invocation.arguments, services)
+    except (ValueError, PermissionError, RuntimeError) as exc:
+        return CommandResult(status="error", error=str(exc))
+    return CommandResult(status="ok", output="Subagent monitor", presentation=presentation)
 
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name=MONITOR_CANCEL_COMMAND,
-        description="Subagent monitor",
-        effects=frozenset({ToolEffect.SESSION}),
-        busy_gate=False,
-        entry=None,
-    )
 
-    def invoke_args(self, args: _MonitorCancelArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = invocation
-        raw_target = args.target_session_id
-        expected = args.expected_run_id
-        if expected is not None and not expected:
-            return CommandResult(status="error", error=f"{MONITOR_CANCEL_COMMAND} expected_run_id must be a non-empty string or null")
-        try:
-            nodes = {node.session_id: node for node in services.list_descendants()}
-        except (ValueError, PermissionError, RuntimeError) as exc:
-            return CommandResult(status="error", error=str(exc))
-        node = nodes.get(raw_target)
-        if node is None:
-            return CommandResult(status="error", error=f"{MONITOR_CANCEL_COMMAND} unknown subagent: {raw_target} (not a descendant of this session)")
-        if node.run_id != expected:
-            return CommandResult(status="error", error=f"{MONITOR_CANCEL_COMMAND} target moved to a newer run; refresh and confirm again")
-        descendants = [child for child in nodes.values() if _is_below(child, raw_target, nodes)]
-        scope = [raw_target, *(child.session_id for child in descendants)]
-        if invocation.context.actor != "user":
-            request_id = uuid4().hex
-            names = ", ".join(_short(item) for item in scope[:6])
-            more = f" (+{len(scope) - 6} more)" if len(scope) > 6 else ""
-            return CommandResult(
-                status="pending_confirmation",
-                confirmation=ConfirmationRequest(
-                    request_id=request_id,
-                    owner="subagents",
-                    command_name=self.definition.name,
-                    arguments={"target_session_id": raw_target, "expected_run_id": expected},
-                    ui_type="confirmation",
-                    ui_data={
-                        "request_id": request_id,
-                        "message": (
-                            f"Cancel {_clean_text(node.label) if node.label else _short(raw_target)} and {len(descendants)} "
-                            f"descendant(s) ({names}{more})? Root and siblings are unaffected."
-                        ),
-                        "actions": ["allow", "deny"],
-                    },
-                ),
-            )
-        try:
-            receipt = services.cancel_descendant_subtree(raw_target, expected_run_id=expected, reason="subagent monitor cancellation")
-        except (ValueError, PermissionError, RuntimeError) as exc:
-            return CommandResult(status="error", error=str(exc))
-        accepted = len(receipt.cancelled) + len(receipt.disarmed_queued) + len(receipt.claimed_reserved)
-        newer = f"; {len(receipt.observed_newer_run)} moved to a newer run and were left running" if receipt.observed_newer_run else ""
-        if accepted:
-            output = (
-                f"Cancellation requested for {accepted} session(s) under {_short(raw_target)} "
-                f"({len(receipt.already_terminal)} already terminal{newer}). Watch the roster for the settled state."
-            )
-        else:
-            output = f"No live work under {_short(raw_target)} ({len(receipt.already_terminal)} already terminal{newer})."
-        return CommandResult(status="ok", output=output, data=receipt.as_payload())
+@command(
+    name=MONITOR_CANCEL_COMMAND,
+    description="Subagent monitor",
+    effects=frozenset({ToolEffect.SESSION}),
+    busy_gate=False,
+    entry=None,
+    args=_MonitorCancelArgs,
+)
+def monitor_cancel_command(args: _MonitorCancelArgs, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    _ = invocation
+    raw_target = args.target_session_id
+    expected = args.expected_run_id
+    if expected is not None and not expected:
+        return CommandResult(status="error", error=f"{MONITOR_CANCEL_COMMAND} expected_run_id must be a non-empty string or null")
+    try:
+        nodes = {node.session_id: node for node in services.list_descendants()}
+    except (ValueError, PermissionError, RuntimeError) as exc:
+        return CommandResult(status="error", error=str(exc))
+    node = nodes.get(raw_target)
+    if node is None:
+        return CommandResult(status="error", error=f"{MONITOR_CANCEL_COMMAND} unknown subagent: {raw_target} (not a descendant of this session)")
+    if node.run_id != expected:
+        return CommandResult(status="error", error=f"{MONITOR_CANCEL_COMMAND} target moved to a newer run; refresh and confirm again")
+    descendants = [child for child in nodes.values() if _is_below(child, raw_target, nodes)]
+    scope = [raw_target, *(child.session_id for child in descendants)]
+    if invocation.context.actor != "user":
+        request_id = uuid4().hex
+        names = ", ".join(_short(item) for item in scope[:6])
+        more = f" (+{len(scope) - 6} more)" if len(scope) > 6 else ""
+        return CommandResult(
+            status="pending_confirmation",
+            confirmation=ConfirmationRequest(
+                request_id=request_id,
+                owner="subagents",
+                command_name=MONITOR_CANCEL_COMMAND,
+                arguments={"target_session_id": raw_target, "expected_run_id": expected},
+                ui_type="confirmation",
+                ui_data={
+                    "request_id": request_id,
+                    "message": (
+                        f"Cancel {_clean_text(node.label) if node.label else _short(raw_target)} and {len(descendants)} "
+                        f"descendant(s) ({names}{more})? Root and siblings are unaffected."
+                    ),
+                    "actions": ["allow", "deny"],
+                },
+            ),
+        )
+    try:
+        receipt = services.cancel_descendant_subtree(raw_target, expected_run_id=expected, reason="subagent monitor cancellation")
+    except (ValueError, PermissionError, RuntimeError) as exc:
+        return CommandResult(status="error", error=str(exc))
+    accepted = len(receipt.cancelled) + len(receipt.disarmed_queued) + len(receipt.claimed_reserved)
+    newer = f"; {len(receipt.observed_newer_run)} moved to a newer run and were left running" if receipt.observed_newer_run else ""
+    if accepted:
+        output = (
+            f"Cancellation requested for {accepted} session(s) under {_short(raw_target)} "
+            f"({len(receipt.already_terminal)} already terminal{newer}). Watch the roster for the settled state."
+        )
+    else:
+        output = f"No live work under {_short(raw_target)} ({len(receipt.already_terminal)} already terminal{newer})."
+    return CommandResult(status="ok", output=output, data=receipt.as_payload())
 
 
 def _is_below(node: DescendantNode, root: str, nodes: Mapping[str, DescendantNode]) -> bool:
@@ -631,4 +625,4 @@ class SubagentStatusView:
         )
 
 
-__all__ = ["MONITOR_CANCEL_COMMAND", "MONITOR_COMMAND", "MonitorCancelCommand", "MonitorCommand", "SubagentStatusView"]
+__all__ = ["MONITOR_CANCEL_COMMAND", "MONITOR_COMMAND", "monitor_cancel_command", "monitor_command", "SubagentStatusView"]

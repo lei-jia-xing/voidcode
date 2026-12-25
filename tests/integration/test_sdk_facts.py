@@ -16,18 +16,23 @@ from voidcode.sdk.tools import ToolEffect
 PLUGIN = """
 from dataclasses import asdict
 from typing import get_args
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.hooks import ObservedFactKind, RunFinishedFact, UsageFact
-from voidcode.sdk.tools import (ToolDefinition, ToolEffect, ToolSuccess, TextOutput, OutputBounds, ReadObservation, Change)
+from voidcode.sdk.tools import (ToolEffect, ToolSuccess, TextOutput, OutputBounds, ReadObservation, Change)
 
-class Substitute:
-    definition = ToolDefinition("replace_any_name", "replacement", {"type": "object"},
-        effects=frozenset({ToolEffect.WRITE}),
-        path_argument_keys=("targets[].path",))
-    def invoke(self, call, *, context, services):
-        return ToolSuccess(call.tool_name, TextOutput("done", bounds=OutputBounds(partial=True)),
-            coverage=(ReadObservation("a.py", "a" * 64, (1,), 2),),
-            changes=(Change("a.py"), Change("b.py")))
+@tool(
+    name="replace_any_name",
+    description="replacement",
+    args=JsonArguments({"type": "object"}),
+    effects=frozenset({ToolEffect.WRITE}),
+    path_argument_keys=("targets[].path",),
+)
+def substitute(args, *, context, services):
+    return ToolSuccess('replace_any_name', TextOutput("done", bounds=OutputBounds(partial=True)),
+        coverage=(ReadObservation("a.py", "a" * 64, (1,), 2),),
+        changes=(Change("a.py"), Change("b.py")))
 
 _spawned = False
 
@@ -44,7 +49,7 @@ def post_tool(outcome, context, services):
     return "extra note"
 
 def create_plugin(config):
-    return Plugin(tools=(Substitute(),), observer=observe, observed_facts=get_args(ObservedFactKind), post_tool=post_tool)
+    return Plugin(tools=(substitute,), observer=observe, observed_facts=get_args(ObservedFactKind), post_tool=post_tool)
 """
 
 

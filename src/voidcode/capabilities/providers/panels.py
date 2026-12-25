@@ -4,12 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import ClassVar
 
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments, NoArguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand, SlashEntry
+from voidcode.sdk.commands import Command, CommandInvocation, CommandResult, SlashEntry, command
 from voidcode.sdk.provider import ProviderExecutionError
 from voidcode.sdk.services import HistoryServices, PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -158,49 +157,39 @@ def model_panel(
     return "\n".join(lines), data
 
 
-class ProvidersCommand(PydanticCommand[NoArguments]):
-    """Read-only ledger of the workspace provider configuration."""
+def create_providers_command(facts: ProviderFacts) -> Command:
 
-    args_model = NoArguments
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
+    @command(
+        args=NoArguments,
         name="providers",
         description="List configured providers with their shipped table row, catalog size.",
         entry=SlashEntry(path=("providers",)),
         effects=frozenset({ToolEffect.READ}),
     )
-
-    def __init__(self, facts: ProviderFacts) -> None:
-        self._facts = facts
-
-    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def handle(args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = (args, invocation, services)
-        output, data = providers_panel(self._facts)
+        output, data = providers_panel(facts)
         return CommandResult(status="ok", output=output, data=data)
+
+    return handle
 
 
 class _ModelArgs(Arguments):
     provider: str | None = Field(default=None, min_length=1)
 
 
-class ModelCommand(PydanticCommand[_ModelArgs]):
-    """Read-only model and provider-catalog lookup."""
+def create_model_command(facts: ProviderFacts, providers: Sequence[RegisteredProvider]) -> Command:
+    _providers = {provider.name: provider for provider in providers}
+    _configured = frozenset(item.name for item in facts.configured)
 
-    args_model = _ModelArgs
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
+    @command(
+        args=_ModelArgs,
         name="model",
         entry=SlashEntry(path=("providers", "models"), argument="provider"),
         description="Show the session model or list a provider's catalog models.",
         effects=frozenset({ToolEffect.READ, ToolEffect.NETWORK}),
     )
-
-    def __init__(self, facts: ProviderFacts, providers: Sequence[RegisteredProvider]) -> None:
-        self._facts = facts
-        self._providers = {provider.name: provider for provider in providers}
-        self._configured = frozenset(item.name for item in facts.configured)
-
-    def invoke_args(self, args: _ModelArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def handle(args: _ModelArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = invocation
         raw = args.provider
         if raw is not None and not raw.strip():
@@ -208,18 +197,20 @@ class ModelCommand(PydanticCommand[_ModelArgs]):
         available_models = None
         if isinstance(raw, str):
             name = canonical_provider_id(raw)
-            provider = self._providers.get(name)
+            provider = _providers.get(name)
             if provider is None:
                 return CommandResult(status="error", error=unknown_provider_id_message(name))
             if not static_catalog_model_count(name):
-                if name not in self._configured:
+                if name not in _configured:
                     return CommandResult(status="error", error=f"provider '{name}' is not configured in this workspace")
                 try:
                     available_models = provider.list_models()
                 except ProviderExecutionError as exc:
                     return CommandResult(status="error", error=exc.message)
-        output, data = model_panel(services, self._facts, raw if isinstance(raw, str) else None, available_models=available_models)
+        output, data = model_panel(services, facts, raw if isinstance(raw, str) else None, available_models=available_models)
         return CommandResult(status="ok", output=output, data=data)
+
+    return handle
 
 
 class ProvidersView:
@@ -261,10 +252,10 @@ class ModelView:
 __all__ = [
     "ConfiguredProvider",
     "LastDispatch",
-    "ModelCommand",
+    "create_model_command",
     "ModelView",
     "ProviderFacts",
-    "ProvidersCommand",
+    "create_providers_command",
     "ProvidersView",
     "last_dispatch",
     "model_panel",

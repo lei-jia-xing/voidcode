@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Literal
 
 from pydantic import Field
 
@@ -15,14 +15,14 @@ from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     OpaqueToolBody,
-    PydanticTool,
     TextOutput,
-    ToolDefinition,
+    Tool,
     ToolDiagnostics,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
+    tool,
 )
 
 from .diagnostics_ledger import DiagnosticsLedger
@@ -51,18 +51,8 @@ class _LspApplyArgs(Arguments):
     )
 
 
-class LspApplyTool(PydanticTool[_LspApplyArgs]):
+class _LspApplyHandler:
     """Apply one machine-executable LSP WorkspaceEdit with rollback, sync, and diagnostics."""
-
-    args_model = _LspApplyArgs
-
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="lsp_apply",
-        icon=Icon(glyph="λ"),
-        description="Atomically apply an LSP WorkspaceEdit with optional SHA-256 verification, LSP sync, and fresh diagnostics.",
-        effects=frozenset({ToolEffect.WRITE}),
-        deferred=True,
-    )
 
     def __init__(self, manager: LspManager, ledger: DiagnosticsLedger | None = None) -> None:
         self._manager = manager
@@ -108,7 +98,7 @@ class LspApplyTool(PydanticTool[_LspApplyArgs]):
             kind: Literal["stale_edit", "tool_input_mismatch"] = "stale_edit" if detail.startswith("stale_edit:") else "tool_input_mismatch"
             reason = "stale_edit" if kind == "stale_edit" else "invalid_arguments"
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name="lsp_apply",
                 error=detail,
                 diagnostics=ToolDiagnostics(kind=kind, summary=detail, details={"reason": reason}),
             )
@@ -158,11 +148,22 @@ class LspApplyTool(PydanticTool[_LspApplyArgs]):
         if application.files:
             body_payload["files"] = [item.as_payload() for item in application.files]
         return ToolSuccess(
-            tool_name=self.definition.name,
+            tool_name="lsp_apply",
             output=TextOutput("\n".join(summary_lines)),
             body=OpaqueToolBody(body_payload),
             changes=application.changes,
         )
 
     def __repr__(self) -> str:
-        return "<LspApplyTool plugin-owned>"
+        return "<_LspApplyHandler plugin-owned>"
+
+
+def create_lsp_apply_tool(manager: LspManager, ledger: DiagnosticsLedger | None = None) -> Tool:
+    return tool(
+        args=_LspApplyArgs,
+        name="lsp_apply",
+        icon=Icon(glyph="λ"),
+        description="Atomically apply an LSP WorkspaceEdit with optional SHA-256 verification, LSP sync, and fresh diagnostics.",
+        effects=frozenset({ToolEffect.WRITE}),
+        deferred=True,
+    )(_LspApplyHandler(manager, ledger).invoke_args)

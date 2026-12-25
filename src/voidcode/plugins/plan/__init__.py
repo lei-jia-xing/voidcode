@@ -7,16 +7,16 @@ from voidcode.sdk.plugin import Plugin, StateSchema, strict_plugin_config
 from .plan_plugin import (
     PLAN_STATE_SCHEMA,
     SCHEMA_VERSION,
-    PlanApproveCommand,
-    PlanCommand,
     PlanDraftView,
-    PlanListCommand,
-    PlanOffCommand,
     PlanStatusView,
-    PlanUseCommand,
     active_plan_query,
+    plan_approve,
+    plan_command,
     plan_context,
     plan_fact_observer,
+    plan_list,
+    plan_off,
+    plan_use,
     prepare_plan_deactivation,
     prepare_plan_fork,
 )
@@ -25,7 +25,7 @@ from .plan_plugin import (
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     strict_plugin_config(config, "plan")
     return Plugin(
-        commands=(PlanCommand(), PlanListCommand(), PlanUseCommand(), PlanApproveCommand(), PlanOffCommand()),
+        commands=(plan_command, plan_list, plan_use, plan_approve, plan_off),
         views=(PlanStatusView(), PlanDraftView()),
         queries=(active_plan_query(),),
         context=plan_context,

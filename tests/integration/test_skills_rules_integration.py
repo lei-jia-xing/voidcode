@@ -26,36 +26,38 @@ _TOUCH_PLUGIN_IMPL = '''
 
 from pathlib import Path
 
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolEffect, ToolSuccess
 
 
-class TouchFile:
-    definition = ToolDefinition(
-        name="touch_file",
-        description="Write the given workspace-relative path.",
-        input_schema={
+@tool(
+    name="touch_file",
+    description="Write the given workspace-relative path.",
+    args=JsonArguments(
+        {
             "type": "object",
             "properties": {"path": {"type": "string"}},
             "required": ["path"],
             "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.WRITE}),
-        path_argument_keys=("path",),
-        replay_policy="never",
-    )
-
-    def invoke(self, call, *, context, services):
-        target = Path(str(call.arguments.get("path", "")))
-        if not target.is_absolute():
-            target = context.require_workspace() / target
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("touched", encoding="utf-8")
-        return ToolSuccess(call.tool_name, TextOutput(f"touched {target.name}"))
+        }
+    ),
+    effects=frozenset({ToolEffect.WRITE}),
+    path_argument_keys=("path",),
+    replay_policy="never",
+)
+def touch_file(args, *, context, services):
+    target = Path(str(args.get("path", "")))
+    if not target.is_absolute():
+        target = context.require_workspace() / target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("touched", encoding="utf-8")
+    return ToolSuccess('touch_file', TextOutput(f"touched {target.name}"))
 
 
 def create_plugin(config):
-    return Plugin(tools=(TouchFile(),))
+    return Plugin(tools=(touch_file,))
 '''
 
 

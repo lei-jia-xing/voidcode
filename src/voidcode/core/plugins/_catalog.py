@@ -19,7 +19,7 @@ from typing import Final, get_args
 
 from jsonschema.protocols import Validator
 
-from voidcode.sdk.commands import CommandDescriptor, CommandInput, PrefixEntry, PydanticCommand
+from voidcode.sdk.commands import Command, CommandDescriptor, PrefixEntry
 from voidcode.sdk.foreground import ForegroundContext
 from voidcode.sdk.hooks import (
     ObservedFactKind,
@@ -33,6 +33,7 @@ from voidcode.sdk.provider import (
 )
 from voidcode.sdk.result_schema import schema_validator
 from voidcode.sdk.tools import (
+    Tool,
     ToolEffect,
 )
 
@@ -248,6 +249,8 @@ class PluginCatalog(PluginState):
         self._plugins[plugin_id] = plugin_instance
 
         for tool in plugin_instance.tools:
+            if not isinstance(tool, Tool):
+                raise ValueError(f"Plugin {plugin_id} returned a tool without a registered handler")
             definition = tool.definition
             name = definition.name
             if name in RESERVED_TOOL_NAMES:
@@ -261,15 +264,15 @@ class PluginCatalog(PluginState):
             self._tool_sources[plugin_id] = plugin_instance.tool_source
 
         for command in plugin_instance.commands:
+            if not isinstance(command, Command):
+                raise ValueError(f"Plugin {plugin_id} returned a command without a registered handler")
             definition = command.definition
             name = definition.name
             if name in RESERVED_COMMAND_NAMES or any(name.startswith(prefix) for prefix in RESERVED_COMMAND_PREFIXES):
                 raise ValueError(f"Command '{name}' in plugin {plugin_id} is a reserved command name or prefix")
             if name in self._commands:
                 raise ValueError(f"Plugin {plugin_id} registers duplicate command name: {name}")
-            if isinstance(command, PydanticCommand) and definition.argument_schema:
-                raise ValueError(f"Plugin {plugin_id} command {name} must use args_model as its only argument schema")
-            if isinstance(command, CommandInput):
+            if command.prepare_input is not None:
                 _check_arity(command.prepare_input, 2, f"Plugin {plugin_id} command {name} input preparation")
             self._commands[name] = (command, plugin_id)
 
@@ -383,17 +386,16 @@ class PluginCatalog(PluginState):
                 if previous is not None:
                     raise ValueError(f"Prefix {entry.prefix!r} is claimed by commands {previous!r} and {definition.name!r}")
                 prefix_claims[entry.prefix] = definition.name
-            schema = command.argument_schema() if isinstance(command, PydanticCommand) else definition.argument_schema
             descriptors.append(
                 CommandDescriptor(
                     name=definition.name,
                     owner=plugin_id,
                     description=definition.description,
-                    argument_schema=schema,
+                    argument_schema=definition.argument_schema,
                     effects=tuple(sorted(definition.effects, key=lambda effect: effect.value)),
                     busy_gate=definition.busy_gate,
                     entry=entry,
-                    has_input=isinstance(command, CommandInput),
+                    has_input=command.prepare_input is not None,
                     default_shortcut=definition.default_shortcut,
                 )
             )

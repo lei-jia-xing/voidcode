@@ -13,7 +13,8 @@ from threading import Event
 from typing import Protocol, runtime_checkable
 
 from voidcode.capabilities.exec.process_reader import read_process_resource
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult
+from voidcode.sdk import JsonArguments, command, tool
+from voidcode.sdk.commands import CommandInvocation, CommandResult
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.resources import (
@@ -24,7 +25,7 @@ from voidcode.sdk.resources import (
     ResourceReadRequest,
 )
 from voidcode.sdk.services import PluginServices, ProcessHandle, ProcessServices
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolEffect, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolEffect, ToolFailure, ToolResult, ToolSuccess
 
 
 @runtime_checkable
@@ -92,92 +93,89 @@ def _wait_response(services: ProcessServices, process_id: str, identity: int) ->
     return False
 
 
-class StartService:
-    def __init__(self) -> None:
-        self.definition = ToolDefinition(
-            name="resource_service_start",
-            description="Start the managed LSP service used by the resource-read cancellation fixture.",
-            input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-            effects=frozenset({ToolEffect.SPAWN, ToolEffect.WRITE}),
-        )
-
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        record = context.workspace / "resource-reader-lsp.jsonl"
-        handle = services.spawn_service_process([sys.executable, "-u", str(_LSP_FIXTURE), "--record", str(record)])
-        request = {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {"rootUri": "file:///", "capabilities": {}},
-        }
-        services.write_process(handle.process_id, _frame(request))
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            page = services.read_process_output(handle.process_id, stream="stdout", offset=0, limit=65536)
-            if _has_response(page.data, 1):
-                return ToolSuccess(
-                    call.tool_name,
-                    TextOutput(json.dumps({"process_id": handle.process_id, "pid": handle.pid})),
-                )
-            if not page.running:
-                break
-            time.sleep(0.01)
-        return ToolFailure(call.tool_name, "managed LSP fixture did not answer initialize")
+@tool(
+    name="resource_service_start",
+    description="Start the managed LSP service used by the resource-read cancellation fixture.",
+    args=JsonArguments({"type": "object", "properties": {}, "additionalProperties": False}),
+    effects=frozenset({ToolEffect.SPAWN, ToolEffect.WRITE}),
+)
+def start_service(args: Mapping[str, object], *, context: ToolContext, services: PluginServices) -> ToolResult:
+    record = context.workspace / "resource-reader-lsp.jsonl"
+    handle = services.spawn_service_process([sys.executable, "-u", str(_LSP_FIXTURE), "--record", str(record)])
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"rootUri": "file:///", "capabilities": {}},
+    }
+    services.write_process(handle.process_id, _frame(request))
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        page = services.read_process_output(handle.process_id, stream="stdout", offset=0, limit=65536)
+        if _has_response(page.data, 1):
+            return ToolSuccess(
+                "resource_service_start",
+                TextOutput(json.dumps({"process_id": handle.process_id, "pid": handle.pid})),
+            )
+        if not page.running:
+            break
+        time.sleep(0.01)
+    return ToolFailure("resource_service_start", "managed LSP fixture did not answer initialize")
 
 
-class FinishService:
-    definition = CommandDefinition(
-        name="resource_service_finish",
-        description="Prove the managed service can still answer and exit after a resource read is cancelled.",
-        argument_schema={
+@command(
+    name="resource_service_finish",
+    description="Prove the managed service can still answer and exit after a resource read is cancelled.",
+    args=JsonArguments(
+        {
             "type": "object",
             "properties": {"process_id": {"type": "string"}},
             "required": ["process_id"],
             "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.READ, ToolEffect.WRITE}),
-        busy_gate=False,
-    )
+        }
+    ),
+    effects=frozenset({ToolEffect.READ, ToolEffect.WRITE}),
+    busy_gate=False,
+)
+def finish_service(args: Mapping[str, object], *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    process_id = str(args["process_id"])
+    try:
+        services.write_process(
+            process_id,
+            _frame(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "textDocument/hover",
+                    "params": {
+                        "textDocument": {"uri": "file:///resource-cancel.txt"},
+                        "position": {"line": 0, "character": 0},
+                    },
+                }
+            ),
+        )
+        if not _wait_response(services, process_id, 2):
+            return CommandResult(status="error", error="managed LSP service did not answer hover after the cancelled read")
+        services.write_process(process_id, _frame({"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": {}}))
+        if not _wait_response(services, process_id, 3):
+            return CommandResult(status="error", error="managed LSP service did not answer shutdown")
+        services.write_process(process_id, _frame({"jsonrpc": "2.0", "method": "exit", "params": {}}))
+    except Exception as exc:
+        return CommandResult(status="error", error=f"managed LSP service continuation failed: {type(exc).__name__}: {exc}")
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        process_id = str(invocation.arguments["process_id"])
-        try:
-            services.write_process(
-                process_id,
-                _frame(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 2,
-                        "method": "textDocument/hover",
-                        "params": {
-                            "textDocument": {"uri": "file:///resource-cancel.txt"},
-                            "position": {"line": 0, "character": 0},
-                        },
-                    }
-                ),
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        handle = _find_handle(services, process_id)
+        if handle is None:
+            return CommandResult(status="error", error="managed LSP service disappeared before exit status was observed")
+        if not handle.running:
+            return CommandResult(
+                status="ok",
+                output="managed LSP service responded and exited",
+                data={"hover_response": True, "shutdown_response": True, "running": False, "exit_code": handle.exit_code},
             )
-            if not _wait_response(services, process_id, 2):
-                return CommandResult(status="error", error="managed LSP service did not answer hover after the cancelled read")
-            services.write_process(process_id, _frame({"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": {}}))
-            if not _wait_response(services, process_id, 3):
-                return CommandResult(status="error", error="managed LSP service did not answer shutdown")
-            services.write_process(process_id, _frame({"jsonrpc": "2.0", "method": "exit", "params": {}}))
-        except Exception as exc:
-            return CommandResult(status="error", error=f"managed LSP service continuation failed: {type(exc).__name__}: {exc}")
-
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            handle = _find_handle(services, process_id)
-            if handle is None:
-                return CommandResult(status="error", error="managed LSP service disappeared before exit status was observed")
-            if not handle.running:
-                return CommandResult(
-                    status="ok",
-                    output="managed LSP service responded and exited",
-                    data={"hover_response": True, "shutdown_response": True, "running": False, "exit_code": handle.exit_code},
-                )
-            time.sleep(0.01)
-        return CommandResult(status="error", error="managed LSP service did not exit after shutdown/exit")
+        time.sleep(0.01)
+    return CommandResult(status="error", error="managed LSP service did not exit after shutdown/exit")
 
 
 def _make_gated_process_read(gate: _ResourceReadCancelGate):
@@ -209,7 +207,7 @@ def create_plugin(config: Mapping[str, object]) -> Plugin:
     del config
     gate = _load_gate()
     return Plugin(
-        tools=(StartService(),),
-        commands=(FinishService(),),
+        tools=(start_service,),
+        commands=(finish_service,),
         resource_readers=(ResourceReader("safetyproc", _make_gated_process_read(gate), detail="Read a job log by byte.", byte_paging=True),),
     )

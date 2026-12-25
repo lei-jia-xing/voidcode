@@ -24,9 +24,9 @@ from voidcode.capabilities.network import PinnedPublicTransport
 from voidcode.config import dumps_toml
 from voidcode.core.coverage import project_tool_result
 from voidcode.plugins.web import create_plugin
-from voidcode.plugins.web.web_fetch import FETCH_MAX_BYTES, WebFetchResultBody, WebFetchTool
+from voidcode.plugins.web.web_fetch import FETCH_MAX_BYTES, WebFetchResultBody
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.tools import EmptyOutput, TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.tools import EmptyOutput, TextOutput, Tool, ToolCall, ToolFailure, ToolResult, ToolSuccess
 
 _HTML = (
     '<html><head><title>Smoke</title></head><body><h1>Hello fetch</h1><p>Local <a href="/other">link</a>.</p><script>alert(1)</script></body></html>'
@@ -65,8 +65,8 @@ class _AbortSignal:
         self.reason = reason if value else None
 
 
-def _tool() -> WebFetchTool:
-    return cast(WebFetchTool, {tool.definition.name: tool for tool in create_plugin({}).tools}["web_fetch"])
+def _tool() -> Tool:
+    return cast(Tool, {tool.definition.name: tool for tool in create_plugin({}).tools}["web_fetch"])
 
 
 def _mock_transport(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]) -> None:

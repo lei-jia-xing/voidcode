@@ -21,7 +21,7 @@ from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.png import rgb_png
 from voidcode.plugins.mcp import _mcp_config
 from voidcode.plugins.mcp.mcp_manager import DisabledMcpManager, ManagedMcpManager
-from voidcode.plugins.mcp.resource_tools import McpListResourcesTool, McpListResourceTemplatesTool, McpReadResourceTool
+from voidcode.plugins.mcp.resource_tools import mcp_list_resource_templates_tool, mcp_list_resources_tool, mcp_read_resource_tool
 from voidcode.plugins.mcp.types import (
     McpBlobResourceContents,
     McpCallError,
@@ -523,9 +523,10 @@ class ResourceManager(DisabledMcpManager):
 
 def _invoke(tmp_path: Path, manager: McpManager, arguments: dict[str, object]) -> tuple[ToolResult, Services]:
     services = Services()
-    tool_type = McpReadResourceTool if "uri" in arguments else McpListResourcesTool
-    result = tool_type(manager=manager).invoke(
-        ToolCall(tool_type.definition.name, arguments),
+    tool_factory = mcp_read_resource_tool if "uri" in arguments else mcp_list_resources_tool
+    registered = tool_factory(manager=manager)
+    result = registered.invoke(
+        ToolCall(registered.definition.name, arguments),
         context=ToolContext(workspace=tmp_path, session_id="s", run_id="r", invocation_id="i", revision_id="v", actor="model"),
         services=services,
     )
@@ -711,6 +712,7 @@ def test_tool_resource_pre_send_failure_is_confirmed(tmp_path: Path) -> None:
 
 
 def test_mcp_resource_tools_omit_write_while_preserving_execute_and_network() -> None:
-    for tool_type in (McpListResourcesTool, McpListResourceTemplatesTool, McpReadResourceTool):
-        assert tool_type.definition.effects == frozenset({ToolEffect.READ, ToolEffect.NETWORK, ToolEffect.EXECUTE})
-        assert tool_type.definition.replay_policy == "never"
+    for tool_factory in (mcp_list_resources_tool, mcp_list_resource_templates_tool, mcp_read_resource_tool):
+        registered = tool_factory(manager=ResourceManager())
+        assert registered.definition.effects == frozenset({ToolEffect.READ, ToolEffect.NETWORK, ToolEffect.EXECUTE})
+        assert registered.definition.replay_policy == "never"

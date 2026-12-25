@@ -1,11 +1,10 @@
-"""Tests for plugin-author SDK ergonomics: AbortSignal, UTF-8 output bounds, paging, config & PydanticTool."""
+"""Tests for plugin-author SDK ergonomics: AbortSignal, UTF-8 output bounds, paging, config & typed registration."""
 
 from __future__ import annotations
 
 import threading
 from collections.abc import Mapping
 from concurrent.futures import CancelledError
-from typing import ClassVar
 
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -17,7 +16,6 @@ from voidcode.sdk import (
     Arguments,
     PluginServices,
     ProviderAbortSignal,
-    PydanticTool,
     ResourceEnumEntry,
     ResourceEnumRequest,
     ResourceReader,
@@ -43,6 +41,7 @@ from voidcode.sdk import (
     render_text_window_page,
     search_page,
     subscribe_abort,
+    tool,
     wait_for_abort,
 )
 from voidcode.sdk._text import fuzzy_rank, truncate_utf8
@@ -250,23 +249,15 @@ def test_parse_plugin_config_and_pydantic_tool_auto_schema() -> None:
     class _EchoArgs(Arguments):
         message: str = Field(min_length=1)
 
-    class _EchoTool(PydanticTool[_EchoArgs]):
-        args_model = _EchoArgs
-        definition: ClassVar[ToolDefinition] = ToolDefinition(
-            name="echo_demo",
-            description="Echo a message.",
-            effects=frozenset({ToolEffect.READ}),
-        )
+    @tool(name="echo_demo", description="Echo a message.", args=_EchoArgs, effects={ToolEffect.READ})
+    def echo(args: _EchoArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        del context, services
+        return ToolSuccess("echo_demo", TextOutput(args.message))
 
-        def invoke_args(self, args: _EchoArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-            del context, services
-            return ToolSuccess(self.definition.name, TextOutput(args.message))
-
-    assert _EchoTool.definition.input_schema["type"] == "object"
-    properties = _EchoTool.definition.input_schema["properties"]
+    assert echo.definition.input_schema["type"] == "object"
+    properties = echo.definition.input_schema["properties"]
     assert isinstance(properties, Mapping) and "message" in properties
-    tool = _EchoTool()
-    res = tool.invoke(ToolCall("echo_demo", {"message": "hi"}), context=make_tool_context(), services=FakeServices())
+    res = echo.invoke(ToolCall("echo_demo", {"message": "hi"}), context=make_tool_context(), services=FakeServices())
     assert isinstance(res, ToolSuccess)
     assert isinstance(res.output, TextOutput)
     assert res.output.text == "hi"

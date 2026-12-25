@@ -6,11 +6,11 @@ from functools import partial
 from voidcode.sdk.plugin import Plugin, StateSchema
 
 from .commands import (
-    TodoAddCommand,
-    TodoClearCommand,
-    TodoEditCommand,
-    TodoStatusCommand,
-    TodoUpdateCommand,
+    todo_add_command,
+    todo_clear_command,
+    todo_edit_command,
+    todo_status_command,
+    todo_update_command,
 )
 from .context import (
     prepare_todo_deactivation,
@@ -25,14 +25,14 @@ from .models import TODO_STATUSES
 from .observer import todo_observer
 from .reminders import parse_todo_config
 from .state import SCHEMA_VERSION
-from .tool import TodoTool
+from .tool import todo_tool
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     reminders = parse_todo_config(config)
     return Plugin(
-        tools=(TodoTool(),),
-        commands=(TodoStatusCommand(), TodoClearCommand(), TodoAddCommand(), TodoEditCommand(), TodoUpdateCommand()),
+        tools=(todo_tool,),
+        commands=(todo_status_command, todo_clear_command, todo_add_command, todo_edit_command, todo_update_command),
         context=todo_context,
         observer=partial(todo_observer, config=reminders),
         observed_facts=("run_requested", "invocation_finished", "run_finished"),

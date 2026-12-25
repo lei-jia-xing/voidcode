@@ -7,10 +7,11 @@ from pathlib import Path
 
 from evals import EvalLedger, run_edit_oracle_bench
 from evals.__main__ import main as evals_main
-from evals._edit_arms import ApplyPatchTool, TagEditTool, TaggedReadTool
+from evals._edit_arms import apply_patch_tool, tag_edit_tool, tagged_read_tool
 from evals.edit_bench import ALL_EDIT_ARMS
 from tests.fixtures.fake_services import FakeServices
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolSuccess
 
 
@@ -58,7 +59,7 @@ def test_snapshot_tag_rejects_stale_tag_and_leaves_file_untouched(tmp_path: Path
     target.write_bytes(original)
     wrong_tag = "0000" if _tag(original) != "0000" else "FFFF"
 
-    result = TagEditTool().invoke(
+    result = tag_edit_tool.invoke(
         ToolCall(tool_name="tag_edit", arguments={"input": f"[app.py#{wrong_tag}]\nPUT 1.=1:\n+a = 99\n"}),
         context=_context(tmp_path),
         services=FakeServices(),
@@ -80,7 +81,7 @@ def test_snapshot_tag_trailing_whitespace_tolerance_and_preservation(tmp_path: P
     target.write_bytes(original)
     tag = _tag(original)
 
-    read_res = TaggedReadTool().invoke(
+    read_res = tagged_read_tool.invoke(
         ToolCall(tool_name="tagged_read", arguments={"path": "ws.ts"}),
         context=_context(tmp_path),
         services=FakeServices(),
@@ -91,7 +92,7 @@ def test_snapshot_tag_trailing_whitespace_tolerance_and_preservation(tmp_path: P
 
     # Trailing spaces/tabs on header and directive lines are tolerated; `+...   ` preserves trailing spaces on content.
     edit_input = f"[ws.ts#{tag.lower()}]   \t\nPUT 1.=1:  \n+export const A = 'new';  \nPUT 2.=2:\t\n+export const B = 2;\n"
-    edit_res = TagEditTool().invoke(
+    edit_res = tag_edit_tool.invoke(
         ToolCall(tool_name="tag_edit", arguments={"input": edit_input}),
         context=_context(tmp_path),
         services=FakeServices(),
@@ -108,7 +109,7 @@ def test_snapshot_tag_preserves_crlf_and_bom_and_supports_insert_cut(tmp_path: P
     target.write_bytes(original)
     tag = _tag(original)
 
-    read_res = TaggedReadTool().invoke(
+    read_res = tagged_read_tool.invoke(
         ToolCall(tool_name="tagged_read", arguments={"path": "bom.py"}),
         context=_context(tmp_path),
         services=FakeServices(),
@@ -118,7 +119,7 @@ def test_snapshot_tag_preserves_crlf_and_bom_and_supports_insert_cut(tmp_path: P
     assert read_res.output.text == f"[bom.py#{tag}]\n1: line1\n2: line2\n3: line3"
 
     edit_input = f"[bom.py#{tag}]\nPUT <1:\n+header\nCUT 2.=2\nPUT >3:\n+footer\n"
-    edit_res = TagEditTool().invoke(
+    edit_res = tag_edit_tool.invoke(
         ToolCall(tool_name="tag_edit", arguments={"input": edit_input}),
         context=_context(tmp_path),
         services=FakeServices(),
@@ -136,7 +137,7 @@ def test_snapshot_tag_atomic_preflight_across_multiple_files(tmp_path: Path) -> 
     f2.write_bytes(b2)
     bad_tag = "DEAD" if _tag(b2) != "DEAD" else "BEEF"
 
-    res = TagEditTool().invoke(
+    res = tag_edit_tool.invoke(
         ToolCall(
             tool_name="tag_edit",
             arguments={"input": f"[one.py#{_tag(b1)}]\nPUT 1.=1:\n+x = 10\n[two.py#{bad_tag}]\nPUT 1.=1:\n+y = 20\n"},
@@ -150,7 +151,7 @@ def test_snapshot_tag_atomic_preflight_across_multiple_files(tmp_path: Path) -> 
 
 
 def test_apply_patch_schema_uses_single_string_param() -> None:
-    schema = ApplyPatchTool().argument_schema()
+    schema = json_wire_object(apply_patch_tool.definition.input_schema)
     assert schema["required"] == ["patch"]
     assert schema["properties"]["patch"]["type"] == "string"
 
@@ -173,7 +174,7 @@ def test_apply_patch_multi_hunk_preflight_failure_leaves_file_untouched_and_show
         " LINE_6 = 6\n"
         "*** End Patch\n"
     )
-    res = ApplyPatchTool().invoke(
+    res = apply_patch_tool.invoke(
         ToolCall(tool_name="apply_patch", arguments={"patch": patch}),
         context=_context(tmp_path),
         services=FakeServices(),
@@ -200,7 +201,7 @@ def test_apply_patch_multi_file_atomic_failure_and_ambiguous_rejection(tmp_path:
     f2.write_bytes(b2)
 
     patch = "*** Begin Patch\n*** Update File: a.py\n@@\n-A = 1\n+A = 2\n*** Update File: b.py\n@@\n-    return 1\n+    return 2\n*** End Patch\n"
-    res = ApplyPatchTool().invoke(
+    res = apply_patch_tool.invoke(
         ToolCall(tool_name="apply_patch", arguments={"patch": patch}),
         context=_context(tmp_path),
         services=FakeServices(),
@@ -219,7 +220,7 @@ def test_apply_patch_preserves_crlf_and_bom_and_returns_diff(tmp_path: Path) -> 
     target.write_bytes(original)
 
     patch = "*** Begin Patch\n*** Update File: win.ts\n@@\n const A = 1;\n-const B = 2;\n+const B = 42;\n*** End Patch\n"
-    res = ApplyPatchTool().invoke(
+    res = apply_patch_tool.invoke(
         ToolCall(tool_name="apply_patch", arguments={"patch": patch}),
         context=_context(tmp_path),
         services=FakeServices(),

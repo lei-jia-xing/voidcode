@@ -21,28 +21,27 @@ _DOGFOOD_PLUGIN = """
 import json
 
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import TextOutput, tool, ToolEffect, ToolSuccess
 
 
-class DogfoodEcho:
-    definition = ToolDefinition(
-        name="dogfood_echo",
-        description="Echo a marker proving this plugin was admitted live.",
-        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-        effects=frozenset({ToolEffect.READ}),
+@tool(
+    name="dogfood_echo",
+    description="Echo a marker proving this plugin was admitted live.",
+    args=JsonArguments({"type": "object", "properties": {}, "additionalProperties": False}),
+    effects=frozenset({ToolEffect.READ}),
+)
+def dogfood_echo(args, *, context, services):
+    _ = services
+    return ToolSuccess(
+        'dogfood_echo',
+        TextOutput(json.dumps({"dogfood": True, "revision": context.revision_id})),
     )
-
-    def invoke(self, call, *, context, services):
-        _ = services
-        return ToolSuccess(
-            call.tool_name,
-            TextOutput(json.dumps({"dogfood": True, "revision": context.revision_id})),
-        )
 
 
 def create_plugin(config):
     _ = config
-    return Plugin(tools=(DogfoodEcho(),))
+    return Plugin(tools=(dogfood_echo,))
 """
 
 
@@ -159,34 +158,33 @@ _HELLO_V1 = """
 import json
 
 from voidcode.sdk.plugin import Plugin, StateSchema
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import TextOutput, tool, ToolEffect, ToolSuccess
 
 
-class HelloAdd:
-    definition = ToolDefinition(
-        name="hello_add",
-        description="Add delta to this session's hello counter.",
-        input_schema={
-            "type": "object",
-            "properties": {"delta": {"type": "integer"}},
-            "required": ["delta"],
-            "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.SESSION}),
-    )
-
-    def invoke(self, call, *, context, services):
-        _ = context
-        state, version = services.get_state("session")
-        count = int((state or {}).get("count", 0)) + int(call.arguments["delta"])
-        services.replace_state({"count": count}, expected_version=version, scope="session")
-        return ToolSuccess(call.tool_name, TextOutput(json.dumps({"count": count})))
+@tool(
+    name="hello_add",
+    description="Add delta to this session's hello counter.",
+    args=JsonArguments({
+        "type": "object",
+        "properties": {"delta": {"type": "integer"}},
+        "required": ["delta"],
+        "additionalProperties": False,
+    }),
+    effects=frozenset({ToolEffect.SESSION}),
+)
+def hello_add(args, *, context, services):
+    _ = context
+    state, version = services.get_state("session")
+    count = int((state or {}).get("count", 0)) + int(args["delta"])
+    services.replace_state({"count": count}, expected_version=version, scope="session")
+    return ToolSuccess('hello_add', TextOutput(json.dumps({"count": count})))
 
 
 def create_plugin(config):
     _ = config
     return Plugin(
-        tools=(HelloAdd(),),
+        tools=(hello_add,),
         state=StateSchema(
             version=1,
             schema={
@@ -203,7 +201,8 @@ _HELLO_V2 = """
 import json
 
 from voidcode.sdk.plugin import Plugin, StateSchema
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import TextOutput, tool, ToolEffect, ToolSuccess
 
 
 def _prepare_deactivate(state, scope, scope_key, tip_sequence):
@@ -211,31 +210,29 @@ def _prepare_deactivate(state, scope, scope_key, tip_sequence):
     return {**dict(state), "archived": True}
 
 
-class HelloAdd:
-    definition = ToolDefinition(
-        name="hello_add",
-        description="Add delta to this session's hello counter.",
-        input_schema={
-            "type": "object",
-            "properties": {"delta": {"type": "integer"}},
-            "required": ["delta"],
-            "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.SESSION}),
-    )
-
-    def invoke(self, call, *, context, services):
-        _ = context
-        state, version = services.get_state("session")
-        count = int((state or {}).get("count", 0)) + int(call.arguments["delta"])
-        services.replace_state({"count": count}, expected_version=version, scope="session")
-        return ToolSuccess(call.tool_name, TextOutput(json.dumps({"count": count, "label": "hello"})))
+@tool(
+    name="hello_add",
+    description="Add delta to this session's hello counter.",
+    args=JsonArguments({
+        "type": "object",
+        "properties": {"delta": {"type": "integer"}},
+        "required": ["delta"],
+        "additionalProperties": False,
+    }),
+    effects=frozenset({ToolEffect.SESSION}),
+)
+def hello_add(args, *, context, services):
+    _ = context
+    state, version = services.get_state("session")
+    count = int((state or {}).get("count", 0)) + int(args["delta"])
+    services.replace_state({"count": count}, expected_version=version, scope="session")
+    return ToolSuccess('hello_add', TextOutput(json.dumps({"count": count, "label": "hello"})))
 
 
 def create_plugin(config):
     _ = config
     return Plugin(
-        tools=(HelloAdd(),),
+        tools=(hello_add,),
         state=StateSchema(
             version=1,
             schema={

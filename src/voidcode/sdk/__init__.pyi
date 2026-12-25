@@ -3,6 +3,8 @@
 from . import ui as ui
 from .arguments import (
     Arguments as Arguments,
+    JsonArguments as JsonArguments,
+    ModelArguments as ModelArguments,
     NoArguments as NoArguments,
     validation_error_message as validation_error_message,
 )
@@ -96,12 +98,12 @@ from .codec import (
 )
 from .commands import (
     Command as Command,
+    command as command,
     CommandCatalog as CommandCatalog,
     PluginCatalogEntry as PluginCatalogEntry,
     CommandDefinition as CommandDefinition,
     CommandDescriptor as CommandDescriptor,
     CommandEntry as CommandEntry,
-    CommandInput as CommandInput,
     CommandInputSnapshot as CommandInputSnapshot,
     CommandInvocation as CommandInvocation,
     CommandPresentation as CommandPresentation,
@@ -109,7 +111,6 @@ from .commands import (
     ConfirmationRequest as ConfirmationRequest,
     ConfirmationUIType as ConfirmationUIType,
     PrefixEntry as PrefixEntry,
-    PydanticCommand as PydanticCommand,
     SlashEntry as SlashEntry,
 )
 from .foreground import (
@@ -330,12 +331,12 @@ from .tools import (
     MediaPart as MediaPart,
     OpaqueToolBody as OpaqueToolBody,
     OutputBounds as OutputBounds,
-    PydanticTool as PydanticTool,
     ReadObservation as ReadObservation,
     TablePart as TablePart,
     TextOutput as TextOutput,
     TextPart as TextPart,
     Tool as Tool,
+    tool as tool,
     ToolBody as ToolBody,
     ToolCall as ToolCall,
     ToolDefinition as ToolDefinition,

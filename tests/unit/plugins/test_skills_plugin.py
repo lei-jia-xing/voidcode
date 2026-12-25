@@ -17,8 +17,8 @@ from voidcode.plugins.skills.catalog import (
     loaded_skill_names,
 )
 from voidcode.plugins.skills.commands import (
-    SkillsCommand,
-    SkillShowCommand,
+    create_skill_show_command,
+    create_skills_command,
 )
 from voidcode.plugins.skills.config import (
     DEFAULT_SKILL_SEARCH_PATHS,
@@ -132,13 +132,13 @@ def test_discovery_is_recursive_sorted_and_isolates_duplicate_names(tmp_path: Pa
     assert "<skill_diagnostics>" in contribution.content
     assert "alpha (duplicate 1)" in contribution.content
 
-    listed = SkillsCommand(SkillsConfig(enabled=True)).invoke(CommandInvocation(_context(tmp_path), "skills"), FakeServices())
+    listed = create_skills_command(SkillsConfig(enabled=True)).invoke(CommandInvocation(_context(tmp_path), "skills"), FakeServices())
     assert listed.status == "ok"
     assert "[broken] alpha (duplicate 1)" in str(listed.output)
     options = as_sequence(_presentation(listed).data["options"], what="options")
     assert len({as_mapping(option, what="option")["id"] for option in options}) == len(options)
 
-    shown = SkillShowCommand(SkillsConfig(enabled=True)).invoke(
+    shown = create_skill_show_command(SkillsConfig(enabled=True)).invoke(
         CommandInvocation(_context(tmp_path), "skills.show", {"name": "alpha (duplicate 1)"}),
         FakeServices(),
     )
@@ -394,7 +394,7 @@ def test_skills_command_lists_enabled_state_and_reports_absence(tmp_path: Path) 
     _write_skill(tmp_path, name="beta", description="b", body="B")
     config = SkillsConfig(enabled=True, rules=(SkillEnableRule(name="beta", enabled=False),))
     invocation = CommandInvocation(context=_context(tmp_path), name="skills", arguments={})
-    res = SkillsCommand(config).invoke(invocation, FakeServices())
+    res = create_skills_command(config).invoke(invocation, FakeServices())
     assert res.status == "ok"
     assert res.output == (
         f"- [enabled] alpha — a ({tmp_path / '.voidcode/skills/alpha/SKILL.md'})\n"
@@ -402,19 +402,21 @@ def test_skills_command_lists_enabled_state_and_reports_absence(tmp_path: Path) 
     )
     assert [as_mapping(row, what="skill")["name"] for row in as_sequence(_data(res)["skills"], what="skills")] == ["alpha", "beta"]
 
-    disabled = SkillsCommand(SkillsConfig()).invoke(invocation, FakeServices())
+    disabled = create_skills_command(SkillsConfig()).invoke(invocation, FakeServices())
     assert disabled.output == "Skills are disabled."
     assert disabled.data == {"enabled": False, "skills": ()}
 
     empty_workspace = tmp_path / "empty"
     empty_workspace.mkdir()
     empty_invocation = CommandInvocation(context=_context(empty_workspace), name="skills", arguments={})
-    empty = SkillsCommand(SkillsConfig(enabled=True)).invoke(empty_invocation, FakeServices())
+    empty = create_skills_command(SkillsConfig(enabled=True)).invoke(empty_invocation, FakeServices())
     assert empty.output == "No skills discovered."
 
-    filtered = SkillsCommand(config).invoke(CommandInvocation(context=_context(tmp_path), name="skills", arguments={"query": "bet"}), FakeServices())
+    filtered = create_skills_command(config).invoke(
+        CommandInvocation(context=_context(tmp_path), name="skills", arguments={"query": "bet"}), FakeServices()
+    )
     assert [as_mapping(row, what="skill")["name"] for row in as_sequence(_data(filtered)["skills"], what="skills")] == ["beta"]
-    paged = SkillsCommand(config).invoke(
+    paged = create_skills_command(config).invoke(
         CommandInvocation(context=_context(tmp_path), name="skills", arguments={"page": 2, "page_size": 1}),
         FakeServices(),
     )
@@ -480,34 +482,34 @@ def test_catalog_escapes_skill_metadata_in_xml(tmp_path: Path) -> None:
 def test_skill_browser_selects_disabled_metadata_and_pages_unicode_without_loss(tmp_path: Path) -> None:
     import json
 
-    from voidcode.plugins.skills.commands import SkillShowCommand
+    from voidcode.plugins.skills.commands import create_skill_show_command
     from voidcode.sdk.views import ChoicesViewData, MarkdownViewData, choices_dispatch
 
     body = "技能🙂" * 4000
     _write_skill(tmp_path, name="long", description="Long guide", body=body)
     config = SkillsConfig(enabled=True, rules=(SkillEnableRule(name="long", enabled=False),))
     context = _context(tmp_path)
-    listed = SkillsCommand(config).invoke(CommandInvocation(context, "skills"), FakeServices())
+    listed = create_skills_command(config).invoke(CommandInvocation(context, "skills"), FakeServices())
     action, arguments = choices_dispatch(ChoicesViewData.from_payload(_presentation(listed).data), "long")
     assert action == "skills.show"
-    result = SkillShowCommand(config).invoke(CommandInvocation(context, action, {**arguments, "limit": 500}), FakeServices())
+    result = create_skill_show_command(config).invoke(CommandInvocation(context, action, {**arguments, "limit": 500}), FakeServices())
     assert result.status == "ok" and _data(result)["enabled"] is False
     detail = MarkdownViewData.from_payload(_presentation(result).data)
     assert "Status: disabled" in detail.content and "SKILL.md" in detail.content
     next_page = next(action for action in detail.actions if action.label == "Next page")
     assert next_page.arguments["offset"] == 500
-    second = SkillShowCommand(config).invoke(CommandInvocation(context, next_page.action, next_page.arguments), FakeServices())
+    second = create_skill_show_command(config).invoke(CommandInvocation(context, next_page.action, next_page.arguments), FakeServices())
     assert _data(second)["offset"] == 500 and _data(second)["next_offset"] == 1000
     assert "Previous page" in [action.label for action in MarkdownViewData.from_payload(_presentation(second).data).actions]
     assert len(json.dumps(result.as_payload(), ensure_ascii=False).encode()) < 64 * 1024
 
 
 def test_skill_browser_reports_empty_disabled_and_bad_offsets(tmp_path: Path) -> None:
-    from voidcode.plugins.skills.commands import SkillShowCommand
+    from voidcode.plugins.skills.commands import create_skill_show_command
 
     context = _context(tmp_path)
-    assert _presentation(SkillsCommand(SkillsConfig()).invoke(CommandInvocation(context, "skills"), FakeServices())).view_type == "notice"
-    command = SkillShowCommand(SkillsConfig(enabled=True))
+    assert _presentation(create_skills_command(SkillsConfig()).invoke(CommandInvocation(context, "skills"), FakeServices())).view_type == "notice"
+    command = create_skill_show_command(SkillsConfig(enabled=True))
     assert command.prepare_input(CommandInvocation(context, "skills.show"), FakeServices()).view_type == "notice"
     _write_skill(tmp_path, name="tiny", description="Tiny", body="hello")
     result = command.invoke(CommandInvocation(context, "skills.show", {"name": "tiny", "offset": 999}), FakeServices())
@@ -519,11 +521,11 @@ def test_skill_browser_reports_empty_disabled_and_bad_offsets(tmp_path: Path) ->
 
 
 def test_skill_browser_adapts_emoji_pages_to_serialized_view_limit(tmp_path: Path) -> None:
-    from voidcode.plugins.skills.commands import SkillShowCommand
+    from voidcode.plugins.skills.commands import create_skill_show_command
     from voidcode.sdk.views import MarkdownViewData
 
     _write_skill(tmp_path, name="emoji", description="Guide", body="🙂" * 9000)
-    command = SkillShowCommand(SkillsConfig(enabled=True))
+    command = create_skill_show_command(SkillsConfig(enabled=True))
     arguments = {"name": "emoji", "limit": 6000}
     offset = 0
     while True:
@@ -579,16 +581,18 @@ def test_malformed_entries_are_isolated(tmp_path: Path, folder: str, contents: b
     assert "<skill_diagnostics>" in contribution.content
     assert registry.failures[0].name in contribution.content
 
-    listed = SkillsCommand(SkillsConfig(enabled=True)).invoke(CommandInvocation(_context(tmp_path), "skills"), FakeServices())
+    listed = create_skills_command(SkillsConfig(enabled=True)).invoke(CommandInvocation(_context(tmp_path), "skills"), FakeServices())
     assert listed.status == "ok"
     assert "[broken]" in str(listed.output)
     assert "fix " in str(listed.output)
 
-    selector = SkillShowCommand(SkillsConfig(enabled=True)).prepare_input(CommandInvocation(_context(tmp_path), "skills.show"), FakeServices())
+    selector = create_skill_show_command(SkillsConfig(enabled=True)).prepare_input(
+        CommandInvocation(_context(tmp_path), "skills.show"), FakeServices()
+    )
     options = as_sequence(at_path(selector.data, "fields", 0, "options"), what="options")
     assert any(as_mapping(option, what="option")["id"] == registry.failures[0].name for option in options)
 
-    broken = SkillShowCommand(SkillsConfig(enabled=True)).invoke(
+    broken = create_skill_show_command(SkillsConfig(enabled=True)).invoke(
         CommandInvocation(_context(tmp_path), "skills.show", {"name": registry.failures[0].name}),
         FakeServices(),
     )
@@ -822,5 +826,5 @@ def test_duplicate_entries_reached_through_overlapping_roots_load_once(tmp_path:
 
 def test_skills_command_keeps_healthy_output_shape(tmp_path: Path) -> None:
     _write_skill(tmp_path, name="alpha", description="a", body="A")
-    result = SkillsCommand(SkillsConfig(enabled=True)).invoke(CommandInvocation(_context(tmp_path), "skills"), FakeServices())
+    result = create_skills_command(SkillsConfig(enabled=True)).invoke(CommandInvocation(_context(tmp_path), "skills"), FakeServices())
     assert result.output == f"- [enabled] alpha — a ({tmp_path / '.voidcode/skills/alpha/SKILL.md'})"

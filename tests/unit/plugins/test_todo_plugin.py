@@ -17,8 +17,8 @@ from voidcode.capabilities.plugin_state import MAX_STATE_WRITE_ATTEMPTS
 from voidcode.plugins.todo import create_plugin
 from voidcode.plugins.todo import limits as todo_limits
 from voidcode.plugins.todo.commands import (
-    TodoClearCommand,
-    TodoStatusCommand,
+    todo_clear_command,
+    todo_status_command,
 )
 from voidcode.plugins.todo.context import todo_context
 from voidcode.plugins.todo.limits import MAX_TODO_COMMAND_OUTPUT_BYTES
@@ -52,7 +52,7 @@ from voidcode.plugins.todo.state import (
     TodoState,
     _store,
 )
-from voidcode.plugins.todo.tool import TodoTool
+from voidcode.plugins.todo.tool import todo_tool
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult
 from voidcode.sdk.hooks import InvocationFinishedFact, RunFinishedFact, RunRequestedFact, RunStatus, RunTrigger, StopCause
 from voidcode.sdk.invocation import ToolContext
@@ -94,7 +94,7 @@ def _call(arguments: Mapping[str, object], *, name: str = "todo") -> ToolCall:
 
 
 def _invoke(services: FakeServices, tmp_path: Path, arguments: Mapping[str, object]):
-    return TodoTool().invoke(_call(arguments), context=_context(tmp_path), services=services)
+    return todo_tool.invoke(_call(arguments), context=_context(tmp_path), services=services)
 
 
 def _policy(**overrides: object) -> dict[str, object]:
@@ -313,7 +313,7 @@ def test_targeted_ops_require_an_explicit_target(tmp_path: Path) -> None:
         assert "requires a task or phase target" in result.error
     assert [task["status"] for phase in _stored(services).phases for task in phase["tasks"]] == ["in_progress"]
 
-    schema = TodoTool.definition.input_schema
+    schema = todo_tool.definition.input_schema
     Draft202012Validator.check_schema(json_wire_object(schema))
     start_phase = _invoke(services, tmp_path, {"op": "start", "phase": "Tasks"})
     assert isinstance(start_phase, ToolFailure)
@@ -495,7 +495,7 @@ def test_task_ids_are_stored_stable_and_repeated_wording_does_not_collide(tmp_pa
     assert ids_after == ids, "status changes must not change task identity"
     from voidcode.sdk.views import MarkdownViewData
 
-    status = TodoStatusCommand().invoke(CommandInvocation(_context(tmp_path), "todo", {}), services)
+    status = todo_status_command.invoke(CommandInvocation(_context(tmp_path), "todo", {}), services)
     detail = MarkdownViewData.from_payload(_presentation(status).data)
     labels = [action.label for action in detail.actions if action.action == "todo.edit"]
     assert len(labels) == len(set(labels)) == 2
@@ -557,7 +557,7 @@ def test_resetting_ops_and_clear_cancel_this_owners_queued_nudges(tmp_path: Path
     _invoke(services, tmp_path, {"op": "rm", "phase": "Tasks"})
     assert services.cancelled_continuations == [None]
 
-    TodoClearCommand().invoke(CommandInvocation(_context(tmp_path), "todo.clear", {}), services)
+    todo_clear_command.invoke(CommandInvocation(_context(tmp_path), "todo.clear", {}), services)
     assert services.cancelled_continuations == [None, None]
 
 
@@ -643,14 +643,14 @@ def test_status_command_renders_table_and_data(tmp_path: Path) -> None:
     _invoke(services, tmp_path, {"op": "init", "items": ["one", "two"]})
     _invoke(services, tmp_path, {"op": "block", "task": "two", "reason": "waiting"})
     invocation = CommandInvocation(context=_context(tmp_path), name="todo", arguments={})
-    res = TodoStatusCommand().invoke(invocation, services)
+    res = todo_status_command.invoke(invocation, services)
     assert res.status == "ok"
     assert res.output == "Tasks:\n- [in_progress] one\n- [blocked] two — waiting"
     assert res.data is not None
     assert as_mapping(at_path(res.data, "summary"))["total"] == 2
     assert as_mapping(res.data)["revision"] == 2
 
-    empty = TodoStatusCommand().invoke(invocation, FakeServices())
+    empty = todo_status_command.invoke(invocation, FakeServices())
     assert empty.output == "Todo list is empty."
 
 
@@ -658,14 +658,14 @@ def test_clear_command_is_explicit_and_idempotent(tmp_path: Path) -> None:
     services = FakeServices()
     _invoke(services, tmp_path, {"op": "init", "items": ["one"]})
     invocation = CommandInvocation(context=_context(tmp_path), name="todo.clear", arguments={})
-    cleared = TodoClearCommand().invoke(invocation, services)
+    cleared = todo_clear_command.invoke(invocation, services)
     assert cleared.status == "ok"
     assert cleared.output == "Todo list cleared."
     assert cleared.data == {"cleared": True}
     assert _stored(services).phases == ()
     assert services.staged_events[-1][0] == "todo_cleared"
 
-    again = TodoClearCommand().invoke(invocation, services)
+    again = todo_clear_command.invoke(invocation, services)
     assert again.output == "No todo list to clear."
     assert again.data == {"cleared": False}
 
@@ -1209,15 +1209,16 @@ def test_unknown_effect_is_not_silently_discarded_as_read_only(tmp_path: Path) -
 
 def test_todo_interactive_add_edit_update_preserves_invariants_and_rejects_stale_editor(tmp_path: Path) -> None:
     from voidcode.plugins.todo.commands import (
-        TodoAddCommand,
-        TodoEditCommand,
-        TodoUpdateCommand,
+        todo_add_command,
+        todo_edit_command,
+        todo_update_command,
     )
     from voidcode.sdk.views import FormViewData, MarkdownViewData, validate_form_submission
 
     services = FakeServices()
     context = _context(tmp_path)
-    add = TodoAddCommand()
+    add = todo_add_command
+    assert add.prepare_input is not None
     form = FormViewData.from_payload(add.prepare_input(CommandInvocation(context, "todo.add"), services).data)
     assert form.arguments == {"expected_revision": 0}
     assert "expected_revision" not in [field.name for field in form.fields]
@@ -1230,23 +1231,23 @@ def test_todo_interactive_add_edit_update_preserves_invariants_and_rejects_stale
     list_view = MarkdownViewData.from_payload(_presentation(created).data)
     edit_action = next(action for action in list_view.actions if action.label == "Edit: one")
     assert len(str(edit_action.arguments["task_id"])) == 32
-    editor = TodoEditCommand().invoke(CommandInvocation(context, edit_action.action, edit_action.arguments), services)
+    editor = todo_edit_command.invoke(CommandInvocation(context, edit_action.action, edit_action.arguments), services)
     assert editor.status == "ok"
     edit_form = FormViewData.from_payload(_presentation(editor).data)
     update_args = validate_form_submission(edit_form, {**edit_form.initial_values, "op": "done"})
-    updated = TodoUpdateCommand().invoke(CommandInvocation(context, "todo.update", update_args), services)
+    updated = todo_update_command.invoke(CommandInvocation(context, "todo.update", update_args), services)
     assert updated.status == "ok"
     assert [task["status"] for task in _stored(services).phases[0]["tasks"]] == ["completed", "in_progress"]
     before = services.get_state()
-    stale = TodoUpdateCommand().invoke(CommandInvocation(context, "todo.update", update_args), services)
+    stale = todo_update_command.invoke(CommandInvocation(context, "todo.update", update_args), services)
     assert stale.status == "error"
     assert services.get_state() == before
 
 
 def test_todo_interactive_update_uses_stable_id_for_duplicate_content(tmp_path: Path) -> None:
     from voidcode.plugins.todo.commands import (
-        TodoEditCommand,
-        TodoUpdateCommand,
+        todo_edit_command,
+        todo_update_command,
     )
     from voidcode.sdk.views import FormViewData, validate_form_submission
 
@@ -1254,12 +1255,12 @@ def test_todo_interactive_update_uses_stable_id_for_duplicate_content(tmp_path: 
     _invoke(services, tmp_path, {"op": "init", "list": [{"phase": "A", "items": ["same"]}, {"phase": "B", "items": ["same"]}]})
     ids = _task_ids(services)
     context = _context(tmp_path)
-    editor = TodoEditCommand().invoke(CommandInvocation(context, "todo.edit", {"task_id": ids[1]}), services)
+    editor = todo_edit_command.invoke(CommandInvocation(context, "todo.edit", {"task_id": ids[1]}), services)
     assert editor.status == "ok"
     form = FormViewData.from_payload(_presentation(editor).data)
     update_args = validate_form_submission(form, {**form.initial_values, "op": "done", "content": "renamed"})
 
-    updated = TodoUpdateCommand().invoke(CommandInvocation(context, "todo.update", update_args), services)
+    updated = todo_update_command.invoke(CommandInvocation(context, "todo.update", update_args), services)
 
     assert updated.status == "ok"
     phases = _stored(services).phases
@@ -1283,7 +1284,7 @@ def test_clear_command_retries_and_reports_state_conflicts(tmp_path: Path, monke
         return original(state, expected_version, scope=scope, owner=owner)
 
     monkeypatch.setattr(services, "replace_state", churn.__get__(services, FakeServices))
-    result = TodoClearCommand().invoke(CommandInvocation(_context(tmp_path), "todo.clear", {}), services)
+    result = todo_clear_command.invoke(CommandInvocation(_context(tmp_path), "todo.clear", {}), services)
 
     assert result.status == "ok"
     assert _stored(services).phases == ()
@@ -1293,7 +1294,7 @@ def test_clear_command_retries_and_reports_state_conflicts(tmp_path: Path, monke
     events = list(services.staged_events)
     cancellations = list(services.cancelled_continuations)
     conflicts["remaining"] = MAX_STATE_WRITE_ATTEMPTS
-    failed = TodoClearCommand().invoke(CommandInvocation(_context(tmp_path), "todo.clear", {}), services)
+    failed = todo_clear_command.invoke(CommandInvocation(_context(tmp_path), "todo.clear", {}), services)
     assert failed.status == "error"
     assert services.get_state()[0] == before[0]
     assert services.staged_events == events
@@ -1307,7 +1308,7 @@ def test_todo_presentation_is_paged_and_keeps_large_task_ids_bounded(tmp_path: P
     services = FakeServices()
     _invoke(services, tmp_path, {"op": "init", "items": [f"{index}: " + "任务" * 300 for index in range(25)]})
     context = _context(tmp_path)
-    result = TodoStatusCommand().invoke(CommandInvocation(context, "todo"), services)
+    result = todo_status_command.invoke(CommandInvocation(context, "todo"), services)
     detail = MarkdownViewData.from_payload(_presentation(result).data)
     assert len([action for action in detail.actions if action.action == "todo.edit"]) == 10
     assert "of 25" in detail.content
@@ -1317,7 +1318,7 @@ def test_todo_presentation_is_paged_and_keeps_large_task_ids_bounded(tmp_path: P
     page = _payload_tasks(result.data)
     assert len(page) == 10
     assert str(page[0]["content"]).startswith("0:")
-    second = TodoStatusCommand().invoke(CommandInvocation(context, "todo", {"offset": 10, "limit": 10}), services)
+    second = todo_status_command.invoke(CommandInvocation(context, "todo", {"offset": 10, "limit": 10}), services)
     assert second.data is not None
     second_page = _payload_tasks(second.data)
     assert len(second_page) == 10
@@ -1334,7 +1335,7 @@ def test_todo_browser_emoji_pages_and_end_navigation(tmp_path: Path) -> None:
     arguments = {}
     seen = []
     while True:
-        result = TodoStatusCommand().invoke(CommandInvocation(_context(tmp_path), "todo", arguments), services)
+        result = todo_status_command.invoke(CommandInvocation(_context(tmp_path), "todo", arguments), services)
         detail = MarkdownViewData.from_payload(_presentation(result).data)
         seen.extend(action.arguments["task_id"] for action in detail.actions if action.action == "todo.edit")
         next_page = next((action for action in detail.actions if action.label == "Next tasks"), None)
@@ -1342,7 +1343,7 @@ def test_todo_browser_emoji_pages_and_end_navigation(tmp_path: Path) -> None:
             break
         arguments = dict(next_page.arguments)
     assert len(seen) == len(set(seen)) == 25
-    end = TodoStatusCommand().invoke(CommandInvocation(_context(tmp_path), "todo", {"offset": 25}), services)
+    end = todo_status_command.invoke(CommandInvocation(_context(tmp_path), "todo", {"offset": 25}), services)
     previous = next(action for action in MarkdownViewData.from_payload(_presentation(end).data).actions if action.label == "Previous tasks")
     previous_offset = previous.arguments["offset"]
     assert isinstance(previous_offset, int)
@@ -1350,8 +1351,8 @@ def test_todo_browser_emoji_pages_and_end_navigation(tmp_path: Path) -> None:
 
 
 def test_todo_manual_omits_phantom_task_id_and_documents_edit() -> None:
-    manual = TodoTool.definition.manual or ""
+    manual = todo_tool.definition.manual or ""
     assert "task_id" not in manual
-    props = as_mapping(TodoTool.definition.input_schema["properties"])
+    props = as_mapping(todo_tool.definition.input_schema["properties"])
     assert "edit" in str(as_mapping(props["task"])["description"])
     assert "edit" in str(as_mapping(props["phase"])["description"])

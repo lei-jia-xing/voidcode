@@ -12,42 +12,44 @@ from voidcode.sdk.commands import CommandInputSnapshot, SlashEntry
 from voidcode.sdk.views import FormViewData, validate_form_submission
 
 _SOURCE = """
-from voidcode.sdk.commands import CommandDefinition, CommandPresentation, CommandResult, SlashEntry
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command, CommandPresentation, CommandResult, SlashEntry
 from voidcode.sdk.plugin import Plugin, StateSchema
 
-class Pick:
-    definition = CommandDefinition(name="pick", description="Pick target", entry=SlashEntry(argument="target"),
-        argument_schema={"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"], "additionalProperties": False})
-    def prepare_input(self, invocation, services):
-        return CommandPresentation(title="Pick target", view_type="form", data={"action": "pick", "fields": [
-            {"name": "target", "label": "Target", "options": [{"id": "workspace", "label": invocation.context.require_workspace().name}]}]})
-    def invoke(self, invocation, services):
-        _, version = services.get_state()
-        services.replace_state({"target": invocation.arguments["target"]}, expected_version=version)
-        return CommandResult(status="ok", output=invocation.arguments["target"])
+def prepare_pick(invocation, services):
+    return CommandPresentation(title="Pick target", view_type="form", data={"action": "pick", "fields": [
+        {"name": "target", "label": "Target", "options": [{"id": "workspace", "label": invocation.context.require_workspace().name}]}]})
 
-class Mutating(Pick):
-    definition = CommandDefinition(name="mutating", description="Invalid preparation")
-    def prepare_input(self, invocation, services):
-        _, version = services.get_state()
-        services.replace_state({"bad": True}, expected_version=version)
-        raise AssertionError("read-only services permitted state mutation")
+def prepare_mutating(invocation, services):
+    _, version = services.get_state()
+    services.replace_state({"bad": True}, expected_version=version)
+    raise AssertionError("read-only services permitted state mutation")
 
-class Wrong(Pick):
-    definition = CommandDefinition(name="wrong", description="Wrong target")
+def prepare_malformed(invocation, services):
+    return {"view_type": "form"}
 
-class Malformed(Pick):
-    definition = CommandDefinition(name="malformed", description="Malformed data")
-    def prepare_input(self, invocation, services):
-        return {"view_type": "form"}
+def pick_handler(args, *, invocation, services):
+    _, version = services.get_state()
+    services.replace_state({"target": args["target"]}, expected_version=version)
+    return CommandResult(status="ok", output=args["target"])
 
-class Plain:
-    definition = CommandDefinition(name="plain", description="No preparation")
-    def invoke(self, invocation, services):
-        return CommandResult(status="ok")
+@command(name="plain", description="No preparation", args=JsonArguments({"type": "object"}))
+def plain(args, *, invocation, services):
+    return CommandResult(status="ok")
+
+pick = command(
+    name="pick", description="Pick target", entry=SlashEntry(argument="target"), prepare_input=prepare_pick,
+    args=JsonArguments({"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"], "additionalProperties": False}),
+)(pick_handler)
+mutating = command(name="mutating", description="Invalid preparation", args=JsonArguments({"type": "object"}),
+    prepare_input=prepare_mutating)(pick_handler)
+wrong = command(name="wrong", description="Wrong target", args=JsonArguments({"type": "object"}),
+    prepare_input=prepare_pick)(pick_handler)
+malformed = command(name="malformed", description="Malformed data", args=JsonArguments({"type": "object"}),
+    prepare_input=prepare_malformed)(pick_handler)
 
 def create_plugin(config):
-    return Plugin(commands=(Pick(), Mutating(), Wrong(), Malformed(), Plain()), state=StateSchema(version=1))
+    return Plugin(commands=(pick, mutating, wrong, malformed, plain), state=StateSchema(version=1))
 """
 
 
@@ -115,22 +117,22 @@ def test_admission_rejects_a_non_string_entry_argument(tmp_path: Path) -> None:
     source.mkdir()
     (source / "__init__.py").write_text(
         """
-from voidcode.sdk.commands import CommandDefinition, CommandResult, SlashEntry
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command, CommandResult, SlashEntry
 from voidcode.sdk.plugin import Plugin, StateSchema
 
-class InvalidBinding:
-    definition = CommandDefinition(
-        name="invalid_binding",
-        description="Invalid text binding",
-        argument_schema={"type": "object", "properties": {"count": {"type": "integer"}}},
-        entry=SlashEntry(argument="count"),
-    )
+@command(
+    name="invalid_binding",
+    description="Invalid text binding",
+    args=JsonArguments({"type": "object", "properties": {"count": {"type": "integer"}}}),
+    entry=SlashEntry(argument="count"),
+)
+def invalid_binding(args, *, invocation, services):
+    return CommandResult(status="ok")
 
-    def invoke(self, invocation, services):
-        return CommandResult(status="ok")
 
 def create_plugin(config):
-    return Plugin(commands=(InvalidBinding(),), state=StateSchema(version=1))
+    return Plugin(commands=(invalid_binding,), state=StateSchema(version=1))
 """,
         encoding="utf-8",
     )

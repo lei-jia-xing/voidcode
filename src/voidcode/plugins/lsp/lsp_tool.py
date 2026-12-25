@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from functools import cached_property
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from pydantic import Field
 
@@ -17,16 +17,15 @@ from voidcode.sdk.services import ArtifactServices, PluginServices
 from voidcode.sdk.tools import (
     OpaqueToolBody,
     OutputBounds,
-    PydanticTool,
     TextOutput,
-    ToolDefinition,
+    Tool,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
+    tool,
 )
 
-from .apply_tool import LspApplyTool
 from .lsp_manager import LspManager, LspRequest
 from .lsp_types import LspDocumentState, LspRequester, LspRequestError, LspResponse
 from .rendering import (
@@ -42,9 +41,8 @@ if TYPE_CHECKING:
     from cattrs import Converter
 
 __all__ = [
-    "LspApplyTool",
     "LspOperation",
-    "LspTool",
+    "create_lsp_tool",
     "LspToolOperation",
 ]
 
@@ -100,19 +98,8 @@ class _LspArgs(Arguments):
     limit: int = Field(default=50, ge=1, le=50, description="Maximum results to render per page.")
 
 
-class LspTool(PydanticTool[_LspArgs]):
-    """Filesystem-nonmutating adapter over the plugin-owned LSP manager; this class also owns the invocation schema/effects."""
-
-    args_model = _LspArgs
-
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="lsp",
-        icon=Icon(glyph="λ"),
-        description="LSP client for basic code intelligence lookups.",
-        effects=frozenset({ToolEffect.READ}),
-        path_argument_keys=("path",),
-        deferred=True,
-    )
+class _LspHandler:
+    """Filesystem-nonmutating handler over the plugin-owned LSP manager."""
 
     def __init__(self, manager: LspManager) -> None:
         self._manager = manager
@@ -150,7 +137,7 @@ class LspTool(PydanticTool[_LspArgs]):
             raise ValueError(f"LSP protocol error: {exc}") from exc
 
     def _request_failure(self, exc: ValueError) -> ToolFailure:
-        return ToolFailure(tool_name=self.definition.name, error=str(exc))
+        return ToolFailure(tool_name="lsp", error=str(exc))
 
     def invoke_args(self, args: _LspArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         workspace = context.require_workspace()
@@ -407,7 +394,7 @@ class LspTool(PydanticTool[_LspArgs]):
         )
         body_payload.update(edit_metadata)
         return ToolSuccess(
-            tool_name=self.definition.name,
+            tool_name="lsp",
             output=TextOutput(
                 output_text,
                 bounds=OutputBounds(
@@ -421,4 +408,16 @@ class LspTool(PydanticTool[_LspArgs]):
         )
 
     def __repr__(self) -> str:
-        return "<LspTool plugin-owned>"
+        return "<_LspHandler plugin-owned>"
+
+
+def create_lsp_tool(manager: LspManager) -> Tool:
+    return tool(
+        args=_LspArgs,
+        name="lsp",
+        icon=Icon(glyph="λ"),
+        description="LSP client for basic code intelligence lookups.",
+        effects=frozenset({ToolEffect.READ}),
+        path_argument_keys=("path",),
+        deferred=True,
+    )(_LspHandler(manager).invoke_args)
