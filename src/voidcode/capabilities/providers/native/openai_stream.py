@@ -54,7 +54,6 @@ def stream_turn_events(
     """
     provider_name = request.provider_name or default_provider_name
     model_name = request.model_name or "unknown"
-    stream = open_event_stream(transport, payload, timeout_seconds=timeout_seconds)
     latest_usage: ProviderTokenUsage | None = None
     metadata: dict[str, object] = {}
     done_reason = "unknown"
@@ -64,7 +63,7 @@ def stream_turn_events(
     accumulators: dict[int, ToolAccumulator] = {}
     reverse = tool_name_maps(request)[1]
     for raw_chunk in iter_stream_with_timeout(
-        stream,
+        lambda: open_event_stream(transport, payload, timeout_seconds=timeout_seconds),
         timeout_seconds=timeout_seconds,
         provider_name=provider_name,
         model_name=model_name,
