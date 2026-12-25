@@ -78,3 +78,48 @@ def test_form_unicode_and_multiline_navigation_keeps_exact_draft() -> None:
     screen = "\n".join(Text.from_ansi(row).plain for row in form.render_rows(30, max_rows=12))
     assert "\\x1b" in screen
     assert form.values["text"] == "\x1bx\nfirst\nsecond\n你"
+
+
+def test_ask_answer_editors_keep_unicode_carets_and_missing_values_distinct() -> None:
+    from voidcode.sdk._ask_models import AskRequest
+    from voidcode.tui.view_forms import InteractiveAsk
+    from voidcode.tui.view_outcomes import AskAnswered
+
+    ask = InteractiveAsk(
+        AskRequest(
+            request_id="req-1",
+            session_id="s1",
+            revision_id="rev-1",
+            owner="ask",
+            title="Clarify",
+            questions=(
+                FormField(name="explanation", label="Explanation", field_type="multiline"),
+                FormField(name="optional", label="Optional", required=False),
+            ),
+            context=(),
+            media=(),
+            timeout_ms=None,
+        )
+    )
+    ask.handle_key(Key("paste", text="a\u0301x\n你好"))
+    ask.handle_key(Key("home"))
+    ask.handle_key(Key("up"))
+    ask.handle_key(Key("delete"))
+    assert ask.values["explanation"] == "x\n你好"
+    ask.handle_key(Key("end"))
+    ask.handle_key(Key("enter"))
+    ask.handle_key(Key("paste", text="first\nsecond"))
+    ask.handle_key(Key("down"))
+    ask.handle_key(Key("end"))
+    ask.handle_key(Key("backspace"))
+    assert ask.values["explanation"] == "x\nfirst\nsecond\n你"
+    ask.handle_key(Key("tab"))
+    ask.handle_key(Key("left"))
+    ask.handle_key(Key("backspace"))
+    assert "optional" not in ask.values
+    ask.handle_key(Key("shift+tab"))
+    screen = "\n".join(Text.from_ansi(row).plain for row in ask.render_rows(30, max_rows=12))
+    assert "你▏" in screen and "Ctrl+S submit" in screen
+    answer = ask.handle_key(Key("ctrl+s"))
+    assert isinstance(answer, AskAnswered)
+    assert answer.values == {"explanation": "x\nfirst\nsecond\n你"}
