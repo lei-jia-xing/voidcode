@@ -420,6 +420,11 @@ class Core(
         self.ensure_open()
         return self.store.search_sessions(str(self.workspace), query, limit=limit, include_archived=include_archived)
 
+    def resolve_session(self, reference: str, *, include_archived: bool = True) -> SessionRow:
+        self.ensure_open()
+        target = self.store.resolve_session_reference(str(self.workspace), reference, include_archived=include_archived)
+        return self.session_row(target)
+
     def session_row(self, session_id: str) -> SessionRow:
         self.ensure_open()
         row = self.store.session_row(session_id)

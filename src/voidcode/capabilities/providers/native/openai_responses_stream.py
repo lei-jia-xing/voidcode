@@ -218,7 +218,6 @@ def _drive_responses_stream(
 ) -> Generator[ProviderStreamEvent, None, ProviderTurnResult | None]:
     provider_name = request.provider_name or default_provider_name
     model_name = request.model_name or "unknown"
-    stream = open_event_stream(transport, payload, timeout_seconds=timeout_seconds)
     reverse = tool_name_maps(request)[1]
     calls: dict[int, _FunctionCall] = {}
     text_parts: list[str] = []
@@ -227,7 +226,7 @@ def _drive_responses_stream(
     terminal_result: ProviderTurnResult | None = None
 
     for raw_event in iter_stream_with_timeout(
-        stream,
+        lambda: open_event_stream(transport, payload, timeout_seconds=timeout_seconds),
         timeout_seconds=timeout_seconds,
         provider_name=provider_name,
         model_name=model_name,

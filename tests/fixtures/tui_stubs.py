@@ -214,6 +214,9 @@ class StubClient:
     def list_followups(self, session_id: str) -> FollowupListReceipt:
         return FollowupListReceipt(session_id=session_id, revision_id=self.revision_id, followups=())
 
+    def resolve_session(self, reference: str, *, include_archived: bool = True) -> SessionRow:
+        return self.get_session(reference)
+
     def get_session(self, session_id: str) -> SessionRow:
         return SessionRow(
             session_id=session_id,

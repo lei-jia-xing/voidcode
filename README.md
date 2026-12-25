@@ -110,6 +110,8 @@ In a source checkout without the console script installed, use `uv run python -m
 | `voidcode doctor [--plugins]` | Diagnose workspace configuration, state, credentials and sandbox availability offline. Add `--plugins` to check enabled plugin dependencies. |
 | `voidcode completions <bash\|zsh\|fish>` | Generate shell completion scripts from the declarative CLI schema. |
 
+A headless `run --ephemeral` uses temporary state that is removed on exit. Parked approvals or asks and exhausted budgets cannot be resumed, even with `--quiet`; use a persistent run when you need that recovery path. Ephemeral JSON and terminal JSONL results include `state_retained: false`.
+
 ### In-session commands
 
 Every client dispatches commands from the admitted catalog. `entry` declares a slash path, a punctuation prefix, or no public text route (`entry=None`); empty slash paths derive tokens by splitting dots, so `mcp.prompts` appears as `/mcp prompts`. RPC invocation keeps the canonical command ID. CLI `voidcode rpc invoke` first accepts an exact ID (including commands with `entry=None`), then resolves a quoted public slash path; ambiguous aliases are refused.

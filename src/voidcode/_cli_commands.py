@@ -98,46 +98,11 @@ def _resolve_session_ref(
     include_archived: bool = True,
 ) -> str:
     """Resolve ``latest`` or an unambiguous session-ID prefix within ``workspace``."""
-    from .core.storage import DATABASE_FILENAME, inspect_database
+    from .core.storage import DATABASE_FILENAME
+    from .core.storage.session_queries import inspect_session_reference
 
-    cleaned = ref.strip()
-    if not cleaned:
-        raise ValueError("session identifier must not be empty")
     database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
-    if not database.is_file():
-        if cleaned == "latest":
-            raise ValueError("no session found in this workspace")
-        return cleaned
-
-    ws = str(workspace)
-    with inspect_database(database) as connection:
-        if cleaned == "latest":
-            sql = "SELECT session_id FROM sessions WHERE workspace = ?"
-            if not include_archived:
-                sql += " AND archived_at IS NULL"
-            sql += " ORDER BY updated_at DESC, rowid DESC LIMIT 1"
-            row = connection.execute(sql, (ws,)).fetchone()
-            if row is None:
-                raise ValueError("no active session found in this workspace")
-            return str(row[0])
-
-        exact = connection.execute("SELECT session_id FROM sessions WHERE session_id = ?", (cleaned,)).fetchone()
-        if exact is not None:
-            return str(exact[0])
-
-        escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        sql = "SELECT session_id FROM sessions WHERE workspace = ? AND session_id LIKE ? ESCAPE '\\'"
-        if not include_archived:
-            sql += " AND archived_at IS NULL"
-        sql += " ORDER BY updated_at DESC LIMIT 6"
-        matches = [str(row[0]) for row in connection.execute(sql, (ws, f"{escaped}%")).fetchall()]
-        if len(matches) == 1:
-            return matches[0]
-        if len(matches) > 1:
-            preview = ", ".join(m[:12] for m in matches[:5])
-            suffix = ", …" if len(matches) > 5 else ""
-            raise ValueError(f"ambiguous session prefix {cleaned!r}: matches {preview}{suffix}")
-    return cleaned
+    return inspect_session_reference(database, str(workspace), ref, include_archived=include_archived)
 
 
 def _show(
@@ -526,6 +491,13 @@ def _execute_run_streaming(
     return result_box[0]
 
 
+def _run_cli_payload(result: CoreResult, *, ephemeral: bool) -> dict[str, object]:
+    payload = result.as_payload()
+    if ephemeral:
+        payload["state_retained"] = False
+    return payload
+
+
 def _run_stream_jsonl(
     core: Core,
     prompt: str,
@@ -535,6 +507,7 @@ def _run_stream_jsonl(
     root_action_budget: int | None,
     interaction: Literal["interactive", "unattended"] | None,
     images: tuple[ImageAttachment, ...] = (),
+    ephemeral: bool = False,
 ) -> CoreResult:
     """Execute one ``core.run`` while streaming committed session events as flushed JSON lines."""
     from .transport.projection import event_payload
@@ -549,7 +522,7 @@ def _run_stream_jsonl(
         interaction=interaction,
         on_event=lambda sid, ev: emit_json(event_payload(sid, ev), flush=True),
     )
-    emit_json({"type": "run_result", "result": result.as_payload()}, flush=True)
+    emit_json({"type": "run_result", "result": _run_cli_payload(result, ephemeral=ephemeral)}, flush=True)
     return result
 
 
@@ -880,15 +853,17 @@ def _emit_waiting_notice(
     quiet: bool,
     ephemeral: bool,
 ) -> None:
-    """Emit an actionable stderr notice when a run parks on approval or ask."""
-    if result.status != "waiting" or quiet:
-        return
-    if ephemeral:
+    """Describe recovery from a parked run, including temporary-state loss."""
+    if ephemeral and (result.status == "waiting" or result.budget_exhaustion is not None):
+        # Quiet suppresses routine progress, not an unusable continuation.
         print(
-            "Session ran with --ephemeral; its temporary state will be deleted on exit, so this parked request "
-            "cannot be resumed (pass --approval-mode write or --approval-mode yolo to avoid pausing).",
+            "This run used --ephemeral; temporary state is deleted on exit and cannot be resumed. "
+            "Use a persistent run (without --ephemeral) when approval, input or continuation is needed. "
+            "Review any effects already performed before rerunning.",
             file=sys.stderr,
         )
+        return
+    if result.status != "waiting" or quiet:
         return
     if mode == "json" and result.pending_approval is not None:
         raw_req = result.pending_approval.get("request_id", result.pending_approval.get("approval_request_id"))
@@ -946,6 +921,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
                 root_action_budget=args.root_action_budget,
                 interaction=None,
                 images=images,
+                ephemeral=is_ephemeral,
             )
             _emit_waiting_notice(result, mode="json", quiet=quiet, ephemeral=is_ephemeral)
             return _run_exit_code(result)
@@ -980,7 +956,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int:
             result = core.await_foreground_composition(initial)
 
         elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
-        payload = result.as_payload()
+        payload = _run_cli_payload(result, ephemeral=is_ephemeral)
         if mode == "json":
             emit_json(payload)
         else:
