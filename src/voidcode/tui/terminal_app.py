@@ -624,8 +624,8 @@ class CoreTuiApp:
     def _tui_switch_model(self, field: Literal["model", "reasoning_effort"], value: str, *, expected_revision: str | None = None) -> None:
         self._commands.tui_switch_model(field, value, expected_revision=expected_revision)
 
-    def _dispatch_catalog_command(self, cmd_desc: CommandDescriptor, arg_str: str) -> None:
-        self._commands.dispatch_catalog_command(cmd_desc, arg_str)
+    def _dispatch_catalog_command(self, cmd_desc: CommandDescriptor, arg_str: str) -> bool:
+        return self._commands.dispatch_catalog_command(cmd_desc, arg_str)
 
     def _switch_session(self, session_id: str) -> None:
         self._sessions.switch_session(session_id)

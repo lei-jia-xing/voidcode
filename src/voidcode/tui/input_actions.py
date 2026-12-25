@@ -252,10 +252,13 @@ class InputRouter:
         if name in ("enter", "tab") and app.composer.completion:
             selected = app.composer.completion[app.composer.completion_index]
             replacement = app._completion.path_replacement(selected)
-            if replacement is None:
-                replacement = app._input_catalog.expand(selected, tab=name == "tab")
             if replacement is not None:
-                app.composer.accept_completion_with(replacement)
+                app.composer.accept_completion_with(replacement.text, cursor_before_suffix=replacement.cursor_before_suffix)
+                app._sync_input_completion()
+                return
+            expanded = app._input_catalog.expand(selected, tab=name == "tab")
+            if expanded is not None:
+                app.composer.accept_completion_with(expanded)
                 app._sync_input_completion()
                 return
         selected_match = False

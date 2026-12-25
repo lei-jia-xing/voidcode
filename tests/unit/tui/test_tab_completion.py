@@ -17,6 +17,7 @@ from voidcode.tui.composer import Composer, ComposerAction
 from voidcode.tui.events import CommandPresentationEvent
 from voidcode.tui.keys import Key
 from voidcode.tui.styles import Styles, symbol
+from voidcode.tui.term import visible_width
 from voidcode.tui.terminal_app import CoreTuiApp
 from voidcode.tui.views import OverlayActionSelected
 
@@ -547,6 +548,38 @@ def test_natural_multi_field_arguments_preserve_text_and_explicit_json() -> None
     assert any("valid JSON" in row for row in terminal.committed)
 
 
+def test_invalid_natural_integer_and_json_arguments_do_not_consume_draft() -> None:
+    app, terminal = _app()
+    descriptor = CommandDescriptor(
+        name="count",
+        owner="example",
+        description="Set a count",
+        entry=SlashEntry(path=("count",), argument="number"),
+        argument_schema={"type": "object", "properties": {"number": {"type": "integer"}}, "required": ["number"]},
+    )
+    cache_catalog(app, (descriptor,), "rev-1")
+    calls = []
+    app._invoke_async = lambda name, arguments, revision, **kwargs: calls.append((name, arguments))
+    rejected_drafts = (
+        "/count ²",
+        "/count " + "9" * 4301,
+        '/count {"number":' + "9" * 4301 + "}",
+        '/count {"number":NaN}',
+        '/count {"number":1e309}',
+        '/count {"number":' + "[" * 2000 + "0" + "]" * 2000 + "}",
+    )
+    for draft in rejected_drafts:
+        app.composer.set_text(draft)
+        app._handle_input_bytes(b"\r")
+        assert app.composer.value == draft
+        assert not calls
+    assert sum("draft kept" in row for row in terminal.committed) == len(rejected_drafts)
+    app.composer.set_text("/count 12")
+    app._handle_input_bytes(b"\r")
+    assert calls == [("count", {"number": 12})]
+    assert not app.composer.value
+
+
 def test_commands_without_slash_entry_are_not_discoverable_or_routable() -> None:
     app, terminal = _app()
     cache_catalog(
@@ -852,3 +885,53 @@ def test_plugin_slash_command_json_key_completion() -> None:
     app._handle_composer_key(Key("tab"))
     _settle(app)
     assert app.composer.value == '/demo run {"retries": '
+
+
+def test_quoted_workspace_reference_and_edit_argument_keep_exact_path(tmp_path: Path) -> None:
+    directory = tmp_path / "space folder"
+    directory.mkdir()
+    (directory / 'leaf "quoted".txt').write_text("fixture", encoding="utf-8")
+    app, _ = _app(tmp_path)
+    _type_path(app, '@"space folder/leaf')
+    assert app.composer.completion == ('space folder/leaf "quoted".txt',)
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    expected = r'"space folder/leaf \"quoted\".txt" '
+    assert app.composer.value == expected
+
+    opened: list[str] = []
+    app._sessions.edit_in_external_editor = lambda target="": opened.append(target)
+    app.composer.set_text("")
+    _type_path(app, "/edit space")
+    assert app.composer.completion == ("space folder/",)
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    assert app.composer.value == '/edit "space folder/"'
+    assert app.composer.cursor == len(app.composer.value) - 1
+    _type_path(app, "leaf")
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    assert app.composer.value == "/edit " + expected
+    assert app._dispatch_slash_command(app.composer.value)
+    assert opened == ['space folder/leaf "quoted".txt']
+    assert app._dispatch_slash_command("/edit space folder/leaf.txt")
+    assert opened[-1] == "space folder/leaf.txt"
+
+
+def test_path_label_elision_is_display_only_and_does_not_affect_other_candidates() -> None:
+    composer = Composer(styles=Styles(None), width=30)
+    prefix = "long_directory_" * 3
+    first = prefix + "/A👩‍💻.py"
+    second = prefix + "/B你好.py"
+    unrelated = prefix + "/unrelated"
+    composer.set_completion((first, second, unrelated), path_candidates=(first, second))
+    rows = composer.completion_rows()
+    assert all(visible_width(row) <= 30 for row in rows)
+    assert "…" in rows[0] and "A👩‍💻.py" in rows[0]
+    assert "…" in rows[1] and "B你好.py" in rows[1]
+    assert "…" not in rows[2]
+    composer.handle_key(Key("down"))
+    composer.handle_key(Key("tab"))
+    assert composer.value == second
+    composer.set_completion((first,))
+    assert "…" not in composer.completion_rows()[0]  # stale path classification is cleared
