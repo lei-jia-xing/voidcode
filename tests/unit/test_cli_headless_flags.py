@@ -83,8 +83,11 @@ class _FailOnReadStdin:
     def isatty(self) -> bool:
         return False
 
+    def readable(self) -> bool:
+        return False
+
     def read(self, _size: int = -1) -> str:
-        raise AssertionError("headless run must not read stdin when PROMPT is provided")
+        raise AssertionError("headless run must not read from unavailable stdin")
 
     def readline(self, _size: int = -1) -> str:
         raise AssertionError("headless run must not read stdin when PROMPT is provided")
