@@ -284,7 +284,7 @@ def test_prefix_shell_command_commits_dimmed_echo_before_invoking() -> None:
     assert "! echo hello-from-shell" in plain_rows(terminal.committed)
 
 
-def test_approval_omits_uuid_noise_clears_status_line_and_aliases_yn() -> None:
+def test_approval_omits_uuid_noise_and_requires_explicit_decision() -> None:
     req_id = "0123456789abcdef0123456789abcdef"
     gate = ApprovalGate(
         call=ToolCall(tool_name="edit", arguments={"path": "a.py"}),
@@ -305,21 +305,26 @@ def test_approval_omits_uuid_noise_clears_status_line_and_aliases_yn() -> None:
     assert "tool: edit" in rendered
     assert "request:" not in rendered
     assert req_id not in rendered
-    assert "[a/y] allow once" in rendered
-    assert "[d/n] deny" in rendered
+    assert "allow once" in rendered
+    assert "Esc deny" in rendered
 
-    assert approval.handle_key(Key("y")) == ApprovalDecided(request_id=req_id, decision="allow")
-    assert approval.handle_key(Key("n")) == ApprovalDecided(request_id=req_id, decision="deny")
-
-    # Session grant confirmation keeps explicit s/Enter only (y does not grant session-wide).
-    assert approval.handle_key(Key("s")) is None
-    assert approval.confirm_session_grant is True
     assert approval.handle_key(Key("y")) is None
     assert approval.handle_key(Key("n")) is None
-    assert approval.confirm_session_grant is False
+    assert approval.handle_key(Key("enter")) is None
+    approval.handle_key(Key("tab"))
+    assert approval.handle_key(Key("enter")) == ApprovalDecided(request_id=req_id, decision="allow")
 
-    # Inside reason mode, y/n are ordinary text characters.
-    assert approval.handle_key(Key("r")) is None
+    # Session grant confirmation disarms on arbitrary text and trailing Enter.
+    for _ in range(3):
+        approval.handle_key(Key("tab"))
+    assert approval.handle_key(Key("enter")) is None
+    assert "Grant session-wide allow" in plain_rows(approval.render_rows(90, Styles(None)))
+    assert approval.handle_key(Key("y")) is None
+    assert approval.handle_key(Key("enter")) is None
+
+    # Inside deliberately selected reason mode, y/n are ordinary text.
+    approval.handle_key(Key("shift+tab"))
+    assert approval.handle_key(Key("enter")) is None
     assert approval.handle_key(Key("y", "y")) is None
     assert approval.handle_key(Key("n", "n")) is None
     assert approval.reason_input == "yn"
