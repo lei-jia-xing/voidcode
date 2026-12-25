@@ -121,6 +121,7 @@ from .events import (
     PermissionsLoadedEvent,
     ReconciledEvent,
     ResourcePreviewEvent,
+    ResultOutputLoadedEvent,
     RewindFilePreviewEvent,
     RewindPointsFailedEvent,
     RewindPointsLoadedEvent,
@@ -307,6 +308,9 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_model_switch_done(app, frame, rows_to_commit)
             case ThemeSavedEvent():
                 _handle_theme_saved(app, frame, rows_to_commit)
+            case ResultOutputLoadedEvent():
+                if app.active_overlay is None:
+                    app._artifacts.open_viewer(frame.sources, frame.title, focused=True)
             case ArtifactPageEvent():
                 _handle_artifact_page(app, frame)
             case ArtifactErrorEvent():

@@ -218,6 +218,8 @@ class CommandCoordinator:
             self._show_usage_summary()
         elif name == "thinking":
             sessions.handle_thinking_command(arg_str.strip())
+        elif name == "output":
+            app._artifacts.show_result_output(arg_str.strip())
         elif name == "copy":
             sessions.show_copy_picker()
         elif name == "export":

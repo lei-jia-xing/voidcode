@@ -323,6 +323,7 @@ def render_tool_result(
     styles: Styles | None = None,
     *,
     interrupted: bool = False,
+    sequence: int | None = None,
 ) -> list[str]:
     """Render tool results declaratively: plugin ``display`` card first, else typed output + diff."""
     resolved = _styles_arg(styles)
@@ -404,7 +405,9 @@ def render_tool_result(
         if diff_rows:
             rows.extend(diff_rows)
     if artifact_available:
-        rows.append(resolved.fg("dim", "Artifacts: Ctrl+O"))
+        label = "Captured output" if bounds.partial or bounds.truncated else "Full output"
+        hint = f"{label}: /output {sequence}" if sequence is not None and bounds.reference is not None else "Artifacts: Ctrl+O"
+        rows.append(resolved.fg("dim", hint))
     if suffix:
         rows.append(resolved.fg("dim", suffix))
     return rows

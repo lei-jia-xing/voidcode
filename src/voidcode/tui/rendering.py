@@ -312,6 +312,7 @@ def content_rows(
     styles: Styles,
     *,
     include_tool_header: bool = True,
+    sequence: int | None = None,
     thinking_collapsed: bool = True,
 ) -> list[str]:
     """Render one typed transcript content into settled rows."""
@@ -349,7 +350,7 @@ def content_rows(
                     icon=content.icon,
                 )
             )
-        rows.extend(render_tool_result(content.result, width, styles, interrupted=content.interrupted))
+        rows.extend(render_tool_result(content.result, width, styles, interrupted=content.interrupted, sequence=sequence))
         return rows
     if isinstance(content, TranscriptRun):
         if content.status == "failed":

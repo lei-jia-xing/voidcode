@@ -39,7 +39,7 @@ from voidcode.sdk.services import ArtifactPage
 from voidcode.sdk.trace import SessionTraceReport
 from voidcode.sdk.views import PluginViewDescriptor
 
-from .artifact_viewer import InteractiveArtifactViewer
+from .artifact_viewer import ArtifactSource, InteractiveArtifactViewer
 from .attachments import PendingImage
 from .formatting import NoticeTone
 from .gates import ApprovalGate
@@ -529,6 +529,12 @@ class ThemeSavedEvent(TuiEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class ResultOutputLoadedEvent(TuiEvent):
+    title: str
+    sources: tuple[ArtifactSource, ...]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ArtifactEvent(TuiEvent):
     """Base for one artifact-viewer reply; each operation carries only its fields."""
 
@@ -635,6 +641,7 @@ type TuiFrame = (
     | ModelChoicesLoadedEvent
     | ModelSwitchDoneEvent
     | ThemeSavedEvent
+    | ResultOutputLoadedEvent
     | ArtifactPageEvent
     | ArtifactErrorEvent
     | ArtifactOpenEvent

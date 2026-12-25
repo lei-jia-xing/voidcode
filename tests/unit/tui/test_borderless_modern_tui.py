@@ -466,3 +466,27 @@ def test_execution_cards_and_consecutive_read_grouping_rhythm() -> None:
     assert idx_shell == idx_b + 2 and plain[idx_b + 1] == ""
     idx_eval = next(i for i, row in enumerate(plain) if "eval" in row and "ns=" not in row)
     assert plain[idx_eval - 1] == ""
+
+
+def test_numbered_tool_result_distinguishes_complete_and_incomplete_capture() -> None:
+    from voidcode.sdk.services import ArtifactReference
+    from voidcode.sdk.tools import EmptyOutput, OutputBounds, ToolFailure
+    from voidcode.tui.rendering import render_tool_result
+
+    reference = ArtifactReference("a" * 64, 25, "text/plain")
+    for partial, truncated, label in ((False, False, "Full output"), (True, False, "Captured output"), (False, True, "Captured output")):
+        bounds = OutputBounds(partial=partial, truncated=truncated, reference=reference)
+        result = ToolFailure("shell_exec", "command failed", output=EmptyOutput(bounds=bounds))
+        rows = render_tool_result(result, 90, Styles(None), sequence=42)
+        assert f"{label}: /output 42" in rows
+        assert ("Full output: /output 42" in rows) == (not partial and not truncated)
+
+
+def test_shell_preview_does_not_wrap_long_lines_into_a_large_card() -> None:
+    from voidcode.capabilities.exec.shell_exec import ShellExecResultBody, build_shell_exec_display
+    from voidcode.tui.ui_layout import render_ui_view
+
+    body = ShellExecResultBody(command="long", exit_code=0, stdout=None, stderr=None, timeout=60)
+    result = build_shell_exec_display(body, preview="x" * 240 + "\n" + "y" * 240)
+    rows = render_ui_view(result, 40, Styles(None))
+    assert len(rows) == 3
