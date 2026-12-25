@@ -45,6 +45,21 @@ def _open(tmp_path: Path):
     return open_core(tmp_path / "workspace", state_dir=tmp_path / "state")
 
 
+def test_permission_status_uses_admitted_mode_and_effective_session_restriction(tmp_path: Path) -> None:
+    with loopback_server([]) as server:
+        workspace = _configure(tmp_path, server)
+        with _open(tmp_path) as core:
+            session_id = core.create_session().session_id
+            config = workspace / "voidcode.toml"
+            config.write_text(config.read_text().replace('"ask"', '"yolo"'))
+            assert core.approval_policy_status(session_id).approval_mode == "ask"
+            assert core.approval_policy_status(session_id).read_only is False
+            core.store.set_session_overlay(session_id, "plan")
+            assert core.approval_policy_status(session_id).read_only is True
+            core.store.clear_session_overlay(session_id, "plan")
+            assert core.approval_policy_status(session_id).read_only is False
+
+
 def test_grant_approval_policy_auto_approves_future_calls(tmp_path: Path) -> None:
     with loopback_server(
         [

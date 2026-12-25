@@ -232,10 +232,10 @@ def inspect_session_prune(client: SessionClient, target: str, *, session_id: str
 
 def load_permissions(client: SessionClient, *, session_id: str, generation: int) -> PermissionsLoadedEvent | PermissionsFailedEvent:
     try:
-        rules = tuple(client.list_approval_policies(session_id))
+        policy = client.approval_policy_status(session_id)
     except Exception as exc:
         return PermissionsFailedEvent(error=str(exc), session_id=session_id, generation=generation)
-    return PermissionsLoadedEvent(rules=rules, session_id=session_id, generation=generation)
+    return PermissionsLoadedEvent(policy=policy, session_id=session_id, generation=generation)
 
 
 def revoke_permission(client: SessionClient, *, rule_id: str, session_id: str, generation: int) -> PermissionRevokedEvent:
