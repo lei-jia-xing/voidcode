@@ -536,6 +536,9 @@ def settle_model_turn(
     if invalid_done_reason:
         return fail_fn(execution, f"provider did not complete its turn: {turn.done_reason}", model_turn)
 
+    if turn.done_reason == "tool_calls" and not turn.tool_calls:
+        return fail_fn(execution, "provider indicated tool calls but returned none", model_turn)
+
     if turn.tool_calls:
         # A native batch starts at its first member, and the checkpoint
         # references this exact appended turn in the same transaction:

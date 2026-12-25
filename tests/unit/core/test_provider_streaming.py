@@ -62,6 +62,32 @@ def test_streamed_turn_aggregates_to_propose_shape_with_progress(tmp_path: Path)
             assert progress[0].payload["dispatch_sequence"] == turn.payload["dispatch_sequence"]
 
 
+@pytest.mark.parametrize("output", [None, "I am going to use a tool."])
+def test_tool_calls_finish_without_calls_fails_durably(tmp_path: Path, output: str | None) -> None:
+    reply = openai_response(message={"role": "assistant", "content": output}, finish="tool_calls")
+    with loopback_server([reply]) as server:
+        _configure(tmp_path, server)
+        with _open(tmp_path) as core:
+            result = core.run("Use a tool.")
+            assert result.status == "failed"
+            assert result.error == "provider indicated tool calls but returned none"
+            events = core.store.events(result.session_id)
+            assert len([event for event in events if event.event_type == "core.model_turn"]) == 1
+            assert len([event for event in events if event.event_type == "core.run_failed"]) == 1
+            assert not [event for event in events if event.event_type in {"core.tool_intent", "core.run_completed"}]
+        assert len(server.requests) == 1
+        assert server.requests[0]["stream"] is True
+
+
+def test_empty_stop_finish_remains_valid(tmp_path: Path) -> None:
+    with loopback_server([_turn()]) as server:
+        _configure(tmp_path, server)
+        with _open(tmp_path) as core:
+            result = core.run("Reply without text.")
+            assert result.status == "completed", result.error
+        assert len(server.requests) == 1
+
+
 def test_provider_error_secret_is_redacted_from_the_interrupted_event(tmp_path: Path) -> None:
     secret = "stream-secret"
     with loopback_server([]) as server:
@@ -77,8 +103,9 @@ def test_provider_error_secret_is_redacted_from_the_interrupted_event(tmp_path: 
             assert "[redacted]" in str(interrupted.payload["error"])
 
 
-def test_non_streamable_provider_falls_back_to_propose_turn(tmp_path: Path) -> None:
-    """A registered provider without stream_turn still answers through propose_turn."""
+@pytest.mark.parametrize("done_reason", ["stop", "completed", "tool_calls"])
+def test_non_streamable_provider_falls_back_to_propose_turn(tmp_path: Path, done_reason: str) -> None:
+    """SDK providers use the same settlement invariant without streaming."""
     source = tmp_path / "plugin"
     source.mkdir(parents=True, exist_ok=True)
     (source / "__init__.py").write_text(
@@ -87,7 +114,7 @@ def test_non_streamable_provider_falls_back_to_propose_turn(tmp_path: Path) -> N
         "class PlainProvider:\n"
         "    name = 'plain'\n"
         "    def propose_turn(self, request):\n"
-        "        return ProviderTurnResult(output='plain answer', tool_calls=(), done_reason='stop')\n"
+        f"        return ProviderTurnResult(output='plain answer', tool_calls=(), done_reason={done_reason!r})\n"
         "def create_plugin(config=None):\n"
         "    return Plugin(providers=(PlainProvider(),))\n",
         encoding="utf-8",
@@ -108,9 +135,15 @@ def test_non_streamable_provider_falls_back_to_propose_turn(tmp_path: Path) -> N
     )
     with _open(tmp_path) as core:
         result = core.run("Answer without streaming.")
-        assert result.status == "completed", result.error
-        assert result.output == "plain answer"
         events = core.store.events(result.session_id)
+        if done_reason == "tool_calls":
+            assert result.status == "failed"
+            assert result.error == "provider indicated tool calls but returned none"
+            assert len([event for event in events if event.event_type == "core.run_failed"]) == 1
+            assert not [event for event in events if event.event_type in {"core.tool_intent", "core.run_completed"}]
+        else:
+            assert result.status == "completed", result.error
+            assert result.output == "plain answer"
         assert not [event for event in events if event.event_type == "core.provider_progress"]
         assert any(event.event_type == "core.model_turn" for event in events)
 
