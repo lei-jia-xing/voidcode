@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -32,11 +32,15 @@ class ComposerCompletion:
         candidates: Sequence[str],
         index: int = 0,
         target_range: tuple[int, int] | None = None,
+        *,
+        path_candidates: Iterable[str] = (),
     ) -> None:
         """Open the popup over ``candidates`` (empty closes it)."""
+        self.completion_path_candidates = frozenset(path_candidates)
         self._completion = tuple(candidates)
         self._completion_index = min(max(0, index), max(0, len(self._completion) - 1))
         self._completion_range = target_range if self._completion else None
+        self.completion_notice = ""
         if not self._completion:
             self.completion_preview = ""
 

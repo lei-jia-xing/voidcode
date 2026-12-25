@@ -26,7 +26,7 @@ class ComposerKeys:
     """The imperative half of the keymap; ``Composer._KEYMAP`` binds these."""
 
     def _key_escape(self: Composer, _key: Key) -> ComposerOutcome:
-        if self._completion:
+        if self._completion or self.completion_notice:
             # The 50 ms lone-Esc disambiguation already ran in the app loop:
             # by the time this key arrives it is a real Esc, so cancel the
             # popup without cancelling the turn.

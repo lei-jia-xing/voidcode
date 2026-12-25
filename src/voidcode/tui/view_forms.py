@@ -13,7 +13,8 @@ from voidcode.sdk._ask_models import (
     AskMultiSelect,
     AskRequest,
 )
-from voidcode.sdk.views import FormField, FormViewData, validate_form_submission
+from voidcode.sdk._ask_validation import AskValidationError, validate_ask_answer
+from voidcode.sdk.views import FormField, FormViewData, parse_view_data, validate_form_submission
 
 from .composer_text import (
     _bounds_in,
@@ -27,10 +28,10 @@ from .composer_text import (
 )
 from .keys import Key
 from .styles import Styles, resolve_component
-from .term import cell_len, clamp_row, escape_terminal_controls
+from .term import cell_len, clamp_row, escape_terminal_controls, render_lines
 from .view_outcomes import AskAnswered, AskCancelled, AskValue, FormValue, OverlayActionSelected, OverlayCancelled
-from .view_overlays import frame_overlay_panel
-from .view_renderers import _styles_arg
+from .view_overlays import frame_overlay_panel, scroll_offset_for_key
+from .view_renderers import _styles_arg, render_static_view
 
 
 def _draft_json_value(value: object) -> FormValue:
@@ -381,6 +382,11 @@ class InteractiveAsk:
         self.multiselect_focused_opt: dict[str, int] = {}
         self._cursors: dict[str, int] = {}
         self.validation_error: str | None = None
+        self._context_views = tuple(parse_view_data(block.view_type, block.data) for block in request.context)
+        self._reading_context = False
+        self._context_scroll = 0
+        self._context_max_scroll = 0
+        self._context_page_rows = 1
 
         for q in self.questions:
             if isinstance(q, AskMultiSelect):
@@ -398,6 +404,19 @@ class InteractiveAsk:
         return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
     def handle_key(self, key: Key) -> AskAnswered | AskCancelled | None:
+        if self._reading_context:
+            if key.name in ("esc", "ctrl+o"):
+                self._reading_context = False
+            elif (
+                offset := scroll_offset_for_key(key.name, self._context_scroll, self._context_max_scroll, page_rows=self._context_page_rows)
+            ) is not None:
+                self._context_scroll = offset
+            # Reading evidence cannot select/submit/cancel an answer.
+            return None
+        if key.name == "ctrl+o":
+            self._reading_context = True
+            self._context_scroll = 0
+            return None
         self.validation_error = None
         current_question = self.questions[self.active_index] if self.questions else None
         multiline = isinstance(current_question, FormField) and current_question.options is None and current_question.field_type == "multiline"
@@ -481,24 +500,74 @@ class InteractiveAsk:
         return None
 
     def _submit(self) -> AskAnswered | None:
-        for q in self.questions:
-            if isinstance(q, AskMultiSelect):
-                chosen = self._selections(q.name)
-                if q.required and not chosen:
-                    self.validation_error = f"'{q.label}' requires at least 1 selection"
-                    return None
-                if len(chosen) < q.min_selections:
-                    self.validation_error = f"'{q.label}' requires at least {q.min_selections} selections"
-                    return None
-                if q.max_selections is not None and len(chosen) > q.max_selections:
-                    self.validation_error = f"'{q.label}' allows at most {q.max_selections} selections"
-                    return None
-            else:
-                val = self.values.get(q.name)
-                if q.required and (val is None or val == ""):
-                    self.validation_error = f"'{q.label}' is required"
-                    return None
+        # Validate the same raw draft the Core will validate. Do not replace it
+        # with normalized numeric values: the Core remains authoritative.
+        try:
+            validate_ask_answer(self.request, self.values)
+        except AskValidationError as exc:
+            self.validation_error = exc.reason
+            self.active_index = next((i for i, q in enumerate(self.questions) if q.name == exc.field), self.active_index)
+            return None
+        except ValueError:
+            # E.g. a numeric input too large for the runtime's integer parser.
+            self.validation_error = "Answer could not be validated. Check the supplied values."
+            return None
         return AskAnswered(request_id=self.request_id, values=self.values)
+
+    def _time_limit(self) -> str | None:
+        if (timeout := self.request.timeout_ms) is None:
+            return None
+        seconds, milliseconds = divmod(timeout, 1000)
+        duration = f"{seconds}.{milliseconds:03d}".rstrip("0") if milliseconds else str(seconds)
+        # A configured request-relative budget, never a client-clock countdown.
+        return f"Time limit: {duration}s from request"
+
+    def _context_rows(self, width: int, styles: Styles) -> list[Text]:
+        rows: list[Text] = []
+        for data in self._context_views:
+            rendered = render_static_view(data, width, styles)
+            if rendered is None:
+                # AskContextKind accepts static views only. No action dispatch.
+                rows.append(Text("Unsupported question context", style=styles.style("error")))
+            else:
+                rows.extend(Text.from_ansi(row) for row in rendered)
+        for reference in self.request.media:
+            label = f"[{reference.media_type}, {reference.bytes} bytes: {reference.uri}]"
+            rows.extend(Text(row, style=styles.style("dim")) for row in _wrap_display_line(label, width)[0])
+        return rows
+
+    def _render_context(self, width: int, body_width: int, styles: Styles, *, panel_box: rich_box.Box | None, max_rows: int | None) -> list[str]:
+        rows = self._context_rows(body_width, styles)
+        # Details also expose a complete question and option labels whose
+        # focused preview may be taller than the terminal. No action can run.
+        current = self.questions[self.active_index]
+        selected = self.values.get(current.name)
+        chosen = self._selections(current.name) if isinstance(current, AskMultiSelect) else [selected] if isinstance(selected, str) else []
+        rows.extend(Text(row, style=styles.style("accent", bold=True)) for row in _wrap_display_line(current.label, body_width)[0])
+        for option in current.options or ():
+            marker = "[x]" if option.id in chosen else "[ ]"
+            suffix = " (recommended)" if option.recommended else ""
+            rows.extend(Text(row, style=styles.style("text")) for row in _wrap_display_line(f"{marker} {option.label}{suffix}", body_width)[0])
+        time_limit = self._time_limit()
+        hint = "↑/↓ PgUp/PgDn scroll · Esc back"
+        header = [row for row in _wrap_display_line(hint, body_width)[0] if row]
+        if time_limit:
+            header.insert(0, time_limit)
+        room = max(1, max_rows - (2 if panel_box is not None else 1) - len(header) - 1) if max_rows is not None else max(1, len(rows))
+        self._context_page_rows = room
+        self._context_max_scroll = max(0, len(rows) - room)
+        self._context_scroll = min(self._context_scroll, self._context_max_scroll)
+        window = rows[self._context_scroll : self._context_scroll + room]
+        text = Text(no_wrap=True, overflow="crop")
+        for line in header:
+            text.append(clamp_row(line, body_width) + "\n", style=styles.style("dim"))
+        for row in window:
+            text.append(row)
+            text.append("\n")
+        text.append(f"Lines {min(self._context_scroll + 1, len(rows))}–{self._context_scroll + len(window)}/{len(rows)}", style=styles.style("dim"))
+        return frame_overlay_panel(
+            text, title="Question details", width=width, styles=styles, panel_box=panel_box, border_slot="accent", max_rows=max_rows
+        )
 
     def render_rows(
         self,
@@ -511,6 +580,8 @@ class InteractiveAsk:
         resolved = _styles_arg(styles)
         rail_width = cell_len(resolved.symbol("rail") or "▎") + int(width >= 3)
         body_width = max(1, width - (4 if panel_box is not None else rail_width))
+        if self._reading_context:
+            return self._render_context(width, body_width, resolved, panel_box=panel_box, max_rows=max_rows)
         body: list[Text] = []
         focus_row = 0
         focus_end = 0
@@ -520,11 +591,7 @@ class InteractiveAsk:
                 for row in _wrap_display_line(line, body_width)[0]:
                     body.append(Text(clamp_row(row, body_width), style=resolved.style(slot, bold=bold)))
 
-        for block in self.request.context:
-            summary = block.data.get("text") or block.data.get("message") or block.data.get("title") or block.view_type
-            append(f"[{block.view_type}] {summary}", "dim")
-        if self.request.media:
-            append(f"({len(self.request.media)} media attachment(s))", "dim")
+        body.extend(self._context_rows(body_width, resolved))
         for i, q in enumerate(self.questions):
             active = i == self.active_index
             if active:
@@ -578,6 +645,7 @@ class InteractiveAsk:
         # the active control, not a second keymap or hidden overflow region.
         current = self.questions[self.active_index] if self.questions else None
         hints = ["Ctrl+S submit · Esc cancel"]
+        hints.append("Ctrl+O details")
         if len(self.questions) > 1:
             hints.append("Tab/Shift+Tab question")
         if isinstance(current, AskMultiSelect):
@@ -590,14 +658,14 @@ class InteractiveAsk:
             hints.append("←/→ Home/End edit")
             if current.field_type == "multiline":
                 hints.append("↑/↓ line · Enter newline")
-        errors = _wrap_display_line(self.validation_error, body_width)[0] if self.validation_error else []
+        errors = (
+            [Text.from_ansi(row).plain for row in render_lines(Text(escape_terminal_controls(self.validation_error)), body_width)]
+            if self.validation_error
+            else []
+        )
         header: list[str] = []
-        if (timeout := self.request.timeout_ms) is not None:
-            seconds, milliseconds = divmod(timeout, 1000)
-            duration = f"{seconds}.{milliseconds:03d}".rstrip("0") if milliseconds else str(seconds)
-            # This is the configured request-relative budget, not time left on
-            # an unrelated client clock. A restored ask never resets the deadline.
-            header.append(f"Time limit: {duration}s from request")
+        if (time_limit := self._time_limit()) is not None:
+            header.append(time_limit)
         header.append(self.title)
         if current:
             header.append(f"{self.active_index + 1}/{len(self.questions)} · {current.label}")

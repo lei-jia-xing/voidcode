@@ -1284,17 +1284,33 @@ def test_approval_gate_shows_full_args_with_diff_and_scrolls() -> None:
 def test_approval_keys_decide_without_truncation_path() -> None:
     gate = ApprovalGate(call=ToolCall(tool_name="exec", arguments={"cmd": "ls"}), request_id="r1", run_id="run-1", revision_id="rev-1")
     approval = InteractiveApproval(gate)
-    assert approval.handle_key(Key("a")) == ApprovalDecided(request_id="r1", decision="allow")
+    assert approval.handle_key(Key("a")) is None
+    assert approval.handle_key(Key("enter")) is None
+    approval.handle_key(Key("tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) == ApprovalDecided(request_id="r1", decision="allow")
-    assert approval.handle_key(Key("s")) is None
-    assert approval.confirm_session_grant is True
+    approval.handle_key(Key("tab"))
+    approval.handle_key(Key("tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
+    assert approval.handle_key(Key("enter")) is None
     assert "Grant session-wide allow" in "\n".join(approval.render_rows(100))
     assert approval.handle_key(Key("esc")) is None
-    assert approval.confirm_session_grant is False
-    assert approval.handle_key(Key("s")) is None
+    assert approval.handle_key(Key("enter")) is None
+    approval.handle_key(Key("tab"))
+    approval.handle_key(Key("tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
+    assert approval.handle_key(Key("enter")) is None
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) == ApprovalDecided(request_id="r1", decision="allow", grant_session_policy=True)
     # Grapheme backspace removes a combining character cluster in one step and long input shows overflow marker.
-    approval.handle_key(Key("r"))
+    approval.handle_key(Key("shift+tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
+    approval.handle_key(Key("enter"))
     approval.reason_input = "ok " + "e\u0301"
     approval.handle_key(Key("backspace"))
     assert approval.reason_input == "ok "
@@ -1302,7 +1318,11 @@ def test_approval_keys_decide_without_truncation_path() -> None:
     reason_rendered = "\n".join(approval.render_rows(40))
     assert "«" in reason_rendered
     approval.handle_key(Key("esc"))
-    assert approval.handle_key(Key("d")) == ApprovalDecided(request_id="r1", decision="deny")
+    approval.handle_key(Key("shift+tab"))
+    approval.handle_key(Key("shift+tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
+    assert approval.handle_key(Key("enter")) == ApprovalDecided(request_id="r1", decision="deny")
     assert approval.handle_key(Key("esc")) == ApprovalDecided(request_id="r1", decision="deny")
     assert approval.handle_key(Key("down")) is None
     assert approval.scroll == 1

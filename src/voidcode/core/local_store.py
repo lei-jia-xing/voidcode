@@ -145,7 +145,12 @@ def collect_orphaned_local_dirs(local_root: Path, *, live_session_ids: set[str],
             raise OSError(f"local scratch root changed during garbage collection: {local_root}")
         return garbage
 
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    # Never synthesize a follow-capable open if either flag is unavailable.
+    directory_flag = getattr(os, "O_DIRECTORY", 0)
+    nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+    if not directory_flag or not nofollow_flag:
+        raise OSError("Cannot safely remove local scratch without nonfollowing directory flags.")
+    flags = os.O_RDONLY | directory_flag | nofollow_flag
     parent_fd = os.open(local_root.parent, flags)
     try:
         if not _same_directory(parent_info, os.fstat(parent_fd)):

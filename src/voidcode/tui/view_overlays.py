@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import replace
+from typing import Literal
 
 from rich import box as rich_box
 from rich.panel import Panel
@@ -452,9 +453,9 @@ class InteractiveModelPicker(InteractiveChoices):
         self.is_loading = True
         super().__init__(ChoicesViewData(options=(), action="tui.select_model"), revision_id=revision_id, title="Choose a model")
 
-    def populate(self, models: tuple[str, ...], *, current: str) -> None:
+    def populate(self, models: tuple[str, ...], *, current: str, partial: bool = False) -> None:
         self.is_loading = False
-        self.title = "Choose a model"
+        self.title = "Choose a model · partial catalog" if partial else "Choose a model"
         options = tuple(ChoiceOption(id=model, label=f"{model} [current]" if model == current else model) for model in models)
         self.update_view(replace(self.view, options=options))
         if not self.filter and current in models:
@@ -563,6 +564,17 @@ class InteractiveConfirmation:
         )
 
 
+type _ApprovalChoice = Literal["once", "scope", "session", "deny", "reason"]
+
+_APPROVAL_CHOICE_LABELS: Mapping[_ApprovalChoice, str] = {
+    "once": "allow once",
+    "scope": "allow scope",
+    "session": "allow session",
+    "deny": "deny",
+    "reason": "deny with reason",
+}
+
+
 class InteractiveApproval:
     """Native tool-approval gate: full arguments plus a diff preview, scrollable.
 
@@ -578,23 +590,48 @@ class InteractiveApproval:
         self.scoped_pattern: str | None = suggest_scoped_policy_pattern(self.arguments)
         self.scroll = 0
         self._page_step = 10
-        self.confirm_session_grant: bool = False
+        self._selected_decision: int | None = None
+        self._confirm_grant: Literal["scope", "session"] | None = None
+        self._intent_visible = False
+        self._intent_painted = False
         self.reason_mode: bool = False
         self.reason_input: str = ""
 
+    def _decisions(self) -> tuple[_ApprovalChoice, ...]:
+        scope: tuple[_ApprovalChoice, ...] = ("scope",) if self.scoped_pattern is not None else ()
+        return ("once", *scope, "session", "deny", "reason")
+
+    def acknowledge_painted(self) -> None:
+        """The app painted the selected action or remembered-grant prompt."""
+        self._intent_painted = self._intent_painted or self._intent_visible
+
     def handle_key(self, key: Key) -> ApprovalDecided | None:
-        if self.confirm_session_grant:
-            if key.name in ("s", "enter", "return"):
-                self.confirm_session_grant = False
-                return ApprovalDecided(request_id=self.request_id, decision="allow", grant_session_policy=True)
-            if key.name in ("esc", "escape", "n", "d"):
-                self.confirm_session_grant = False
+        # Only navigation may select a permission. A bare Enter or printable
+        # text (including a pasted slash command) cannot arm a decision.
+        if self._confirm_grant is not None:
+            if key.name in ("enter", "return"):
+                if not self._intent_painted:
+                    return None
+                self._intent_painted = False
+                pattern = self.scoped_pattern if self._confirm_grant == "scope" else None
+                self._confirm_grant = None
+                self._selected_decision = None
+                return ApprovalDecided(request_id=self.request_id, decision="allow", grant_session_policy=True, grant_policy_pattern=pattern)
+            if (offset := self._preview_scroll(key)) is not None:
+                self.scroll = offset
+                return None
+            # Disarm even on an unrecognized key: trailing Enter in ordinary
+            # text must not accidentally grant a remembered permission.
+            self._confirm_grant = None
+            self._selected_decision = None
+            self._intent_painted = False
             return None
 
         if self.reason_mode:
             if key.name in ("esc", "escape"):
                 self.reason_mode = False
                 self.reason_input = ""
+                self._selected_decision = None
                 return None
             if key.name in ("enter", "return"):
                 reason = self.reason_input.strip() or "denied by user"
@@ -606,39 +643,58 @@ class InteractiveApproval:
                 return None
             if key.text:
                 self.reason_input += key.text
-                return None
             return None
 
-        if key.name in ("up", "k"):
-            self.scroll = max(0, self.scroll - 1)
+        if (offset := self._preview_scroll(key)) is not None:
+            self.scroll = offset
             return None
-        if key.name == "pageUp":
-            self.scroll = max(0, self.scroll - self._page_step)
+        choices = self._decisions()
+        if key.name in ("tab", "right", "shift+tab", "left"):
+            direction = 1 if key.name in ("tab", "right") else -1
+            selected = self._selected_decision
+            if selected is None:
+                selected = -1 if direction == 1 else 0
+            self._selected_decision = (selected + direction) % len(choices)
+            self._intent_painted = False
             return None
-        if key.name in ("down", "j"):
-            self.scroll += 1
-            return None
-        if key.name in ("pageDown", "space"):
-            self.scroll += self._page_step
-            return None
-        if key.name == "p" and self.scoped_pattern is not None:
-            return ApprovalDecided(
-                request_id=self.request_id,
-                decision="allow",
-                grant_session_policy=True,
-                grant_policy_pattern=self.scoped_pattern,
-            )
-        if key.name == "s":
-            self.confirm_session_grant = True
-            return None
-        if key.name == "r":
-            self.reason_mode = True
-            self.reason_input = ""
-            return None
-        if key.name in ("a", "y", "enter"):
-            return ApprovalDecided(request_id=self.request_id, decision="allow")
-        if key.name in ("d", "n", "esc"):
+        if key.name in ("esc", "escape"):
+            self._selected_decision = None
+            self._intent_painted = False
             return ApprovalDecided(request_id=self.request_id, decision="deny")
+        if key.name in ("enter", "return") and self._selected_decision is not None:
+            # A single terminal read may contain Tab and Enter (or multiple
+            # Enters). Never settle a permission before its distinct decision
+            # frame was painted. The next deliberate Enter can confirm it.
+            if not self._intent_painted:
+                return None
+            self._intent_painted = False
+            choice = choices[self._selected_decision]
+            self._selected_decision = None
+            if choice == "once":
+                return ApprovalDecided(request_id=self.request_id, decision="allow")
+            if choice in ("scope", "session"):
+                self._confirm_grant = choice
+                self.scroll = 0
+                return None
+            if choice == "deny":
+                return ApprovalDecided(request_id=self.request_id, decision="deny")
+            if choice == "reason":
+                self.reason_mode = True
+                self.reason_input = ""
+                return None
+        self._selected_decision = None
+        self._intent_painted = False
+        return None
+
+    def _preview_scroll(self, key: Key) -> int | None:
+        if key.name == "up":
+            return max(0, self.scroll - 1)
+        if key.name == "pageUp":
+            return max(0, self.scroll - self._page_step)
+        if key.name == "down":
+            return self.scroll + 1
+        if key.name == "pageDown":
+            return self.scroll + self._page_step
         return None
 
     def _structured_preview(self) -> ApprovalDiffPreview | None:
@@ -686,10 +742,24 @@ class InteractiveApproval:
                         color_system=resolved.color_system,
                     )
                 )
-        if self.confirm_session_grant:
-            prompt = f"  Grant session-wide allow for tool '{escape_terminal_controls(self.tool_name)}'? [s/Enter] confirm · [Esc] cancel"
+        if self._confirm_grant is not None:
+            if self._confirm_grant == "scope":
+                scope = escape_terminal_controls(self.scoped_pattern or "")
+                prompt = f"Grant remembered allow for {scope}?"
+            else:
+                prompt = f"Grant session-wide allow for tool '{escape_terminal_controls(self.tool_name)}'?"
+            # The full scope is scrollable evidence, not a clipped action label.
+            body_rows = (
+                render_lines(
+                    Text(prompt, style=resolved.style("warning", bold=True)),
+                    width,
+                    theme=resolved.rich_theme(),
+                    color_system=resolved.color_system,
+                )
+                + body_rows
+            )
             action_rows = render_lines(
-                Text(prompt, style=resolved.style("warning", bold=True)),
+                Text("  Enter grant · Esc back\n  ↑/↓ PgUp/PgDn scroll", style=resolved.style("warning", bold=True)),
                 width,
                 theme=resolved.rich_theme(),
                 color_system=resolved.color_system,
@@ -720,17 +790,28 @@ class InteractiveApproval:
                 color_system=resolved.color_system,
             )
         else:
-            prefix_hint = f" · [p] allow {escape_terminal_controls(self.scoped_pattern)}" if self.scoped_pattern else ""
-            hint_text = f"  [a/y] allow once{prefix_hint} · [s] session · [d/n] deny · [r] reason · [↑/↓ PgUp/PgDn] scroll"
+            choices = self._decisions()
+            if self._selected_decision is None:
+                decision = "Choose: " + " · ".join(_APPROVAL_CHOICE_LABELS[choice] for choice in choices)
+            else:
+                i = self._selected_decision
+                decision = f"Selected {i + 1}/{len(choices)}: {_APPROVAL_CHOICE_LABELS[choices[i]]}"
             action_rows = render_lines(
-                Text(hint_text, style=resolved.style("text")),
+                Text(f"  {decision}", style=resolved.style("warning", bold=self._selected_decision is not None)),
+                width,
+                theme=resolved.rich_theme(),
+                color_system=resolved.color_system,
+            ) + render_lines(
+                Text("  Tab/←/→ select · Enter confirm\n  Esc deny · ↑/↓ PgUp/PgDn scroll", style=resolved.style("text")),
                 width,
                 theme=resolved.rich_theme(),
                 color_system=resolved.color_system,
             )
 
+        self._intent_visible = False
         if max_rows is None:
             visible_body = body_rows[self.scroll :] if self.scroll < len(body_rows) else []
+            self._intent_visible = self._selected_decision is not None or (self._confirm_grant is not None and self.scroll == 0)
             return [*header_rows, *visible_body, *action_rows]
 
         base_budget = max(1, max_rows - len(header_rows) - len(action_rows))
@@ -740,8 +821,14 @@ class InteractiveApproval:
         max_scroll = max(0, len(body_rows) - body_budget)
         self.scroll = min(max(0, self.scroll), max_scroll)
         visible_body = body_rows[self.scroll : self.scroll + body_budget]
+        indicator_rows = []
         if overflows:
             end_row = min(self.scroll + body_budget, len(body_rows))
-            indicator = resolved.fg("dim", f"  Lines {self.scroll + 1}–{end_row}/{len(body_rows)}")
-            return [*header_rows, *visible_body, indicator, *action_rows]
-        return [*header_rows, *visible_body, *action_rows]
+            indicator_rows.append(resolved.fg("dim", f"  Lines {self.scroll + 1}–{end_row}/{len(body_rows)}"))
+        rows = [*header_rows, *visible_body, *indicator_rows, *action_rows]
+        # The physical painter retains the tail when a frame is too tall.
+        # Do not acknowledge a decision whose identifying context was clipped.
+        self._intent_visible = len(rows) <= max_rows and (
+            self._selected_decision is not None or (self._confirm_grant is not None and self.scroll == 0)
+        )
+        return rows

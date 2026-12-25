@@ -304,7 +304,11 @@ def test_exact_command_id_wins_over_a_public_alias() -> None:
     assert _resolve_command_name(core, "help") == "help"
 
 
-def test_bare_client_startup_error_writes_stderr_without_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_bare_client_startup_error_writes_stderr_without_json(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     missing = tmp_path / "does-not-exist"
     state = tmp_path / "state"
     assert main(["--workspace", str(missing), "--state-dir", str(state)]) == 1
