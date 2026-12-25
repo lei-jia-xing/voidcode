@@ -239,7 +239,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "rpc" and hasattr(args, "session_id"):
             args.session_id = _resolve_session_ref(workspace, bare_directory, args.session_id, include_archived=True)
         if args.command == "run":
+            from .sdk._client_common import validated_session_id
+            from .sdk._client_run_models import _validated_prompt, _validated_root_action_budget, _validated_steps
+
+            # Invalid requests must not open/admit Core: a run-scoped CLI
+            # override can otherwise become the durable active configuration.
+            _validated_steps(args.max_steps)
+            _validated_root_action_budget(args.root_action_budget)
+            if args.session_id is not None:
+                validated_session_id(args.session_id)
             args.prompt = _resolve_run_prompt(args.prompt)
+            _validated_prompt(args.prompt)
             if args.images:
                 args.images_loaded = _load_cli_images(args.images)
             if getattr(args, "continue_latest", False) and open_core is _ORIGINAL_OPEN_CORE:
