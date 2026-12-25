@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -71,6 +73,26 @@ def test_cli_session_lineage_list_and_search(lineage: tuple[Path, Path]) -> None
     status, output, error = run_cli(workspace, state, "--text", "session", "search", "delegate-lineage-probe")
     assert status == 0, error
     assert "child of root-ses" in output and "delegate-lineage-probe" in output
+
+
+@pytest.mark.parametrize("arguments", [("list",), ("search", "delegate-lineage-probe")])
+def test_child_text_inspection_stays_lightweight(lineage: tuple[Path, Path], arguments: tuple[str, ...]) -> None:
+    workspace, state = lineage
+    script = """
+import sys
+from voidcode.cli import main
+assert main(sys.argv[1:]) == 0
+for module in ("voidcode.bootstrap", "voidcode.core.engine", "voidcode.sdk._client_protocol", "voidcode.sdk.ui"):
+    assert module not in sys.modules, module
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, "-C", str(workspace), "--state-dir", str(state), "--text", "session", *arguments],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "child of root-ses" in result.stdout
 
 
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX PTY support")
