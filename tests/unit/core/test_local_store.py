@@ -315,3 +315,16 @@ def test_gc_does_not_follow_replaced_state_parent(tmp_path: Path, monkeypatch: p
         collect_orphaned_local_dirs(root, live_session_ids=set(), apply=True)
     assert sentinel.read_text() == "KEEP"
     assert (original / "local" / "orphan").is_dir()
+
+
+@pytest.mark.parametrize("missing_flag", ["O_DIRECTORY", "O_NOFOLLOW"])
+def test_gc_missing_platform_flag_refuses_destructive_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing_flag: str) -> None:
+    root = tmp_path / "local"
+    (root / "orphan").mkdir(parents=True)
+    sentinel = root / "orphan" / "keep"
+    sentinel.write_text("KEEP")
+    monkeypatch.delattr(local_store.os, missing_flag, raising=False)
+    assert collect_orphaned_local_dirs(root, live_session_ids=set(), apply=False) == ("orphan",)
+    with pytest.raises(OSError, match="Cannot safely remove"):
+        collect_orphaned_local_dirs(root, live_session_ids=set(), apply=True)
+    assert sentinel.read_text() == "KEEP"
