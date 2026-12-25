@@ -7,14 +7,20 @@ with the loopback provider.
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
+
+import pytest
 
 from tests.fixtures.core_factory import loopback_server as _provider
 from tests.fixtures.narrowing import as_mapping
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
+from voidcode.capabilities.providers.registry import PROVIDER_TABLE
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import SqliteStore
 
@@ -114,3 +120,44 @@ def test_example_command_and_tool_share_durable_session_state(tmp_path: Path) ->
                 assert completions
                 result = as_mapping(completions[0].payload["result"], what="result")
                 assert result["status"] == "ok"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="requires Bash for the documented quickstart")
+def test_documented_tally_quickstart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plugin = _copy_example(tmp_path)
+    workspace = tmp_path / "workspace"
+    state = tmp_path / "state"
+    workspace.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    for row in PROVIDER_TABLE:
+        for variable in row.env_vars:
+            monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "config"))
+    readme = (_EXAMPLE / "README.md").read_text(encoding="utf-8")
+    config = readme.split("```toml\n", 1)[1].split("```", 1)[0]
+    config = config.replace('"/abs/path/to/tally-counter"', json.dumps(str(plugin)))
+    (workspace / "voidcode.toml").write_text(config, encoding="utf-8")
+
+    script = readme.split("```bash\n", 1)[1].split("```", 1)[0]
+    # Execute the literal doc sequence with this test's Python installation.
+    bootstrap = 'voidcode() { "$PYTHON" -m voidcode "$@"; }\npython() { "$PYTHON" "$@"; }\n'
+    result = subprocess.run(
+        ["bash", "-e", "-c", bootstrap + script],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        env={**os.environ, "WS": str(workspace), "STATE": str(state), "PYTHON": sys.executable},
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    _session, first, second, views = [json.loads(line) for line in result.stdout.splitlines()]
+    assert first["status"] == second["status"] == "ok"
+    assert first["data"] == {"total": 3, "updates": 1}
+    assert second["data"] == {"total": 5, "updates": 2}
+    tally = next(view for view in views["views"] if view["owner"] == "tally-counter")
+    assert tally["data"]["value"] == "5 (2 update(s))"
+    with SqliteStore(state / "voidcode.db") as store:
+        assert store.session_row("demo").turn == 0
+        stored, _version = store.plugin_state("tally-counter", "session", "demo")
+        assert stored == {"schema_version": 1, "total": 5, "updates": 2}

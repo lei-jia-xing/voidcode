@@ -100,7 +100,9 @@ arguments against the registered schema before dispatch; a schema failure is
 equal the model's generated schema, so declaration and parsing cannot drift.
 
 ```python
-from voidcode.sdk import Arguments, Field, PydanticTool, TextOutput, ToolCall, ToolDefinition, ToolSuccess
+from pydantic import Field
+
+from voidcode.sdk import Arguments, PydanticTool, TextOutput, ToolDefinition, ToolSuccess
 
 
 class EchoArgs(Arguments):
@@ -534,7 +536,7 @@ Run these in order; each step's failure names the layer at fault.
    targets the statusline. Dispatch semantics live in `choices_dispatch`,
    `validate_form_submission` (native numeric prefill accepted; typed strings validated strictly), and
    `is_read_only_load` (load runs only when the catalog command declares exactly the `read` effect).
-6. **Durable truth** — `show <sid> --events` (no config/runtime/revision
+6. **Durable truth** — `voidcode session show <sid> --events` (no config/runtime/revision
    needed) and the SQLite store (`plugin_state`, `core.tool_completed`,
    `core.command_completed`) confirm what actually committed.
 
