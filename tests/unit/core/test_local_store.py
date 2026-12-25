@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -239,27 +238,56 @@ def test_gc_does_not_follow_replaced_root(tmp_path: Path, monkeypatch: pytest.Mo
 
 
 @pytest.mark.skipif(not local_store._local_gc_fd_supported(), reason="requires fd-safe recursive removal")
-def test_gc_does_not_follow_replaced_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("linked", [False, True])
+def test_gc_does_not_open_replaced_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linked: bool) -> None:
     root = tmp_path / "local"
     (root / "orphan").mkdir(parents=True)
     original = tmp_path / "original-child"
+    (root / "orphan" / "original.txt").write_text("ORPHAN")
     outside = tmp_path / "outside"
     outside.mkdir()
-    sentinel = outside / "keep"
-    sentinel.write_text("KEEP")
-    real_rmtree = shutil.rmtree
+    (outside / "keep").write_text("KEEP")
+    real_open = os.open
 
-    def replace_child(path: Any, *args: Any, **kwargs: Any) -> None:
+    def replace_child(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
         if path == "orphan":
             (root / "orphan").rename(original)
-            _linked_directory(root / "orphan", outside)
-        real_rmtree(path, *args, **kwargs)
+            if linked:
+                _linked_directory(root / "orphan", outside)
+            else:
+                outside.rename(root / "orphan")
+        return real_open(path, flags, *args, **kwargs)
 
-    replace_child.avoids_symlink_attacks = True  # ty: ignore[unresolved-attribute]
-    monkeypatch.setattr(local_store.shutil, "rmtree", replace_child)
+    monkeypatch.setattr(local_store, "_local_gc_fd_supported", lambda: True)
+    monkeypatch.setattr(local_store.os, "open", replace_child)
     with pytest.raises(OSError):
         collect_orphaned_local_dirs(root, live_session_ids=set(), apply=True)
-    assert sentinel.read_text() == "KEEP"
+    assert (root / "orphan" / "keep").read_text() == "KEEP"
+    assert (original / "original.txt").read_text() == "ORPHAN"
+
+
+@pytest.mark.skipif(not local_store._local_gc_fd_supported(), reason="requires fd-safe recursive removal")
+def test_gc_never_recursively_removes_directory_substituted_after_pinning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "local"
+    (root / "orphan").mkdir(parents=True)
+    (root / "orphan" / "managed.txt").write_text("ORPHAN")
+    original = tmp_path / "original-child"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "sentinel").write_text("KEEP")
+    real_clear = local_store._clear_orphan_contents
+
+    def replace_child(descriptor: int) -> None:
+        (root / "orphan").rename(original)
+        outside.rename(root / "orphan")
+        real_clear(descriptor)
+
+    monkeypatch.setattr(local_store, "_clear_orphan_contents", replace_child)
+    with pytest.raises(OSError, match="orphan scratch directory changed"):
+        collect_orphaned_local_dirs(root, live_session_ids=set(), apply=True)
+    assert (root / "orphan" / "sentinel").read_text() == "KEEP"
+    # The opened original is what was eligible for reclamation, even if a
+    # non-cooperating process moves it after pinning. Never clear replacement.
     assert original.is_dir()
 
 

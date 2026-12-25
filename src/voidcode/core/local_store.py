@@ -69,6 +69,17 @@ def _same_directory(left: os.stat_result, right: os.stat_result) -> bool:
     return stat.S_ISDIR(left.st_mode) and stat.S_ISDIR(right.st_mode) and os.path.samestat(left, right)
 
 
+def _clear_orphan_contents(descriptor: int) -> None:
+    """Remove entries only below the already pinned orphan directory."""
+    with os.scandir(descriptor) as entries:
+        children = tuple((entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries)
+    for name, is_directory in children:
+        if is_directory:
+            shutil.rmtree(name, dir_fd=descriptor)
+        else:
+            os.unlink(name, dir_fd=descriptor)
+
+
 def collect_orphaned_local_dirs(local_root: Path, *, live_session_ids: set[str], apply: bool) -> tuple[str, ...]:
     """Find or safely remove orphan scratch dirs; never follow linked roots or children."""
     try:
@@ -108,17 +119,31 @@ def collect_orphaned_local_dirs(local_root: Path, *, live_session_ids: set[str],
             if not _same_directory(root_info, os.fstat(descriptor)):
                 raise OSError(f"local scratch root changed during garbage collection: {local_root}")
             with os.scandir(descriptor) as entries:
-                orphaned = tuple(
-                    sorted(entry.name for entry in entries if entry.name not in live_session_ids and entry.is_dir(follow_symlinks=False))
+                orphaned = sorted(
+                    (entry.name, info)
+                    for entry in entries
+                    if entry.name not in live_session_ids and stat.S_ISDIR((info := entry.stat(follow_symlinks=False)).st_mode)
                 )
             if apply:
-                for name in orphaned:
+                for name, scanned in orphaned:
                     if not _same_directory(parent_info, local_root.parent.lstat()) or not _same_directory(root_info, local_root.lstat()):
                         raise OSError(f"local scratch root changed during garbage collection: {local_root}")
-                    # Python's fd-based rmtree checks the child identity without
-                    # following replacement symlinks. Parent and root are pinned.
-                    shutil.rmtree(name, dir_fd=descriptor)
-            return orphaned
+                    child_fd = os.open(name, flags, dir_fd=descriptor)
+                    try:
+                        if not _same_directory(scanned, os.fstat(child_fd)) or not _same_directory(
+                            scanned, os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+                        ):
+                            raise OSError(f"orphan scratch directory changed during garbage collection: {name}")
+                        # A name can be replaced even by a real directory
+                        # after our scan. Clear only the pinned original,
+                        # never recursively delete a new object at that name.
+                        _clear_orphan_contents(child_fd)
+                        if not _same_directory(scanned, os.stat(name, dir_fd=descriptor, follow_symlinks=False)):
+                            raise OSError(f"orphan scratch directory changed during garbage collection: {name}")
+                        os.rmdir(name, dir_fd=descriptor)
+                    finally:
+                        os.close(child_fd)
+            return tuple(name for name, _ in orphaned)
         finally:
             os.close(descriptor)
     finally:
