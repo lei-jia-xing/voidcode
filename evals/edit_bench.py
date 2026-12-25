@@ -381,6 +381,7 @@ _PLAN_PATH = Path({plan_literal})
 
 
 class _OracleProvider:
+    configuration_mode = "independent"
     name = "eval_oracle"
 
     def __init__(self) -> None:
@@ -529,7 +530,6 @@ def run_edit_oracle_bench(
                     "schema_version": 1,
                     "model": {"model": "eval_oracle/deterministic"},
                     "policy": {"approval_mode": "yolo"},
-                    "providers": {"eval_oracle": {"api_key": "eval-key", "base_url": "http://127.0.0.1:1"}},
                     "plugins": plugins,
                 }
             ),

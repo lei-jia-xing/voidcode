@@ -46,6 +46,7 @@ from voidcode.sdk import Plugin, ProviderTurnRequest, ProviderTurnResult, ToolCa
 
 
 class _DelegationOracleProvider:
+    configuration_mode = "independent"
     name = "eval_delegation"
 
     def __init__(self) -> None:
@@ -303,7 +304,6 @@ def run_delegation_oracle_bench(ledger: EvalLedger, *, seed: int = 42) -> Experi
                     "schema_version": 1,
                     "model": {"model": "eval_delegation/deterministic"},
                     "policy": {"approval_mode": "yolo"},
-                    "providers": {"eval_delegation": {"api_key": "eval-key", "base_url": "http://127.0.0.1:1"}},
                     "plugins": {"eval_delegation_oracle": {"enabled": True, "path": str(plugin_pkg)}},
                 }
             ),
@@ -321,7 +321,6 @@ def run_delegation_oracle_bench(ledger: EvalLedger, *, seed: int = 42) -> Experi
                     "schema_version": 1,
                     "model": {"model": "eval_delegation/deterministic"},
                     "policy": {"approval_mode": "yolo"},
-                    "providers": {"eval_delegation": {"api_key": "eval-key", "base_url": "http://127.0.0.1:1"}},
                     "plugins": {"eval_delegation_oracle": {"enabled": True, "path": str(plugin_pkg)}},
                 }
             ),

@@ -64,6 +64,7 @@ from voidcode.sdk import Plugin, ProviderTurnRequest, ProviderTurnResult, ToolCa
 
 
 class _DiscoveryOracleProvider:
+    configuration_mode = "independent"
     name = "eval_discovery"
 
     def __init__(self) -> None:
@@ -199,7 +200,6 @@ def run_discovery_oracle_bench(ledger: EvalLedger, *, seed: int = 42) -> Experim
                     "schema_version": 1,
                     "model": {"model": "eval_discovery/deterministic"},
                     "policy": {"approval_mode": "yolo"},
-                    "providers": {"eval_discovery": {"api_key": "eval-key", "base_url": "http://127.0.0.1:1"}},
                     "plugins": {
                         "skills": {"enabled": True, "config": {"enabled": True}},
                         "eval_discovery_oracle": {"enabled": True, "path": str(plugin_pkg)},

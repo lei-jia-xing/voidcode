@@ -436,12 +436,14 @@ def test_provider_selection_must_be_a_registered_name(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="any admitted plugin"):
             _open(tmp_path)
 
-        # A model naming a provider that is not configured is refused too.
+        # An unknown provider is refused at registration even without a config
+        # entry: independent providers may legitimately require no credentials.
         del config["providers"]["ghost-adapter"]
         config["model"] = {"model": "ghost-adapter/whatever"}
         config_path.write_text(dumps_toml(config), encoding="utf-8")
-        with pytest.raises(ValueError, match="has no configured credential"):
+        with pytest.raises(ValueError, match="model provider 'ghost-adapter' is not registered by any admitted plugin"):
             _open(tmp_path)
+        assert server.requests == []
 
 
 def test_reload_approval_only_binds_the_approved_call_even_if_its_id_repeats(tmp_path: Path) -> None:
