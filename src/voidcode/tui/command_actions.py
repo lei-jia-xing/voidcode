@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -216,7 +217,17 @@ class CommandCoordinator:
         elif name == "palette":
             sessions.open_palette()
         elif name == "edit":
-            sessions.edit_in_external_editor(arg_str.strip())
+            target = arg_str.strip()
+            if target.startswith(('"', "'")):
+                try:
+                    words = shlex.split(target)
+                except ValueError:
+                    words = []
+                if len(words) != 1:
+                    app.status_line = "Usage: /edit [path] · close the quoted path"
+                    return
+                target = words[0]
+            sessions.edit_in_external_editor(target)
         elif name == "views":
             sessions.show_views(arg_str.strip())
         elif name == "trace":

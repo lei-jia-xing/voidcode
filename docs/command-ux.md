@@ -101,7 +101,11 @@ An unset local model shows /model and /login in the composer. Enter on a draft o
   Paths are always relative to the server workspace (the local client queries
   the same contract), never to the client process. A disabled files plugin or
   malformed answer is named in the transcript; the TUI never falls back to
-  reading its own file system.
+  reading its own file system. Selecting a path with spaces or other delimiters
+  inserts a quoted literal; a selected directory keeps the caret inside the
+  closing quote so its children can be completed immediately. The same
+  literal-path insertion works for `/export` and `/edit`, while shell prefixes
+  retain dialect-specific quoting.
 - Recursion is explicit: a `**` path segment (`@src/**`, `@src/**/frag`, or
   `@**/frag`) searches up to six directory levels below the named base; no
   marker keeps the existing one-directory prefix behavior. Prefix hits always

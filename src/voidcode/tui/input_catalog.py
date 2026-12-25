@@ -213,6 +213,14 @@ class InputCatalog:
         if match is None or match.target is None:
             return None
         tail = match.arguments
+        target = match.target
+        if isinstance(target, TuiControl):
+            if target.name == "edit":
+                return PathArgumentHint(query=tail)
+            if target.name == "export":
+                parts = tail.split(maxsplit=1)
+                if parts and parts[0].casefold() in _EXPORT_FORMATS and (len(parts) == 2 or tail[-1].isspace()):
+                    return PathArgumentHint(query=parts[1] if len(parts) == 2 else "")
         if not tail or tail[-1].isspace():
             preceding: tuple[str, ...] = tuple(tail.split())
             partial = ""
@@ -221,19 +229,14 @@ class InputCatalog:
             preceding = tuple(words[:-1])
             partial = words[-1]
 
-        target = match.target
         if isinstance(target, TuiControl):
             if preceding:
                 if len(preceding) == 1:
                     sub = preceding[0].casefold()
-                    if target.name == "export" and sub in _EXPORT_FORMATS:
-                        return PathArgumentHint(query=partial)
                     if target.name == "session" and sub in _SESSION_ID_SUBCOMMANDS:
                         include_archived, only_archived = _SESSION_ID_SUBCOMMANDS[sub]
                         return SessionArgumentHint(query=partial, include_archived=include_archived, only_archived=only_archived)
                 return None
-            if target.name == "edit":
-                return PathArgumentHint(query=partial)
             raw_options = list((local_choices or {}).get(target.name, ()))
         elif isinstance(target, CommandDescriptor):
             if tail.lstrip().startswith("{"):

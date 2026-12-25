@@ -852,3 +852,34 @@ def test_plugin_slash_command_json_key_completion() -> None:
     app._handle_composer_key(Key("tab"))
     _settle(app)
     assert app.composer.value == '/demo run {"retries": '
+
+
+def test_quoted_workspace_reference_and_edit_argument_keep_exact_path(tmp_path: Path) -> None:
+    directory = tmp_path / "space folder"
+    directory.mkdir()
+    (directory / 'leaf "quoted".txt').write_text("fixture", encoding="utf-8")
+    app, _ = _app(tmp_path)
+    _type_path(app, '@"space folder/leaf')
+    assert app.composer.completion == ('space folder/leaf "quoted".txt',)
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    expected = r'"space folder/leaf \"quoted\".txt" '
+    assert app.composer.value == expected
+
+    opened: list[str] = []
+    app._sessions.edit_in_external_editor = lambda target="": opened.append(target)
+    app.composer.set_text("")
+    _type_path(app, "/edit space")
+    assert app.composer.completion == ("space folder/",)
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    assert app.composer.value == '/edit "space folder/"'
+    assert app.composer.cursor == len(app.composer.value) - 1
+    _type_path(app, "leaf")
+    app._handle_composer_key(Key("tab"))
+    _settle(app)
+    assert app.composer.value == "/edit " + expected
+    assert app._dispatch_slash_command(app.composer.value)
+    assert opened == ['space folder/leaf "quoted".txt']
+    assert app._dispatch_slash_command("/edit space folder/leaf.txt")
+    assert opened[-1] == "space folder/leaf.txt"
