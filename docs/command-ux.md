@@ -61,7 +61,7 @@ Do not replace the catalog with a client-side list of plugin command names.
 
 The client-owned routes include `/session [id]`, `/new`, `/rewind [turn|last]`, `/model
 [provider/model]`, `/effort [level|off]`, `/permissions`, `/theme [name]`,
-`/palette`, `/edit [path]`, `/hotkeys`, `/trace`, `/thinking [on|off|toggle]`, `/copy`, `/export [md|markdown|jsonl] [path]`, and `/quit`.
+`/palette`, `/edit [path]`, `/hotkeys`, `/trace`, `/thinking [on|off|toggle]`, `/copy`, `/export [md|markdown|jsonl] [path]`, and `/quit`. The reasoning-effort picker and completion use the admitted model's declared levels; `off` is available only when a known ladder includes it. When the ladder is unknown, an explicit named effort can still be set for a custom model.
 Use `/session archive [id]` to archive a settled branch, `/session unarchive [id]` to restore it, and `/session prune-plan [id]` to inspect pruning blockers. `/session --include-archived` includes archived branches in the picker. Multi-argument completion offers root session IDs (filtered by archive status) for `/session archive|unarchive|prune-plan <id>` and workspace paths for `/export <fmt> <path>` and `/edit <path>`.
 
 Bare
