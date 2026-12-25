@@ -38,6 +38,7 @@ logger = logging.getLogger("voidcode.plugins.probe_test")
 
 
 class ProbeProvider:
+    configuration_mode = "workspace"
     name = "probe"
 
     def propose_turn(self, request):

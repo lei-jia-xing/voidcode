@@ -190,7 +190,7 @@ def test_environment_keys_admit_builtin_providers_without_explicit_entries(tmp_p
         "openrouter": {"api_key": "environment-openrouter-key", "base_url": "https://openrouter.ai/api/v1"},
     }
     assert admission.validate is not None
-    admission.validate(("deepseek", "openrouter"))
+    admission.validate({"deepseek": "workspace", "openrouter": "workspace"})
     public = json.dumps(json_wire_object(admission.revision_payload))
     assert "environment-openrouter-key" not in public
     assert "environment-deepseek-key" not in public
@@ -217,8 +217,13 @@ api_key = false
     providers = resolve_providers(load_config(tmp_path))
     assert providers["deepseek"] == {"api_key": "configured-key", "base_url": "https://example.invalid/v1"}
     assert providers["openrouter"] == {"api_key": None, "base_url": "https://openrouter.ai/api/v1"}
-    with pytest.raises(ValueError, match="explicit base_url"):
-        resolve_providers(parse_config({"providers": {"custom": {}}}))
+    # Custom adapters own their opaque configuration; the absence of an
+    # HTTP endpoint is not itself a failure. Their declared mode is checked
+    # when the actual plugin is admitted.
+    custom = resolve_providers(parse_config({"providers": {"custom": {}}}))
+    assert custom["custom"] == {"api_key": None, "base_url": None}
+    native = resolve_providers(parse_config({"providers": {"endpoint": {}}}), use_environment=False)
+    assert native["endpoint"]["base_url"] == "http://127.0.0.1:4000/v1"
 
 
 @pytest.mark.parametrize(

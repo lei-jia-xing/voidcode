@@ -11,18 +11,24 @@ import json
 from collections.abc import Iterator, Mapping
 
 from voidcode.sdk.provider import (
+    ProviderDelta,
+    ProviderDone,
     ProviderExecutionError,
     ProviderStreamEvent,
     ProviderTokenUsage,
+    ProviderToolCallCompleted,
+    ProviderToolCallDelta,
+    ProviderToolCallStarted,
     ProviderTurnRequest,
 )
+from voidcode.sdk.tools import ToolCall
 
 from ._wire_common import (
     DEFAULT_STREAM_FIRST_EVENT_TIMEOUT_SECONDS,
     Transport,
     TransportError,
     abort_signal_cancelled,
-    cancelled_events,
+    cancelled_error,
     iter_stream_with_timeout,
     normalize_tool_call_id,
     open_event_stream,
@@ -71,8 +77,7 @@ def stream_turn_events(
         aborted=lambda: abort_signal_cancelled(request),
     ):
         if abort_signal_cancelled(request):
-            yield from cancelled_events()
-            return
+            raise cancelled_error(provider_name, model_name)
         chunk = stream_chunk_payload(raw_chunk)
         if chunk.get("error") is not None or chunk.get("type") == "error":
             raise TransportError(chunk)
@@ -94,11 +99,11 @@ def stream_turn_events(
             value = delta.get(key)
             if isinstance(value, str) and value:
                 emitted_output = True
-                yield ProviderStreamEvent(kind="delta", channel="reasoning", text=value, metadata={"source": f"delta.{key}"})
+                yield ProviderDelta(channel="reasoning", text=value, metadata={"source": f"delta.{key}"})
         content = delta.get("content")
         if isinstance(content, str) and content:
             emitted_output = True
-            yield ProviderStreamEvent(kind="delta", channel="text", text=content)
+            yield ProviderDelta(channel="text", text=content)
         raw_tool_calls = delta.get("tool_calls")
         if raw_tool_calls is None:
             continue
@@ -191,19 +196,10 @@ def stream_turn_events(
                 if isinstance(raw_arguments, str):
                     fragment = raw_arguments
             if name is not None and previous.tool_name is None:
-                yield ProviderStreamEvent(
-                    kind="tool_call_start", channel="tool", tool_call_id=tool_id, tool_name=reverse.get(name, name), tool_call_ordinal=index
-                )
+                yield ProviderToolCallStarted(tool_call_id=tool_id, tool_name=reverse.get(name, name), ordinal=index)
             if fragment:
                 emitted_output = True
-                yield ProviderStreamEvent(
-                    kind="tool_call_delta",
-                    channel="tool",
-                    tool_call_id=tool_id,
-                    arguments_delta=fragment,
-                    tool_call_ordinal=index,
-                    fragment_ordinal=len(previous.fragments),
-                )
+                yield ProviderToolCallDelta(tool_call_id=tool_id, arguments_delta=fragment, fragment_ordinal=len(previous.fragments), ordinal=index)
             previous.tool_call_id = raw_id if isinstance(raw_id, str) else previous.tool_call_id
             previous.tool_name = name
             if fragment is not None:
@@ -251,16 +247,15 @@ def stream_turn_events(
                 retryable=False,
                 details={"source": "stream", "reason": "malformed_tool_call_arguments"},
             )
-        yield ProviderStreamEvent(
-            kind="tool_call_end",
-            channel="tool",
-            tool_call_id=normalize_tool_call_id(accumulator.tool_call_id, fallback=f"tool_call_{index + 1}"),
-            tool_name=reverse.get(accumulator.tool_name, accumulator.tool_name),
-            tool_call_ordinal=index,
-            parsed_arguments=parsed,
+        yield ProviderToolCallCompleted(
+            ordinal=index,
+            call=ToolCall(
+                tool_name=reverse.get(accumulator.tool_name, accumulator.tool_name),
+                arguments=parsed,
+                tool_call_id=normalize_tool_call_id(accumulator.tool_call_id, fallback=f"tool_call_{index + 1}"),
+            ),
         )
-    metadata["finish_reason_reported"] = finish_reason_reported
-    yield ProviderStreamEvent(kind="done", done_reason=done_reason, metadata=metadata, usage=latest_usage)
+    yield ProviderDone(done_reason=done_reason, metadata=metadata, usage=latest_usage, finish_reason_reported=finish_reason_reported)
     write_provider_trace(
         request=payload,
         response={"native_stream": True},

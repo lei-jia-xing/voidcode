@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from typing import ClassVar
 
 import httpx2
 from anthropic import APIConnectionError as AnthropicAPIConnectionError
@@ -12,9 +13,15 @@ from anthropic import APITimeoutError as AnthropicAPITimeoutError
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import (
     ModelContextLimits,
+    ProviderConfigurationMode,
+    ProviderDelta,
+    ProviderDone,
     ProviderExecutionError,
     ProviderStreamEvent,
     ProviderTokenUsage,
+    ProviderToolCallCompleted,
+    ProviderToolCallDelta,
+    ProviderToolCallStarted,
     ProviderTurnRequest,
     ProviderTurnResult,
 )
@@ -30,7 +37,7 @@ from ._wire_common import (
     Transport,
     TransportError,
     abort_signal_cancelled,
-    cancelled_events,
+    cancelled_error,
     decode_response_payload,
     fallback_execution_error,
     iter_stream_with_timeout,
@@ -88,6 +95,7 @@ class _ToolAccumulator:
 
 @dataclass(frozen=True, slots=True)
 class AnthropicMessagesProvider:
+    configuration_mode: ClassVar[ProviderConfigurationMode] = "workspace"
     name: str = "anthropic"
     config: AnthropicProviderConfig | None = None
     transport: Transport | None = None
@@ -404,8 +412,7 @@ class AnthropicMessagesProvider:
         provider_name = request.provider_name or self.name
         model_name = request.model_name or "unknown"
         if abort_signal_cancelled(request):
-            yield from cancelled_events()
-            return
+            raise cancelled_error(provider_name, model_name)
         try:
             payload = self._payload(request, stream=True)
             transport = self._transport()
@@ -427,8 +434,7 @@ class AnthropicMessagesProvider:
                 aborted=lambda: abort_signal_cancelled(request),
             ):
                 if abort_signal_cancelled(request):
-                    yield from cancelled_events()
-                    return
+                    raise cancelled_error(provider_name, model_name)
                 chunk = decode_response_payload(raw_chunk)
                 if chunk.get("type") == "error" or chunk.get("error") is not None:
                     raise TransportError(chunk)
@@ -460,13 +466,7 @@ class AnthropicMessagesProvider:
                             block.get("id") if isinstance(block.get("id"), str) else None, fallback=f"tool_call_{index + 1}"
                         )
                         accumulators[index] = _ToolAccumulator(tool_call_id=tool_id, tool_name=name, initial_input=dict(raw_input))
-                        yield ProviderStreamEvent(
-                            kind="tool_call_start",
-                            channel="tool",
-                            tool_call_id=tool_id,
-                            tool_name=reverse.get(name, name),
-                            tool_call_ordinal=index,
-                        )
+                        yield ProviderToolCallStarted(tool_call_id=tool_id, tool_name=reverse.get(name, name), ordinal=index)
 
                 elif event_type == "content_block_delta":
                     delta = chunk.get("delta")
@@ -476,12 +476,12 @@ class AnthropicMessagesProvider:
                     if delta_type == "text_delta" and isinstance(delta.get("text"), str):
                         if delta["text"]:
                             emitted_output = True
-                        yield ProviderStreamEvent(kind="delta", channel="text", text=delta["text"])
+                        yield ProviderDelta(channel="text", text=delta["text"])
                     elif delta_type == "thinking_delta" and isinstance(delta.get("thinking"), str):
                         if delta["thinking"]:
                             emitted_output = True
                         thinking_fragments[index].append(delta["thinking"])
-                        yield ProviderStreamEvent(kind="delta", channel="reasoning", text=delta["thinking"], metadata={"source": "delta.thinking"})
+                        yield ProviderDelta(channel="reasoning", text=delta["thinking"], metadata={"source": "delta.thinking"})
                     elif delta_type == "signature_delta" and isinstance(delta.get("signature"), str):
                         block = thinking_blocks[index]
                         prior_sig = block.get("signature")
@@ -492,13 +492,8 @@ class AnthropicMessagesProvider:
                             emitted_output = True
                         prior = accumulators[index]
                         prior.fragments.append(fragment)
-                        yield ProviderStreamEvent(
-                            kind="tool_call_delta",
-                            channel="tool",
-                            tool_call_id=prior.tool_call_id,
-                            arguments_delta=fragment,
-                            tool_call_ordinal=index,
-                            fragment_ordinal=len(prior.fragments) - 1,
+                        yield ProviderToolCallDelta(
+                            tool_call_id=prior.tool_call_id, arguments_delta=fragment, fragment_ordinal=len(prior.fragments) - 1, ordinal=index
                         )
                 elif event_type == "message_delta":
                     delta = chunk.get("delta")
@@ -535,13 +530,13 @@ class AnthropicMessagesProvider:
                         retryable=False,
                         details={"source": "stream", "reason": "malformed_tool_call_arguments"},
                     ) from exc
-                yield ProviderStreamEvent(
-                    kind="tool_call_end",
-                    channel="tool",
-                    tool_call_id=accumulator.tool_call_id,
-                    tool_name=reverse.get(accumulator.tool_name, accumulator.tool_name),
-                    tool_call_ordinal=index,
-                    parsed_arguments=json_wire_object(parsed),
+                yield ProviderToolCallCompleted(
+                    ordinal=index,
+                    call=ToolCall(
+                        tool_name=reverse.get(accumulator.tool_name, accumulator.tool_name),
+                        arguments=json_wire_object(parsed),
+                        tool_call_id=accumulator.tool_call_id,
+                    ),
                 )
             if thinking_blocks:
                 for index, fragments in thinking_fragments.items():
@@ -551,7 +546,12 @@ class AnthropicMessagesProvider:
             if done_reason == "unknown" and isinstance(stop_reason, str) and stop_reason.strip():
                 # Preserve reported but unmapped values for core diagnostics.
                 metadata["finish_reason_raw"] = stop_reason
-            yield ProviderStreamEvent(kind="done", done_reason=done_reason, metadata=metadata or None, usage=latest_usage)
+            yield ProviderDone(
+                done_reason=done_reason,
+                metadata=metadata or None,
+                usage=latest_usage,
+                finish_reason_reported=isinstance(stop_reason, str) and bool(stop_reason.strip()),
+            )
             write_provider_trace(
                 request=payload,
                 response={"native_stream": True},
@@ -566,8 +566,6 @@ class AnthropicMessagesProvider:
             )
         except Exception as exc:
             mapped = self._map_exception(exc, provider_name=provider_name, model_name=model_name, source="stream")
-            # Errors are raised to preserve runtime retry ownership;
-            # cancellation is the sole stream-local terminal event path.
             raise mapped from exc
 
 

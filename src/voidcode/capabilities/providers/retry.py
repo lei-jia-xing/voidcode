@@ -13,6 +13,8 @@ from voidcode.sdk.provider import (
     ModelContextLimits,
     ModelLimitsProvider,
     ProviderAbortSignal,
+    ProviderConfigurationMode,
+    ProviderDone,
     ProviderExecutionError,
     ProviderRetryNotice,
     ProviderStreamEvent,
@@ -20,6 +22,7 @@ from voidcode.sdk.provider import (
     ProviderTurnResult,
     StreamableTurnProvider,
     TurnProvider,
+    provider_event_has_output,
 )
 
 RetryNotice = ProviderRetryNotice
@@ -191,15 +194,6 @@ def run_with_retry[T](
     raise AssertionError("unreachable: retry loop always returns or raises")
 
 
-def _triggers_first_byte(event: ProviderStreamEvent) -> bool:
-    """Whether an event crosses the pre-first-byte threshold beyond which retries are unsafe."""
-    if event.kind == "delta":
-        return bool(event.text)
-    if event.kind in ("tool_call_start", "tool_call_delta"):
-        return bool(event.arguments_delta)
-    return event.kind == "tool_call_end"
-
-
 def stream_with_retry(
     stream_attempt: Callable[[int], Iterator[ProviderStreamEvent]],
     request: ProviderTurnRequest,
@@ -216,22 +210,11 @@ def stream_with_retry(
         buffered: list[ProviderStreamEvent] = []
         try:
             for event in stream_attempt(attempt):
-                if event.kind == "error" and not bytes_flowed and attempt < resolved.max_attempts:
-                    err = ProviderExecutionError(
-                        kind=event.error_kind or "provider_error",
-                        provider_name=provider,
-                        model_name=model,
-                        message=event.error or "provider stream failed",
-                        retryable=event.retryable,
-                        retry_after=event.retry_after,
-                    )
-                    if should_retry(err, policy=resolved):
-                        raise err
-                if not bytes_flowed and _triggers_first_byte(event):
+                if provider_event_has_output(event):
                     bytes_flowed = True
-                elif event.kind == "done":
+                if isinstance(event, ProviderDone):
                     saw_done = True
-                if bytes_flowed or saw_done or event.kind == "error":
+                if bytes_flowed or saw_done:
                     if buffered:
                         yield from buffered
                         buffered.clear()
@@ -250,7 +233,7 @@ def stream_with_retry(
                 yield from buffered
             return
         except ProviderExecutionError as exc:
-            if bytes_flowed or not should_retry(exc, policy=resolved) or attempt >= resolved.max_attempts:
+            if saw_done or bytes_flowed or not should_retry(exc, policy=resolved) or attempt >= resolved.max_attempts:
                 if buffered:
                     yield from buffered
                 raise
@@ -288,6 +271,10 @@ class RetryingTurnProvider:
     @property
     def name(self) -> str:
         return self._inner.name
+
+    @property
+    def configuration_mode(self) -> ProviderConfigurationMode:
+        return self._inner.configuration_mode
 
     def model_limits(self, model_name: str) -> ModelContextLimits | None:
         if isinstance(self._inner, ModelLimitsProvider):

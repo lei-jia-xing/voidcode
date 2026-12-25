@@ -4,9 +4,11 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from threading import Lock
+from typing import ClassVar
 
 from voidcode.sdk.provider import (
     ModelContextLimits,
+    ProviderConfigurationMode,
     ProviderExecutionError,
     ProviderStreamEvent,
     ProviderTurnRequest,
@@ -55,6 +57,8 @@ class WireRouting:
 @dataclass(frozen=True, slots=True)
 class RoutedTurnProvider:
     """TurnProvider dispatching model requests to the configured wire protocol."""
+
+    configuration_mode: ClassVar[ProviderConfigurationMode] = "workspace"
 
     name: str
     routing: WireRouting

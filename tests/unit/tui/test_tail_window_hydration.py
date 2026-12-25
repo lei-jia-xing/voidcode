@@ -50,6 +50,7 @@ from voidcode.sdk.provider import ProviderTokenUsage, ProviderTurnResult
 
 
 class ScriptedProvider:
+    configuration_mode = "workspace"
     name = "scripted"
 
     def __init__(self) -> None:

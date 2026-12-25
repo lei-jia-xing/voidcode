@@ -22,13 +22,18 @@ from voidcode.capabilities.providers.dispatch import RegisteredProvider, build_r
 from voidcode.sdk.provider import (
     ProviderAbortSignal,
     ProviderCacheRetention,
+    ProviderDelta,
+    ProviderDone,
     ProviderExecutionError,
     ProviderMessage,
     ProviderReasoningEffort,
     ProviderStreamEvent,
+    ProviderToolCallCompleted,
+    ProviderToolCallDelta,
+    ProviderToolCallStarted,
     ProviderTurnRequest,
 )
-from voidcode.sdk.tools import ToolDefinition
+from voidcode.sdk.tools import ToolCall, ToolDefinition
 
 _DONE_FRAME = b"data: [DONE]\n\n"
 _TERMINAL_STOP_USAGE: dict[str, object] = {
@@ -185,8 +190,13 @@ def _request(
     )
 
 
-def _lifecycle(events: list[ProviderStreamEvent]) -> list[tuple[str, str | None, str | None]]:
-    return [(event.kind, event.error_kind, event.done_reason) for event in events]
+def _assert_cancelled(stream) -> ProviderExecutionError:
+    with pytest.raises(ProviderExecutionError) as error:
+        next(stream)
+    assert error.value.kind == "cancelled" and error.value.retryable is False
+    with pytest.raises(StopIteration):
+        next(stream)
+    return error.value
 
 
 def test_a_stream_reports_reasoning_text_and_terminal_usage_as_events(start_sse_server: Callable[..., _SseLoopback]) -> None:
@@ -210,16 +220,16 @@ def test_a_stream_reports_reasoning_text_and_terminal_usage_as_events(start_sse_
     # ``include_usage`` is what makes the terminal usage frame arrive at all.
     assert request["stream_options"] == {"include_usage": True}
     # Deltas stay deltas: each event carries exactly the wire's own fragment.
-    assert [(event.kind, event.channel, event.text) for event in events] == [
-        ("delta", "reasoning", "weighing options"),
-        ("delta", "text", "alpha"),
-        ("delta", "text", "beta"),
-        ("done", "text", None),
+    assert events[:-1] == [
+        ProviderDelta("weighing options", "reasoning", {"source": "delta.reasoning_content"}),
+        ProviderDelta("alpha"),
+        ProviderDelta("beta"),
     ]
 
     terminal = events[-1]
-    assert terminal.done_reason == "stop"
-    assert terminal.metadata == {"request_id": "chunk-loopback", "served_model": "glm-4.5", "finish_reason_reported": True}
+    assert isinstance(terminal, ProviderDone)
+    assert terminal.done_reason == "stop" and terminal.finish_reason_reported is True
+    assert terminal.metadata == {"request_id": "chunk-loopback", "served_model": "glm-4.5"}
     assert terminal.usage is not None
     assert (
         terminal.usage.input_tokens,
@@ -290,17 +300,14 @@ def test_tool_call_fragments_are_reported_in_order_and_parsed_at_the_end(start_s
 
     events = list(provider.stream_turn(_request()))
 
-    assert [(event.kind, event.tool_call_id, event.tool_name, event.arguments_delta, event.fragment_ordinal) for event in events[:-1]] == [
-        ("tool_call_start", "call-7", "read", None, None),
-        ("tool_call_delta", "call-7", None, '{"pa', 0),
-        ("tool_call_delta", "call-7", None, 'th": "a.txt"}', 1),
-        ("tool_call_end", "call-7", "read", None, None),
+    assert events[:-1] == [
+        ProviderToolCallStarted(0, tool_call_id="call-7", tool_name="read"),
+        ProviderToolCallDelta(0, '{"pa', fragment_ordinal=0, tool_call_id="call-7"),
+        ProviderToolCallDelta(0, 'th": "a.txt"}', fragment_ordinal=1, tool_call_id="call-7"),
+        ProviderToolCallCompleted(0, ToolCall("read", {"path": "a.txt"}, "call-7")),
     ]
-    assert events[0].tool_call_ordinal == 0
-    assert events[3].parsed_arguments == {"path": "a.txt"}
-    assert events[-1].kind == "done" and events[-1].done_reason == "tool_calls"
-    # Arguments never ride along as aggregated text: only the parsed end event carries them.
-    assert all(event.text is None for event in events)
+    assert isinstance(events[-1], ProviderDone) and events[-1].done_reason == "tool_calls"
+    assert not any(isinstance(event, ProviderDelta) for event in events)
 
 
 def test_complete_and_fragmented_tool_calls_keep_their_wire_order(start_sse_server: Callable[..., _SseLoopback]) -> None:
@@ -312,11 +319,11 @@ def test_complete_and_fragmented_tool_calls_keep_their_wire_order(start_sse_serv
 
     events = list(_streaming_provider(server.base_url).stream_turn(_request()))
 
-    assert [(e.tool_call_ordinal, e.tool_call_id, e.tool_name, e.parsed_arguments) for e in events if e.kind == "tool_call_end"] == [
+    assert [(e.ordinal, e.call.tool_call_id, e.call.tool_name, e.call.arguments) for e in events if isinstance(e, ProviderToolCallCompleted)] == [
         (0, "a", "first", {"x": 1}),
         (1, "b", "second", {"y": 2}),
     ]
-    assert all(event.text is None for event in events)
+    assert not any(isinstance(event, ProviderDelta) for event in events)
 
 
 def test_an_unrecognized_finish_reason_stays_unknown_never_completed(start_sse_server: Callable[..., _SseLoopback]) -> None:
@@ -332,8 +339,8 @@ def test_an_unrecognized_finish_reason_stays_unknown_never_completed(start_sse_s
         "request_id": "chunk-loopback",
         "served_model": "glm-4.5",
         "finish_reason_raw": "something-new",
-        "finish_reason_reported": True,
     }
+    assert events[-1].finish_reason_reported is True
 
 
 def test_a_stream_without_a_terminal_marker_never_reports_completed(start_sse_server: Callable[..., _SseLoopback]) -> None:
@@ -364,10 +371,8 @@ def test_cancel_before_the_stream_sends_no_request_and_reports_cancelled(start_s
     provider = _streaming_provider(server.base_url)
     abort = DummyAbortSignal(cancelled=True, reason="user")
 
-    events = list(provider.stream_turn(_request(abort_signal=abort)))
-
-    assert _lifecycle(events) == [("error", "cancelled", None), ("done", None, "cancelled")]
-    assert events[0].error == "provider stream cancelled"
+    error = _assert_cancelled(provider.stream_turn(_request(abort_signal=abort)))
+    assert error.message == "provider stream cancelled"
     assert server.requests == []
 
 
@@ -390,11 +395,8 @@ def test_cancel_mid_stream_reports_cancelled_after_the_delta_already_yielded(sta
     assert (first.kind, first.channel, first.text) == ("delta", "text", "first")
 
     abort.set_cancelled(True, reason="user")
-    rest = list(stream)
-
-    assert _lifecycle(rest) == [("error", "cancelled", None), ("done", None, "cancelled")]
-    # ``second`` was never delivered: cancellation ends the turn where the caller asked.
-    assert all(event.text != "second" for event in rest)
+    # The very next operation fails; no second delta or fabricated terminal success.
+    _assert_cancelled(stream)
     assert len(server.requests) == 1
 
 
@@ -449,10 +451,7 @@ def test_a_stalled_chunk_with_a_pending_abort_is_cancelled_not_transient(start_s
     assert next(stream).text == "partial"
 
     abort.set_cancelled(True, reason="user")
-    remaining = list(stream)
-
-    assert _lifecycle(remaining) == [("error", "cancelled", None), ("done", None, "cancelled")]
-    assert remaining[0].retryable is False
+    _assert_cancelled(stream)
 
 
 def test_streaming_and_non_streaming_report_the_same_turn_facts(
@@ -483,7 +482,10 @@ def test_streaming_and_non_streaming_report_the_same_turn_facts(
     streamed = streamed_events[-1]
 
     assert direct.output == "same answer"
-    assert "".join(event.text or "" for event in streamed_events if event.channel == "reasoning") == "same reasoning"
+    assert (
+        "".join(event.text or "" for event in streamed_events if isinstance(event, ProviderDelta) and event.channel == "reasoning")
+        == "same reasoning"
+    )
     assert "".join(event.text or "" for event in streamed_events if event.kind == "delta" and event.channel == "text") == "same answer"
     assert direct.reasoning == "same reasoning"
     assert streamed.kind == "done"
@@ -525,13 +527,8 @@ def test_streamed_tool_calls_carry_the_same_facts_as_a_non_streamed_turn(
         "call-9",
         {"path": "a.txt"},
     )
-    (tool_event,) = (event for event in streamed_events if event.kind == "tool_call_end")
-    assert (tool_event.tool_call_ordinal, tool_event.tool_name, tool_event.tool_call_id, tool_event.parsed_arguments) == (
-        0,
-        direct.tool_calls[0].tool_name,
-        direct.tool_calls[0].tool_call_id,
-        direct.tool_calls[0].arguments,
-    )
+    (tool_event,) = (event for event in streamed_events if isinstance(event, ProviderToolCallCompleted))
+    assert tool_event.ordinal == 0 and tool_event.call == direct.tool_calls[0]
     assert streamed_events[-1].done_reason == direct.done_reason == "tool_calls"
 
 
@@ -553,12 +550,11 @@ def test_google_real_sdk_stream_preserves_terminal_and_cancellation_semantics(st
         assert next(stream).text == "first"
         if cancel:
             abort.set_cancelled(True)
-        remaining = list(stream)
-        assert remaining[-1].done_reason == ("cancelled" if cancel else "stop")
-        if cancel:
-            assert remaining[0].error_kind == "cancelled"
-            assert not any(event.kind == "delta" for event in remaining)
+            _assert_cancelled(stream)
         else:
+            remaining = list(stream)
+            assert isinstance(remaining[-1], ProviderDone) and remaining[-1].done_reason == "stop"
+            assert remaining[-1].finish_reason_reported is True
             assert remaining[0].text == "second"
             usage = remaining[-1].usage
             assert usage is not None
@@ -585,11 +581,8 @@ def test_google_cancel_while_waiting_does_not_wait_for_sdk_timeout(start_sse_ser
         assert next(stream).text == "partial"
         started = time.monotonic()
         timer.start()
-        remaining = list(stream)
+        _assert_cancelled(stream)
         assert time.monotonic() - started < 1
-        assert remaining[0].error_kind == "cancelled"
-        assert remaining[-1].done_reason == "cancelled"
-        assert not any(event.kind == "delta" for event in remaining)
     finally:
         timer.cancel()
         provider.close()

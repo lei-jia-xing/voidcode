@@ -6,14 +6,26 @@ import json
 from collections.abc import Generator, Iterator, Mapping
 from dataclasses import dataclass, field
 
-from voidcode.sdk.provider import ProviderExecutionError, ProviderStreamEvent, ProviderTurnRequest, ProviderTurnResult
+from voidcode.sdk.provider import (
+    ProviderDelta,
+    ProviderDone,
+    ProviderExecutionError,
+    ProviderStreamEvent,
+    ProviderToolCallCompleted,
+    ProviderToolCallDelta,
+    ProviderToolCallStarted,
+    ProviderTurnRequest,
+    ProviderTurnResult,
+    provider_event_has_output,
+)
+from voidcode.sdk.tools import ToolCall
 
 from ._wire_common import (
     DEFAULT_STREAM_FIRST_EVENT_TIMEOUT_SECONDS,
     Transport,
     TransportError,
     abort_signal_cancelled,
-    cancelled_events,
+    cancelled_error,
     iter_stream_with_timeout,
     open_event_stream,
     tool_name_maps,
@@ -89,26 +101,13 @@ def _call_from_item(
 
 
 def _start_event(call: _FunctionCall, reverse: Mapping[str, str]) -> ProviderStreamEvent:
-    return ProviderStreamEvent(
-        kind="tool_call_start",
-        channel="tool",
-        tool_call_id=call.call_id,
-        tool_name=reverse.get(call.name, call.name),
-        tool_call_ordinal=call.output_index,
-    )
+    return ProviderToolCallStarted(tool_call_id=call.call_id, tool_name=reverse.get(call.name, call.name), ordinal=call.output_index)
 
 
 def _delta_event(call: _FunctionCall, fragment: str) -> ProviderStreamEvent:
     ordinal = len(call.fragments)
     call.fragments.append(fragment)
-    return ProviderStreamEvent(
-        kind="tool_call_delta",
-        channel="tool",
-        tool_call_id=call.call_id,
-        arguments_delta=fragment,
-        tool_call_ordinal=call.output_index,
-        fragment_ordinal=ordinal,
-    )
+    return ProviderToolCallDelta(tool_call_id=call.call_id, arguments_delta=fragment, fragment_ordinal=ordinal, ordinal=call.output_index)
 
 
 def _finish_call(
@@ -195,13 +194,8 @@ def _finish_call(
         )
     call.ended = True
     events.append(
-        ProviderStreamEvent(
-            kind="tool_call_end",
-            channel="tool",
-            tool_call_id=call.call_id,
-            tool_name=reverse.get(call.name, call.name),
-            tool_call_ordinal=call.output_index,
-            parsed_arguments=parsed,
+        ProviderToolCallCompleted(
+            ordinal=call.output_index, call=ToolCall(tool_name=reverse.get(call.name, call.name), arguments=parsed, tool_call_id=call.call_id)
         )
     )
     return tuple(events)
@@ -234,8 +228,7 @@ def _drive_responses_stream(
         aborted=lambda: abort_signal_cancelled(request),
     ):
         if abort_signal_cancelled(request):
-            yield from cancelled_events()
-            return None
+            raise cancelled_error(provider_name, model_name)
         try:
             event = decode_responses_payload(raw_event)
         except ValueError:
@@ -303,7 +296,7 @@ def _drive_responses_stream(
             if delta:
                 emitted_output = True
                 reasoning_parts.append(delta)
-                yield ProviderStreamEvent(kind="delta", channel="reasoning", text=delta, metadata={"source": "response.reasoning_summary_text.delta"})
+                yield ProviderDelta(channel="reasoning", text=delta, metadata={"source": "response.reasoning_summary_text.delta"})
             continue
         if event_type in {"response.output_text.delta", "response.refusal.delta"}:
             delta = event.get("delta")
@@ -317,7 +310,7 @@ def _drive_responses_stream(
             if delta:
                 emitted_output = True
                 text_parts.append(delta)
-                yield ProviderStreamEvent(kind="delta", channel="text", text=delta)
+                yield ProviderDelta(channel="text", text=delta)
             continue
         if event_type == "response.output_item.added":
             item = event.get("item")
@@ -367,7 +360,7 @@ def _drive_responses_stream(
                 )
             complete_item = {"type": "function_call", "id": call.item_id, "call_id": call.call_id, "name": call.name, "arguments": arguments}
             for call_event in _finish_call(complete_item, index, calls, reverse, provider_name=provider_name, model_name=model_name):
-                if (call_event.kind == "tool_call_delta" and bool(call_event.arguments_delta)) or call_event.kind == "tool_call_end":
+                if provider_event_has_output(call_event):
                     emitted_output = True
                 yield call_event
             continue
@@ -376,7 +369,7 @@ def _drive_responses_stream(
             if isinstance(item, Mapping) and item.get("type") == "function_call":
                 index = _output_index(event.get("output_index"), provider_name=provider_name, model_name=model_name)
                 for call_event in _finish_call(item, index, calls, reverse, provider_name=provider_name, model_name=model_name):
-                    if (call_event.kind == "tool_call_delta" and bool(call_event.arguments_delta)) or call_event.kind == "tool_call_end":
+                    if provider_event_has_output(call_event):
                         emitted_output = True
                     yield call_event
             continue
@@ -401,7 +394,7 @@ def _drive_responses_stream(
             for index, item in enumerate(output_items):
                 if isinstance(item, Mapping) and item.get("type") == "function_call":
                     for call_event in _finish_call(item, index, calls, reverse, provider_name=provider_name, model_name=model_name):
-                        if (call_event.kind == "tool_call_delta" and bool(call_event.arguments_delta)) or call_event.kind == "tool_call_end":
+                        if provider_event_has_output(call_event):
                             emitted_output = True
                         yield call_event
             if "".join(text_parts) != (result.output or ""):
@@ -429,12 +422,11 @@ def _drive_responses_stream(
             retryable=not emitted_output,
         )
     metadata = dict(terminal_result.metadata or {})
-    metadata["finish_reason_reported"] = terminal_result.finish_reason_reported
-    yield ProviderStreamEvent(
-        kind="done",
+    yield ProviderDone(
         done_reason=terminal_result.done_reason,
         usage=terminal_result.usage,
         metadata=metadata,
+        finish_reason_reported=terminal_result.finish_reason_reported,
     )
     write_provider_trace(
         request=payload,
@@ -501,7 +493,7 @@ def collect_responses_stream(
     try:
         while True:
             try:
-                event = next(stream)
+                next(stream)
             except StopIteration as stop:
                 if isinstance(stop.value, ProviderTurnResult):
                     return stop.value
@@ -511,14 +503,6 @@ def collect_responses_stream(
                     model_name=model_name,
                     reason="missing_terminal_event",
                 ) from None
-            if event.kind == "error":
-                raise ProviderExecutionError(
-                    kind=event.error_kind or "provider_error",
-                    provider_name=provider_name,
-                    model_name=model_name,
-                    message=event.error or "provider stream failed",
-                    retryable=bool(event.retryable),
-                )
     finally:
         stream.close()
 

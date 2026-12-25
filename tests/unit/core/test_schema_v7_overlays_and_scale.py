@@ -48,6 +48,7 @@ _RECORDS_FILE = "provider_requests.jsonl"
 
 
 class RecordingProvider(TurnProvider):
+    configuration_mode = "workspace"
     def __init__(self, provider_name: str, workspace: Path) -> None:
         self._name = provider_name
         self._workspace = workspace

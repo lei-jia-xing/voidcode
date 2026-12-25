@@ -205,13 +205,13 @@ def test_provider_interrupted_event_preserves_structured_error_metadata(tmp_path
     plugin_dir = tmp_path / "ext" / "err_provider"
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "__init__.py").write_text(
-        """\
-from voidcode.sdk import Plugin, ProviderExecutionError, ProviderTurnRequest, ProviderTurnResult
+        """from voidcode.sdk import Plugin, ProviderExecutionError, ProviderTurnRequest, ProviderTurnResult
 
 NEXT_ERROR: ProviderExecutionError | None = None
 
 
 class _ErrProvider:
+    configuration_mode = "workspace"
     name = "errprov"
 
     def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult:

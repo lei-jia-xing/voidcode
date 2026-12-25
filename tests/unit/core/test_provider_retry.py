@@ -74,6 +74,7 @@ from voidcode.sdk.provider import ProviderTurnResult
 
 
 class FlakyProvider:
+    configuration_mode = "workspace"
     name = "flaky"
 
     def __init__(self) -> None:
@@ -253,6 +254,7 @@ from voidcode.sdk.provider import ProviderExecutionError, ProviderTurnResult
 
 
 class UnwrappedProvider:
+    configuration_mode = "workspace"
     name = "raw"
 
     def __init__(self) -> None:

@@ -63,6 +63,7 @@ from voidcode.sdk import Plugin, ProviderTurnRequest, ProviderTurnResult, ToolCa
 
 
 class _SeedProvider:
+    configuration_mode = "independent"
     name = "eval_seed"
 
     def __init__(self) -> None:
@@ -172,7 +173,6 @@ def run_compaction_checkpoint_bench(
                     "schema_version": 1,
                     "model": {"model": "eval_seed/deterministic"},
                     "policy": {"approval_mode": "yolo"},
-                    "providers": {"eval_seed": {"api_key": "eval-key", "base_url": "http://127.0.0.1:1"}},
                     "plugins": {
                         "eval_seed_provider": {"enabled": True, "path": str(plugin_root)},
                     },

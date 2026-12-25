@@ -14,10 +14,12 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
+from typing import ClassVar
 
 from voidcode.sdk.provider import (
     ModelContextLimits,
     ModelLimitsProvider,
+    ProviderConfigurationMode,
     ProviderExecutionError,
     ProviderStreamEvent,
     ProviderTurnRequest,
@@ -26,7 +28,6 @@ from voidcode.sdk.provider import (
     TurnProvider,
 )
 
-from .native._wire_common import cancelled_events
 from .native.config import (
     AnthropicProviderConfig,
     CopilotProviderConfig,
@@ -73,29 +74,42 @@ def _entry_payload(provider_name: str, entry: Mapping[str, object]) -> dict[str,
     return payload
 
 
-def provider_configs(config: Mapping[str, object]) -> ProviderConfigs:
-    """Build the typed provider configuration from the core-injected section.
-
-    Every field is the vendor's own configuration, parsed by the same shape
-    rules a configuration file used. Credentials were resolved once at
-    admission; this parser never reads the environment. An id the product does
-    not declare resolves as a custom endpoint.
-    """
+def _provider_entries(config: Mapping[str, object]) -> dict[str, Mapping[str, object]]:
+    """Own provider names once without interpreting any vendor's payload."""
     raw = config.get("providers")
-    payload: dict[str, object] = {}
-    custom: dict[str, object] = {}
     if raw is not None and not isinstance(raw, Mapping):
         raise ValueError("providers config must be an object")
-    names: set[str] = set()
+    entries: dict[str, Mapping[str, object]] = {}
     for raw_name, raw_entry in (raw or {}).items():
         if not isinstance(raw_name, str) or not raw_name.strip():
             raise ValueError("provider names must be non-empty strings")
         name = canonical_provider_id(raw_name)
-        if name in names:
+        if name in entries:
             raise ValueError(f"duplicate provider id '{name}': provider ids are case-insensitive")
-        names.add(name)
         if not isinstance(raw_entry, Mapping):
             raise ValueError(f"provider '{name}' config must be an object")
+        entries[name] = raw_entry
+    return entries
+
+
+def native_provider_inputs(config: Mapping[str, object]) -> dict[str, object]:
+    """The builtin factory owns only its registered native provider entries.
+
+    Other provider plugins receive the original opaque configuration from
+    the Core. Do not infer a native HTTP wire for a third-party entry.
+    """
+    return {**config, "providers": {name: entry for name, entry in _provider_entries(config).items() if name in PROVIDER_TABLE_BY_ID}}
+
+
+def provider_configs(config: Mapping[str, object]) -> ProviderConfigs:
+    """Build the typed native adapter configuration from explicitly supplied entries.
+
+    This also supports explicit custom endpoint configuration used by native
+    adapter utilities; the bundled plugin passes only its registered IDs.
+    """
+    payload: dict[str, object] = {}
+    custom: dict[str, object] = {}
+    for name, raw_entry in _provider_entries(config).items():
         entry = _entry_payload(name, raw_entry)
         if name in PROVIDER_TABLE_BY_ID:
             payload[name] = entry
@@ -438,6 +452,8 @@ def _build_oauth_refresher(
 class RegisteredProvider:
     """One provider name the core can select; requests route by their own provider id."""
 
+    configuration_mode: ClassVar[ProviderConfigurationMode] = "workspace"
+
     def __init__(
         self,
         name: str,
@@ -617,11 +633,6 @@ class RegisteredProvider:
                         continue
                     raise
         except ProviderExecutionError as exc:
-            # An abort while the transport is blocked has the same terminal
-            # events as one observed between chunks.
-            if exc.kind == "cancelled":
-                yield from cancelled_events()
-                return
             raise _redacted_execution_error(exc, self._secrets()) from None
 
     def close(self) -> None:

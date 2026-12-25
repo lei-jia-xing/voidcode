@@ -11,6 +11,7 @@ import pytest
 
 from tests.fixtures.narrowing import as_mapping, as_sequence
 from voidcode.capabilities.providers.dispatch import RegisteredProvider, build_registered_providers
+from voidcode.sdk.json_values import json_wire_value
 from voidcode.sdk.provider import (
     ProviderAbortSignal,
     ProviderCacheRetention,
@@ -228,7 +229,8 @@ def test_non_streaming_response_preserves_reasoning_summary_and_usage(provider: 
     saved_items = as_sequence(state["output"], what="output")
     saved_reasoning = as_mapping(saved_items[0], what="output[0]")
     assert saved_reasoning["encrypted_content"] == reasoning["encrypted_content"]
-    assert saved_reasoning["summary"] == reasoning["summary"]
+    assert isinstance(saved_reasoning["summary"], tuple)
+    assert json_wire_value(saved_reasoning["summary"]) == reasoning["summary"]
 
 
 def test_tool_call_continuation_uses_prior_response_id_and_keeps_opaque_items(provider: RegisteredProvider, server: _ResponsesLoopback) -> None:
@@ -373,10 +375,11 @@ def test_stream_cancellation_stops_after_the_observed_summary_delta(provider: Re
     first = next(events)
     assert first.kind == "delta" and first.channel == "reasoning"
     abort.set_cancelled(True, reason="caller stopped")
-    remaining = list(events)
-
-    assert [event.kind for event in remaining] == ["error", "done"]
-    assert remaining[-1].done_reason == "cancelled"
+    with pytest.raises(ProviderExecutionError) as error:
+        next(events)
+    assert error.value.kind == "cancelled" and error.value.retryable is False
+    with pytest.raises(StopIteration):
+        next(events)
     assert server.paths == ["/v1/responses"]
 
 

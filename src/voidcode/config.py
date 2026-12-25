@@ -540,7 +540,7 @@ def resolve_providers(
         if base_url is None and row is not None:
             base_url = os.environ.get("ENDPOINT_BASE_URL") if use_environment and name == "endpoint" else None
             base_url = base_url or row.default_base_url
-        if base_url is None:
+        if base_url is None and row is not None:
             raise ValueError(f"provider {name} requires an explicit base_url")
         extra: dict[str, object] = {} if entry is None else {str(k): v for k, v in entry.extra.items()}
         if entry is not None and "api_key" in entry.model_fields_set:

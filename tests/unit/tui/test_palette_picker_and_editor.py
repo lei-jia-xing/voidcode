@@ -272,6 +272,26 @@ def test_load_model_choices_fetches_dynamic_provider_models_with_cache(tmp_path:
     assert calls == ["openrouter"]
 
 
+def test_model_picker_keeps_external_configured_models_without_native_discovery(tmp_path: Path, monkeypatch) -> None:
+    from voidcode.capabilities.providers.registry import PROVIDER_TABLE
+    from voidcode.tui import operations
+    from voidcode.tui.views import InteractiveModelPicker
+
+    for row in PROVIDER_TABLE:
+        for variable in row.env_vars:
+            monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setattr(operations, "auth_path", lambda: tmp_path / "no-auth.json")
+    (tmp_path / "voidcode.toml").write_text('[model]\nmodel = "echo/demo"\n[providers.echo]\ncustom = "local"\n', encoding="utf-8")
+
+    def discovery_forbidden(*args, **kwargs):
+        raise AssertionError("native model discovery must not guess an external provider's wire")
+
+    monkeypatch.setattr(operations, "_live_provider_models", discovery_forbidden)
+    picker = InteractiveModelPicker(revision_id="rev")
+    result = operations.load_model_choices(tmp_path, picker=picker, session_id="s", generation=0)
+    assert result.error is None and result.models == ("echo/demo",)
+
+
 def test_busy_command_serializes_with_reload_without_sequence_mismatch(tmp_path: Path) -> None:
     import threading
     import time

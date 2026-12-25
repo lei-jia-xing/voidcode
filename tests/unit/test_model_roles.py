@@ -68,7 +68,7 @@ def test_admit_live_fails_closed_on_unconfigured_role_provider_and_roundtrips_sn
     admission = admit_live(bad_cfg, workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-bad")
     assert admission.validate is not None
     with pytest.raises(ValueError, match=r"model\.roles\.smol"):
-        admission.validate(["endpoint", "openai"])
+        admission.validate({"endpoint": "workspace", "openai": "workspace"})
 
     good_cfg = parse_config(
         {
@@ -82,7 +82,7 @@ def test_admit_live_fails_closed_on_unconfigured_role_provider_and_roundtrips_sn
     )
     good = admit_live(good_cfg, workspace=tmp_path, bundled_sources=bundled_sources(), revision_id="rev-good", use_environment=False)
     assert good.validate is not None
-    good.validate(["endpoint", "openai"])
+    good.validate({"endpoint": "workspace", "openai": "workspace"})
 
     providers_src = next(p for p in good.plugins if p.plugin_id == "providers")
     other_src = next(p for p in good.plugins if p.plugin_id == "btw")

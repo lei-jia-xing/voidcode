@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
 from ..sdk.json_values import own_json_object
-from ..sdk.provider import ProviderReasoningEffort
+from ..sdk.provider import ProviderConfigurationMode, ProviderReasoningEffort
 from .plugins import PluginSource
 
 __all__ = [
@@ -54,7 +54,7 @@ class Admission:
     revision_payload: Mapping[str, object]
     private_snapshot: Mapping[str, object]
     config: ExecutionConfig
-    validate: Callable[[Sequence[str]], None] | None = None
+    validate: Callable[[Mapping[str, ProviderConfigurationMode]], None] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.revision_id, str) or not self.revision_id:

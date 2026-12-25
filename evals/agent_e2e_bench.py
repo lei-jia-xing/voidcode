@@ -1380,6 +1380,7 @@ def _messages_since_last_user(messages):
 
 
 class _E2EOracleProvider:
+    configuration_mode = "independent"
     name = "eval_e2e"
 
     def __init__(self, arm: str) -> None:
@@ -1583,7 +1584,6 @@ def _write_voidcode_toml(
         payload["sandbox"] = {"mode": "read-only"}
     plugins: dict[str, object] = {}
     if oracle_plugin_pkg is not None:
-        payload["providers"] = {_ORACLE_PROVIDER_ID: {"api_key": "eval-key", "base_url": "http://127.0.0.1:1"}}
         plugins["eval_e2e_oracle"] = {"enabled": True, "path": str(oracle_plugin_pkg), "config": {"arm": oracle_arm}}
     if drift_hook_pkg is not None:
         plugins["eval_drift_hook"] = {

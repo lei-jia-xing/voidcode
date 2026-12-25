@@ -18,7 +18,7 @@ from threading import Event, Lock, Thread
 from time import monotonic
 from typing import Literal, Protocol
 
-from voidcode.sdk.provider import ProviderDoneReason, ProviderExecutionError, ProviderStreamEvent, ProviderTokenUsage, ProviderTurnRequest
+from voidcode.sdk.provider import ProviderDoneReason, ProviderExecutionError, ProviderTokenUsage, ProviderTurnRequest
 
 type ProviderErrorSource = Literal["api", "stream", "model_listing"]
 type _StreamPumpKind = Literal["opened", "item", "done", "error"]
@@ -406,10 +406,11 @@ def strip_base_url(base_url: str | None, default: str) -> str:
     return (base_url or default).strip().rstrip("/") or default
 
 
-def cancelled_events() -> Generator[ProviderStreamEvent]:
-    """The terminal sequence for a cancelled provider stream."""
-    yield ProviderStreamEvent(kind="error", channel="error", error="provider stream cancelled", error_kind="cancelled", retryable=False)
-    yield ProviderStreamEvent(kind="done", done_reason="cancelled")
+def cancelled_error(provider_name: str, model_name: str) -> ProviderExecutionError:
+    """One terminal failure shared by all native provider stream cancellations."""
+    return ProviderExecutionError(
+        kind="cancelled", provider_name=provider_name, model_name=model_name, message="provider stream cancelled", retryable=False
+    )
 
 
 def open_event_stream(transport: Transport, payload: dict[str, object], *, timeout_seconds: float) -> Iterator[object]:

@@ -89,10 +89,12 @@ def test_google_stream_cancellation_does_not_report_success(before_start):
     if not before_start:
         assert next(events).text == "first"
         abort.set_cancelled(True)
-    error = next(events)
-    assert error.kind == "error" and error.error_kind == "cancelled"
+    with pytest.raises(ProviderExecutionError) as error:
+        next(events)
+    assert error.value.kind == "cancelled" and error.value.retryable is False
     assert raw.closed == (0 if before_start else 1)
-    assert next(events).done_reason == "cancelled"
+    with pytest.raises(StopIteration):
+        next(events)
     events.close()
     if before_start:
         assert raw.pulled == 0

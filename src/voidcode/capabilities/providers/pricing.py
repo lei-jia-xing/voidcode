@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from voidcode.sdk.provider import ProviderStreamEvent, ProviderTokenUsage, ProviderTurnRequest, ProviderTurnResult
+from voidcode.sdk.provider import ProviderDone, ProviderStreamEvent, ProviderTokenUsage, ProviderTurnRequest, ProviderTurnResult
 
 from .native.model_catalog import ProviderModelMetadata, static_catalog_metadata
 from .native.naming import canonical_provider_id
@@ -38,7 +38,9 @@ def price_result(request: ProviderTurnRequest, result: ProviderTurnResult) -> Pr
 
 
 def price_event(request: ProviderTurnRequest, event: ProviderStreamEvent) -> ProviderStreamEvent:
-    """Attach the catalog cost to a stream event that carries usage."""
+    """Attach the catalog cost to the terminal usage receipt."""
+    if not isinstance(event, ProviderDone):
+        return event
     priced = price_usage(provider_name=request.provider_name or "", model_name=request.model_name or "", usage=event.usage)
     return event if priced is event.usage else replace(event, usage=priced)
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import Any, ClassVar, Literal, cast
 
 import httpx2
 from openai import APIError as OpenAIAPIError
@@ -17,6 +17,7 @@ from openai import OpenAI
 
 from voidcode.sdk.provider import (
     ModelContextLimits,
+    ProviderConfigurationMode,
     ProviderExecutionError,
     ProviderStreamEvent,
     ProviderTurnRequest,
@@ -29,7 +30,7 @@ from ._wire_common import (
     Transport,
     TransportError,
     abort_signal_cancelled,
-    cancelled_events,
+    cancelled_error,
     decode_response_payload,
     resolve_timeout,
 )
@@ -158,6 +159,7 @@ class OpenAIChatCompletionsTransport(OpenAIHttpTransport[OpenAI]):
 
 @dataclass(frozen=True, slots=True)
 class OpenAIChatCompletionsProvider:
+    configuration_mode: ClassVar[ProviderConfigurationMode] = "workspace"
     name: str = "openai"
     config: OpenAIProviderConfig | ProviderEndpointConfig | None = None
     transport: Transport | None = None
@@ -386,8 +388,7 @@ class OpenAIChatCompletionsProvider:
         provider_name = request.provider_name or self.name
         model_name = request.model_name or "unknown"
         if abort_signal_cancelled(request):
-            yield from cancelled_events()
-            return
+            raise cancelled_error(provider_name, model_name)
         try:
             payload = self._payload(request, stream=True)
             if self._uses_responses_api():

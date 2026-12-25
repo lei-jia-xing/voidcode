@@ -12,14 +12,16 @@ from uuid import uuid4
 from ...sdk.codec import encode_provider_result
 from ...sdk.hooks import ContextContribution, RequestWindow, TurnAbort
 from ...sdk.provider import (
-    ProviderDoneReason,
+    ProviderDelta,
     ProviderExecutionError,
     ProviderReasoningEffort,
     ProviderRetryNotice,
+    ProviderStreamEvent,
     ProviderTurnRequest,
     ProviderTurnResult,
+    collect_provider_stream,
+    provider_result_issue,
 )
-from ...sdk.tools import ToolCall
 from ..cancellation import Cancellation
 from ..coverage import fit_output_tokens_to_context_window
 from ..events import EventType
@@ -124,43 +126,12 @@ def stream_provider_turn(
 ) -> ProviderTurnResult:
     """Aggregate one provider stream into propose_turn's turn shape, with progress."""
     session_id = execution.session.session_id
-
-    def malformed(message: str) -> ProviderExecutionError:
-        return ProviderExecutionError(
-            kind="provider_error", provider_name=provider_name, model_name=request.model_name or "unknown", message=message, retryable=False
-        )
-
-    numbered = request if request.attempt > 0 else replace(request, attempt=1)
-    text_parts: list[str] = []
-    reasoning_parts: list[str] = []
-    calls: dict[int, ToolCall] = {}
-    pending: set[int] = set()
-    metadata: dict[str, object] = {}
-    usage = None
-    done_reason: ProviderDoneReason = "unknown"
-    finish_reason_reported = False
-    saw_done = False
-    bytes_flowed = False
     stream_t0 = time.monotonic()
 
-    def _mark_first_byte(started: float = stream_t0) -> None:
-        nonlocal bytes_flowed
-        if not bytes_flowed:
-            bytes_flowed = True
-            if first_token_ms is not None and not first_token_ms:
-                first_token_ms.append(max(0, int((time.monotonic() - started) * 1000)))
-
-    for event in snapshot.plugin_runtime.stream_turn(numbered, provider=provider_name):
-        if saw_done:
-            raise malformed("provider stream continued after its terminal event")
-        if event.kind == "delta":
-            if event.channel not in ("text", "reasoning"):
-                raise malformed("provider stream delta requires a text or reasoning channel")
-            if not event.text:
-                continue
-            _mark_first_byte()
-            parts = reasoning_parts if event.channel == "reasoning" else text_parts
-            parts.append(event.text)
+    def observe(event: ProviderStreamEvent) -> None:
+        if first_token_ms is not None and not first_token_ms:
+            first_token_ms.append(max(0, int((time.monotonic() - stream_t0) * 1000)))
+        if isinstance(event, ProviderDelta):
             host.commit_pipeline.report_provider_progress(
                 session_id,
                 run_id=execution.run_id,
@@ -169,63 +140,13 @@ def stream_provider_turn(
                 channel=event.channel,
                 text_delta=event.text,
             )
-        elif event.kind in ("tool_call_start", "tool_call_delta", "tool_call_end"):
-            ordinal = event.tool_call_ordinal
-            if type(ordinal) is not int or ordinal < 0:
-                raise malformed("provider stream requires a non-negative tool call ordinal")
-            if ordinal in calls:
-                raise malformed("provider stream continued a completed tool call")
-            if event.kind != "tool_call_end":
-                pending.add(ordinal)
-                if event.arguments_delta:
-                    _mark_first_byte()
-                continue
-            _mark_first_byte()
-            name, arguments, call_id = event.tool_name, event.parsed_arguments, event.tool_call_id
-            if not isinstance(name, str) or not name or not isinstance(arguments, Mapping):
-                raise malformed("provider stream ended with an incomplete tool call")
-            if call_id is not None and (not isinstance(call_id, str) or not call_id):
-                raise malformed("provider stream tool call id was malformed")
-            calls[ordinal] = ToolCall(name, arguments, call_id)
-            pending.discard(ordinal)
-        elif event.kind == "error":
-            raise ProviderExecutionError(
-                kind=event.error_kind or "provider_error",
-                provider_name=provider_name,
-                model_name=request.model_name or "unknown",
-                message=event.error or "provider stream failed",
-                retryable=event.retryable,
-                retry_after=event.retry_after,
-            )
-        elif event.kind == "done":
-            saw_done = True
-            if event.done_reason is not None:
-                done_reason = event.done_reason
-            if event.usage is not None:
-                usage = event.usage
-            if event.metadata:
-                metadata.update(event.metadata)
-                finish_reason_reported = bool(event.metadata.get("finish_reason_reported", finish_reason_reported))
-        else:
-            raise malformed(f"unknown provider stream event: {event.kind!r}")
-    if not saw_done:
-        raise ProviderExecutionError(
-            kind="provider_error",
-            provider_name=provider_name,
-            model_name=request.model_name or "unknown",
-            message="provider stream ended without a terminal event",
-            retryable=not bytes_flowed,
-        )
-    if pending:
-        raise malformed("provider stream ended with an incomplete tool call")
-    return ProviderTurnResult(
-        tool_calls=tuple(calls[index] for index in sorted(calls)),
-        output="".join(text_parts),
-        reasoning="".join(reasoning_parts) or None,
-        usage=usage,
-        done_reason=done_reason,
-        finish_reason_reported=finish_reason_reported,
-        metadata=metadata or None,
+
+    numbered = request if request.attempt > 0 else replace(request, attempt=1)
+    return collect_provider_stream(
+        snapshot.plugin_runtime.stream_turn(numbered, provider=provider_name),
+        provider_name=provider_name,
+        model_name=request.model_name or "unknown",
+        on_output=observe,
     )
 
 
@@ -403,6 +324,14 @@ def execute_provider_call(
                 observed_request,
                 provider=dispatch.provider_name,
             )
+        if not isinstance(turn, ProviderTurnResult):
+            raise ProviderExecutionError(
+                kind="provider_error",
+                provider_name=dispatch.provider_name,
+                model_name=dispatch.model_name,
+                message="provider must return ProviderTurnResult",
+                retryable=False,
+            )
         elapsed_ms = max(0, int((time.monotonic() - t0) * 1000))
     except Exception as exc:
         # A join observing the first interrupted checkpoint must already
@@ -513,10 +442,6 @@ def settle_model_turn(
     cursor = execution.cursor
     cursor.step += 1
 
-    ids = [call.tool_call_id for call in turn.tool_calls]
-    has_duplicate_or_missing_ids = any(not identity for identity in ids) or len(ids) != len(set(ids))
-    invalid_done_reason = turn.done_reason not in {"stop", "tool_calls", "completed", "pause_turn"}
-
     model_turn_payload: dict[str, object] = {
         "result": encode_provider_result(turn),
         "dispatch_sequence": intent_seq,
@@ -530,14 +455,9 @@ def settle_model_turn(
     if dispatch.effective_abort.cancelled and turn.done_reason == "cancelled":
         return stop_fn(execution, dispatch.effective_abort.reason or "run cancelled", model_turn, stop_cause=dispatch.effective_abort.stop_cause)
 
-    if has_duplicate_or_missing_ids:
-        return fail_fn(execution, "provider returned missing/duplicate native call identities", model_turn)
-
-    if invalid_done_reason:
-        return fail_fn(execution, f"provider did not complete its turn: {turn.done_reason}", model_turn)
-
-    if turn.done_reason == "tool_calls" and not turn.tool_calls:
-        return fail_fn(execution, "provider indicated tool calls but returned none", model_turn)
+    issue = provider_result_issue(turn)
+    if issue is not None:
+        return fail_fn(execution, issue, model_turn)
 
     if turn.tool_calls:
         # A native batch starts at its first member, and the checkpoint

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 from google.genai import types
@@ -16,6 +17,8 @@ from voidcode.capabilities.providers.native.openai_responses_stream import strea
 from voidcode.capabilities.providers.native.openai_stream import stream_turn_events
 from voidcode.capabilities.providers.retry import RetryingTurnProvider, _retry_delay_seconds, stream_with_retry
 from voidcode.sdk.provider import (
+    ProviderConfigurationMode,
+    ProviderDone,
     ProviderExecutionError,
     ProviderMessage,
     ProviderStreamEvent,
@@ -47,6 +50,8 @@ class _ScriptedTransport:
 
 
 class _FnStreamProvider(StreamableTurnProvider):
+    configuration_mode: ClassVar[ProviderConfigurationMode] = "workspace"
+
     def __init__(self, name: str, fn) -> None:
         self._name = name
         self._fn = fn
@@ -441,9 +446,26 @@ def test_stream_with_retry_retries_clean_empty_stream_return(monkeypatch: pytest
         attempts = attempt
         if attempt == 1:
             return iter(())
-        return iter((ProviderStreamEvent(kind="done", done_reason="stop"),))
+        return iter((ProviderDone(done_reason="stop"),))
 
     events = list(stream_with_retry(_attempt, _request("openai"), provider="openai"))
     assert attempts == 2
     assert len(sleeps) == 1
     assert events[-1].kind == "done" and events[-1].done_reason == "stop"
+
+
+def test_stream_with_retry_never_restarts_an_empty_reported_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    sleeps = _no_sleep(monkeypatch)
+    attempts: list[int] = []
+
+    def _attempt(attempt: int) -> Iterator[ProviderStreamEvent]:
+        attempts.append(attempt)
+        yield ProviderDone(done_reason="stop")
+        raise ProviderExecutionError(kind="rate_limit", provider_name="openai", model_name="test-model", message="late failure", retryable=True)
+
+    events = stream_with_retry(_attempt, _request("openai"), provider="openai")
+    assert next(events) == ProviderDone(done_reason="stop")
+    with pytest.raises(ProviderExecutionError, match="late failure"):
+        next(events)
+    assert attempts == [1]
+    assert sleeps == []

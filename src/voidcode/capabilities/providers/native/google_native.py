@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 import httpx
 from google import genai
@@ -14,12 +14,18 @@ from google.oauth2 import service_account
 
 from voidcode.sdk.provider import (
     ModelContextLimits,
+    ProviderConfigurationMode,
+    ProviderDelta,
+    ProviderDone,
     ProviderEffortLevel,
     ProviderExecutionError,
     ProviderStreamEvent,
     ProviderTokenUsage,
+    ProviderToolCallCompleted,
+    ProviderToolCallStarted,
     ProviderTurnRequest,
     ProviderTurnResult,
+    provider_event_has_output,
 )
 from voidcode.sdk.tools import ToolCall
 
@@ -30,7 +36,7 @@ from ._wire_common import (
     OwnedResource,
     ProviderErrorSource,
     abort_signal_cancelled,
-    cancelled_events,
+    cancelled_error,
     fallback_execution_error,
     iter_stream_with_timeout,
     normalize_tool_call_id,
@@ -109,6 +115,7 @@ def _service_account_project_id(credentials: Any) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class GoogleGenAIProvider:
+    configuration_mode: ClassVar[ProviderConfigurationMode] = "workspace"
     name: str = "google"
     config: GoogleProviderConfig | None = None
     client: Any | None = None
@@ -352,27 +359,16 @@ class GoogleGenAIProvider:
                 call = self._tool_call_from_part(part, request, ordinal=ordinal)
                 if call is None:
                     continue
-                yield ProviderStreamEvent(
-                    kind="tool_call_start",
-                    channel="tool",
-                    tool_call_id=call.tool_call_id,
-                    tool_name=call.tool_name,
-                    tool_call_ordinal=ordinal,
-                )
-                yield ProviderStreamEvent(
-                    kind="tool_call_end",
-                    channel="tool",
-                    tool_call_id=call.tool_call_id,
-                    tool_name=call.tool_name,
-                    tool_call_ordinal=ordinal,
-                    parsed_arguments=dict(call.arguments),
+                yield ProviderToolCallStarted(tool_call_id=call.tool_call_id, tool_name=call.tool_name, ordinal=ordinal)
+                yield ProviderToolCallCompleted(
+                    ordinal=ordinal, call=ToolCall(tool_name=call.tool_name, arguments=dict(call.arguments), tool_call_id=call.tool_call_id)
                 )
                 ordinal += 1
                 continue
             text = getattr(part, "text", None)
             if isinstance(text, str) and text:
                 channel = "reasoning" if bool(getattr(part, "thought", False)) else "text"
-                yield ProviderStreamEvent(kind="delta", channel=channel, text=text)
+                yield ProviderDelta(channel=channel, text=text)
 
     def propose_turn(self, request: ProviderTurnRequest) -> ProviderTurnResult:
         provider_name = request.provider_name or self.name
@@ -483,8 +479,7 @@ class GoogleGenAIProvider:
         provider_name = request.provider_name or self.name
         model_name = request.model_name or "unknown"
         if abort_signal_cancelled(request):
-            yield from cancelled_events()
-            return
+            raise cancelled_error(provider_name, model_name)
         try:
             system, contents = google_contents(request, default_provider_name=self.name)
             config = self._config(request, system)
@@ -521,14 +516,13 @@ class GoogleGenAIProvider:
                     if GoogleWireCodec.finish_reason_reported(candidate_finish):
                         raw_finish = candidate_finish
                     for stream_event in self._events_from_response(chunk, request, ordinal_offset=tool_call_ordinal):
-                        if (stream_event.kind == "delta" and bool(stream_event.text)) or stream_event.kind == "tool_call_end":
+                        if provider_event_has_output(stream_event):
                             emitted_output = True
                         yield stream_event
-                        if stream_event.kind == "tool_call_end":
+                        if isinstance(stream_event, ProviderToolCallCompleted):
                             tool_call_ordinal += 1
             if abort_signal_cancelled(request):
-                yield from cancelled_events()
-                return
+                raise cancelled_error(provider_name, model_name)
             if raw_finish is None:
                 if not saw_chunks:
                     raise ProviderExecutionError(
@@ -561,16 +555,14 @@ class GoogleGenAIProvider:
             stream_metadata = self._signed_parts_metadata(parts)
             if done_reason == "unknown":
                 stream_metadata["finish_reason_raw"] = raw_token
-            yield ProviderStreamEvent(kind="done", done_reason=done_reason, metadata=stream_metadata or None, usage=latest_usage)
+            yield ProviderDone(done_reason=done_reason, metadata=stream_metadata or None, usage=latest_usage, finish_reason_reported=True)
             write_provider_trace(
                 request=_google_trace_request(model_name=model_name, system=system, contents=contents, config=config),
                 response={"native_stream": True},
                 metadata=_google_trace_metadata(request=request, provider_name=provider_name, stream=True),
             )
-        except ProviderExecutionError as exc:
-            if exc.kind != "cancelled":
-                raise
-            yield from cancelled_events()
+        except ProviderExecutionError:
+            raise
         except Exception as exc:
             raise self._map_exception(exc, provider_name=provider_name, model_name=model_name, source="stream") from exc
 

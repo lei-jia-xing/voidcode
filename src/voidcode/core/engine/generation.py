@@ -204,7 +204,7 @@ class CapabilityGeneration:
         runtime = _build_runtime(host, plugins, revision_id=revision_id, sandbox=sandbox)
         try:
             if admission is not None and admission.validate is not None:
-                admission.validate(runtime.providers)
+                admission.validate(runtime.provider_configuration_modes)
             bindings = runtime.tool_bindings
             commands = _CORE_COMMANDS
             if host.reload_manager is not None:

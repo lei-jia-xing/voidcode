@@ -171,6 +171,7 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self._tools = {}
         self._tool_sources = {}
         self._providers = {}
+        self._provider_modes = {}
         self._commands = {}
         self._views = {}
         self._context_callbacks = {}

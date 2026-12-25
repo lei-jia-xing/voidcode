@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 
@@ -23,6 +24,9 @@ from voidcode.capabilities.providers.native.errors import provider_execution_err
 from voidcode.capabilities.providers.native.file_store import FileCredentialStore
 from voidcode.config import parse_config
 from voidcode.sdk.provider import (
+    ProviderConfigurationMode,
+    ProviderDelta,
+    ProviderDone,
     ProviderExecutionError,
     ProviderMessage,
     ProviderStreamEvent,
@@ -59,6 +63,8 @@ def test_proactive_oauth_refresh_rotates_token_and_rebuilds_adapter(tmp_path: Pa
     closed_keys: list[str | None] = []
 
     class _StubAdapter:
+        configuration_mode: ClassVar[ProviderConfigurationMode] = "workspace"
+
         def __init__(self, key: str | None) -> None:
             self._key = key
 
@@ -118,6 +124,7 @@ def test_reactive_401_refreshes_once_and_adopts_peer_rotation_without_double_spe
     monkeypatch.setitem(oauth_flows.FLOWS, "anthropic", SimpleNamespace(provider_id="anthropic", refresh=_should_not_double_spend))
 
     class _StubStreamAdapter(StreamableTurnProvider):
+        configuration_mode: ClassVar[ProviderConfigurationMode] = "workspace"
         name = "anthropic"
 
         def __init__(self, key: str | None) -> None:
@@ -133,8 +140,8 @@ def test_reactive_401_refreshes_once_and_adopts_peer_rotation_without_double_spe
             del request
             if self._key == "tok-stale":
                 raise ProviderExecutionError(kind="missing_auth", provider_name="anthropic", model_name="m", message="401 expired")
-            yield ProviderStreamEvent(kind="delta", channel="text", text=f"stream:{self._key}")
-            yield ProviderStreamEvent(kind="done", done_reason="stop")
+            yield ProviderDelta(channel="text", text=f"stream:{self._key}")
+            yield ProviderDone(done_reason="stop")
 
     monkeypatch.setattr(dispatch_mod, "_materialize", lambda name, entry: _StubStreamAdapter(getattr(entry, "api_key", None)))
 
@@ -180,6 +187,7 @@ def test_reactive_401_from_real_error_parser_refreshes_once_for_propose_and_stre
         return err
 
     class _StubAdapter(StreamableTurnProvider):
+        configuration_mode: ClassVar[ProviderConfigurationMode] = "workspace"
         name = "anthropic"
 
         def __init__(self, key: str | None) -> None:
@@ -195,8 +203,8 @@ def test_reactive_401_from_real_error_parser_refreshes_once_for_propose_and_stre
             del request
             if self._key == "tok-stale":
                 raise _real_401_error()
-            yield ProviderStreamEvent(kind="delta", channel="text", text=f"stream:{self._key}")
-            yield ProviderStreamEvent(kind="done", done_reason="stop")
+            yield ProviderDelta(channel="text", text=f"stream:{self._key}")
+            yield ProviderDone(done_reason="stop")
 
     monkeypatch.setattr(dispatch_mod, "_materialize", lambda name, entry: _StubAdapter(getattr(entry, "api_key", None)))
 
@@ -239,6 +247,7 @@ def test_reactive_401_stops_after_one_retry_when_refreshed_token_still_401(tmp_p
     seen_keys: list[str | None] = []
 
     class _Always401Adapter(StreamableTurnProvider):
+        configuration_mode: ClassVar[ProviderConfigurationMode] = "workspace"
         name = "anthropic"
 
         def __init__(self, key: str | None) -> None:

@@ -52,6 +52,34 @@ third-party dependencies; anything core-shaped goes through
 `PluginServices`. No private core import exists — bundled plugins use the
 same public seam, so an author hits no ceiling they do not also hit.
 
+### Model providers
+
+Register a provider instance in `Plugin(providers=(provider,))`. Implement
+`TurnProvider` (a name, explicit `configuration_mode`, and `propose_turn`);
+`StreamableTurnProvider` additionally implements `stream_turn`. The
+configuration mode is `"workspace"` if a provider requires an
+admitted root `[providers.<name>]` entry, or `"independent"` if it
+manages itself without such an entry. Native adapters still require their
+configured endpoints and authentication where applicable. Independent means
+no mandatory workspace provider configuration, not a waiver of adapter
+authentication or Core's execution policy.
+
+With the public typed SDK, a stream yields `ProviderDelta`,
+`ProviderToolCallStarted`, `ProviderToolCallDelta`,
+`ProviderToolCallCompleted`, and exactly one `ProviderDone`. Only the
+completed call carries executable arguments and a stable native identity.
+Raise `ProviderExecutionError` for failures (including cancellation), with
+explicit retry information as appropriate; do not emit a successful terminal
+receipt afterward. The Core alone settles durable state and governs tool
+execution. `collect_provider_stream` and `provider_result_issue` expose
+the same pure collector and terminal consistency check to provider authors
+without a Core, network or private runtime imports.
+
+For a no-credential deterministic external example, see
+[echo-provider](../../examples/echo-provider/). `doctor` cannot verify a
+custom adapter's own readiness offline without loading it; actual generation
+admission verifies its registration and declared configuration mode.
+
 ## 3. Tools: effects, approval, read-only, schema, errors
 
 Each tool declares `effects` (`read`, `write`, `execute`, `network`,

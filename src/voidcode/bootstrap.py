@@ -6,10 +6,10 @@ import hashlib
 import json
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple
+from typing import Final, Literal, NamedTuple
 from uuid import uuid4
 
 from ._paths import state_directory as state_directory
@@ -43,10 +43,7 @@ from .projections.trace import TraceProjector
 from .projections.usage import UsageProjector
 from .sdk._session_row import validated_session_id
 from .sdk.json_values import canonical_json, json_wire_object
-
-if TYPE_CHECKING:
-    pass
-
+from .sdk.provider import ProviderConfigurationMode
 
 BUNDLED_PLUGIN_IDS = (
     "ast_grep",
@@ -514,6 +511,8 @@ def _missing_provider_error(label: str, target: str) -> str:
     from .capabilities.providers.registry import PROVIDER_TABLE_BY_ID
 
     row = PROVIDER_TABLE_BY_ID.get(provider_name)
+    if row is None:
+        return f"{label} provider {provider_name!r} requires [providers.{provider_name}] configuration for {target!r}"
     hints: list[str] = []
     if row is not None and row.env_vars:
         hints.append(f"export {row.env_vars[0]}=...")
@@ -523,33 +522,31 @@ def _missing_provider_error(label: str, target: str) -> str:
     return f"{label} provider {provider_name!r} has no configured credential for {target!r} ({remediation})"
 
 
-def _validate_configured_models(config: Config, *, providers: Mapping[str, object]) -> None:
-    model = config.model.model
-    if model is not None:
-        provider_name, separator, model_name = model.partition("/")
-        if not separator or not model_name or provider_name not in providers:
-            raise ValueError(_missing_provider_error("model", model))
-    for role, target in config.model.roles.as_mapping().items():
+def _validate_configured_models(
+    config: Config,
+    *,
+    providers: Mapping[str, object],
+    registered: Mapping[str, ProviderConfigurationMode],
+    require_registered: bool = True,
+) -> None:
+    targets = [] if config.model.model is None else [("model", config.model.model)]
+    targets.extend((f"model.roles.{role}", target) for role, target in config.model.roles.as_mapping().items())
+    for label, target in targets:
         provider_name, separator, model_name = target.partition("/")
-        if not separator or not model_name or provider_name not in providers:
-            raise ValueError(_missing_provider_error(f"model.roles.{role}", target))
+        if not separator or not provider_name or not model_name:
+            raise ValueError(_missing_provider_error(label, target))
+        mode = registered.get(provider_name)
+        if mode is None and require_registered:
+            raise ValueError(f"{label} provider {provider_name!r} is not registered by any admitted plugin")
+        if mode == "workspace" and provider_name not in providers:
+            raise ValueError(_missing_provider_error(label, target))
 
 
-def validate_providers(config: Config, registered: Sequence[str], *, providers: Mapping[str, object]) -> None:
-    names = set(registered)
-    _validate_configured_models(config, providers=providers)
-    model = config.model.model
-    if model is not None:
-        provider_name = model.partition("/")[0]
-        if provider_name not in names:
-            raise ValueError(f"model provider {provider_name!r} is not registered by any admitted plugin")
-    for role, target in config.model.roles.as_mapping().items():
-        provider_name = target.partition("/")[0]
-        if provider_name not in names:
-            raise ValueError(f"model.roles.{role} provider {provider_name!r} is not registered by any admitted plugin")
+def validate_providers(config: Config, registered: Mapping[str, ProviderConfigurationMode], *, providers: Mapping[str, object]) -> None:
+    _validate_configured_models(config, providers=providers, registered=registered)
     if not config.providers:
         return
-    missing = sorted(set(config.providers) - names)
+    missing = sorted(set(config.providers) - registered.keys())
     if missing:
         raise ValueError(f"provider {missing[0]!r} is not registered by any admitted plugin")
 
@@ -675,7 +672,14 @@ def _open_core(
     if current_revision is None:
         raw_providers = admission.private_snapshot.get("providers")
         if isinstance(raw_providers, Mapping):
-            _validate_configured_models(config, providers=raw_providers)
+            # Only the actual bundled providers source has an authoritative
+            # native catalog available before executing any plugin factory.
+            from .capabilities.providers.registry import PROVIDER_TABLE_BY_ID
+
+            builtin_root = bundled_sources()["providers"].resolve()
+            native_enabled = any(source.plugin_id == "providers" and source.root.resolve() == builtin_root for source in admission.plugins)
+            native_modes: dict[str, ProviderConfigurationMode] = {name: "workspace" for name in PROVIDER_TABLE_BY_ID} if native_enabled else {}
+            _validate_configured_models(config, providers=raw_providers, registered=native_modes, require_registered=False)
         snapshots.write(admission.revision_id, admission.private_snapshot)
         wrote_snapshot = True
 
@@ -780,7 +784,7 @@ def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None
                 validate = admission.validate
                 if validate is None:
                     raise RuntimeError("admitted generation has no provider validator")
-                validate(candidate_runtime.providers)
+                validate(candidate_runtime.provider_configuration_modes)
                 fact_observers = dict(candidate_runtime.observer_owners)
                 removed = previous - admission.plugin_ids
                 for row, _ in store.workspace_plugin_states(str(workspace)):

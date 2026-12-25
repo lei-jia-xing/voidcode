@@ -307,7 +307,7 @@ def test_provider_errors_and_resume_validation_message() -> None:
     assert "Value error, " not in msg
 
 
-def test_doctor_catches_unknown_provider_and_missing_base_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_doctor_catches_unknown_and_unregistered_provider(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -335,7 +335,7 @@ def test_doctor_catches_unknown_provider_and_missing_base_url(tmp_path: Path, mo
     assert proc2.returncode == 1
     doc2 = json.loads(proc2.stdout)
     cred2 = next(c for c in doc2["checks"] if c["name"] == "credentials")
-    assert cred2["status"] == "error" and "base_url" in cred2["summary"]
+    assert cred2["status"] == "error" and "mygw" in cred2["summary"] and "registration" in cred2["summary"]
 
 
 def test_execute_run_streaming_validates_max_steps_before_create_session() -> None:

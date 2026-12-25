@@ -19,8 +19,9 @@ from voidcode._rewind_restore import rewind_with_file_restore as _run_rewind_wit
 from voidcode.auth_store import AuthStore, auth_path
 from voidcode.capabilities.atomic_file import replace_file
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION, PathCompletionRequest, PathCompletionResult
-from voidcode.capabilities.providers.dispatch import RegisteredProvider, provider_configs
+from voidcode.capabilities.providers.dispatch import RegisteredProvider, native_provider_inputs, provider_configs
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
+from voidcode.capabilities.providers.native.naming import BUILTIN_PROVIDER_IDS, canonical_provider_id
 from voidcode.config import CONFIG_FILE_NAME, ModelField, load_config, resolve_providers, update_model_section, update_tui_section
 from voidcode.sdk._client_protocol import SessionTransport
 from voidcode.sdk.provider import ImageAttachment, ProviderExecutionError, ProviderTurnResult
@@ -590,22 +591,35 @@ def load_model_choices(workspace: Path, *, picker: InteractiveModelPicker, sessi
     """Read the packaged catalog plus live model lists for dynamic configured providers."""
     try:
         config = load_config(workspace, allow_missing=True)
-        entry = config.plugins.get("providers")
+        from voidcode.bootstrap import bundled_sources, discover_plugin_entries, merged_entries
+
+        entries = merged_entries(config, bundled_sources(), discover_plugin_entries(workspace))
+        entry = entries.get("providers")
+        native_enabled = entry is not None and entry.enabled and entry.path is None
         stored = AuthStore(auth_path()).read_all()
-        providers = resolve_providers(config, stored_credentials=stored) if entry is None or (entry.enabled and entry.path is None) else {}
+        providers = resolve_providers(config, stored_credentials=stored) if native_enabled else {}
+        native = native_provider_inputs({"providers": providers})["providers"]
+        assert isinstance(native, Mapping)
         models_list: list[str] = []
         live_errors: list[str] = []
-        for provider in providers:
+        for provider in native:
             static_ids = static_catalog_model_ids(provider)
             if static_ids:
                 models_list.extend(f"{provider}/{model}" for model in static_ids)
                 continue
             try:
-                live_ids = _live_provider_models(workspace, provider, providers)
+                live_ids = _live_provider_models(workspace, provider, native)
             except (ProviderExecutionError, ValueError, OSError) as exc:
                 live_errors.append(f"{provider}: {exc}")
                 continue
             models_list.extend(f"{provider}/{model}" for model in live_ids)
+        # An explicitly configured external model is selectable without
+        # attempting to use the native OpenAI-compatible discovery transport.
+        targets = (() if config.model.model is None else (config.model.model,)) + tuple(config.model.roles.as_mapping().values())
+        for target in targets:
+            provider_id = canonical_provider_id(target.partition("/")[0])
+            if (not native_enabled or provider_id not in BUILTIN_PROVIDER_IDS) and target not in models_list:
+                models_list.append(target)
         warning = f"{'; '.join(live_errors)}. Use /model <provider/model> for a custom model." if live_errors else None
         if not models_list and warning:
             return ModelChoicesLoadedEvent(

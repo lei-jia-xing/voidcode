@@ -1,11 +1,13 @@
 """Local provider fixture for governed read turns. Never contacts a model."""
 
 from collections.abc import Mapping
+from typing import ClassVar
 
-from voidcode.sdk import Plugin, ProviderTokenUsage, ProviderTurnRequest, ProviderTurnResult, ToolCall
+from voidcode.sdk import Plugin, ProviderConfigurationMode, ProviderTokenUsage, ProviderTurnRequest, ProviderTurnResult, ToolCall
 
 
 class ReadProvider:
+    configuration_mode: ClassVar[ProviderConfigurationMode] = "independent"
     name = "perf"
 
     def __init__(self, *, report_usage: bool) -> None:
