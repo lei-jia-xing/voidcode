@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 from pathlib import Path
 from typing import Final
 
@@ -57,18 +58,68 @@ def delete_session_local_dir(local_root: Path, session_id: str) -> None:
         shutil.rmtree(target)
 
 
+def _local_gc_fd_supported() -> bool:
+    """Whether local cleanup can pin a non-followed root and unlink below it."""
+    return bool(
+        getattr(os, "O_DIRECTORY", 0) and getattr(os, "O_NOFOLLOW", 0) and os.scandir in os.supports_fd and shutil.rmtree.avoids_symlink_attacks
+    )
+
+
+def _same_directory(left: os.stat_result, right: os.stat_result) -> bool:
+    return stat.S_ISDIR(left.st_mode) and stat.S_ISDIR(right.st_mode) and os.path.samestat(left, right)
+
+
 def collect_orphaned_local_dirs(local_root: Path, *, live_session_ids: set[str], apply: bool) -> tuple[str, ...]:
-    """Return (and when *apply* is true, delete) ``local/`` directories without live sessions."""
-    if not local_root.is_dir():
+    """Find or safely remove orphan scratch dirs; never follow linked roots or children."""
+    try:
+        parent_info = local_root.parent.lstat()
+    except FileNotFoundError:
         return ()
-    root = local_root.resolve()
-    removed: list[str] = []
-    for entry in sorted(root.iterdir()):
-        if not entry.is_dir() or entry.is_symlink():
-            continue
-        if entry.name in live_session_ids:
-            continue
-        removed.append(entry.name)
-        if apply:
-            shutil.rmtree(entry)
-    return tuple(removed)
+    if not stat.S_ISDIR(parent_info.st_mode) or local_root.parent.is_junction():
+        raise OSError(f"local scratch parent must be a regular directory: {local_root.parent}")
+    try:
+        root_info = local_root.lstat()
+    except FileNotFoundError:
+        return ()
+    if not stat.S_ISDIR(root_info.st_mode) or local_root.is_junction():
+        raise OSError(f"local scratch root must be a regular directory: {local_root}")
+
+    if not _local_gc_fd_supported():
+        # Preview is still useful without a no-follow directory handle, but
+        # recursive removal must not depend on a check-then-follow path.
+        orphaned = tuple(
+            entry.name
+            for entry in sorted(local_root.iterdir())
+            if entry.name not in live_session_ids and not entry.is_symlink() and not entry.is_junction() and entry.is_dir()
+        )
+        if not _same_directory(parent_info, local_root.parent.lstat()) or not _same_directory(root_info, local_root.lstat()):
+            raise OSError(f"local scratch root changed during garbage collection: {local_root}")
+        if apply and orphaned:
+            raise OSError("Cannot safely remove orphan local scratch directories on this platform; no scratch files removed.")
+        return orphaned
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent_fd = os.open(local_root.parent, flags)
+    try:
+        if not _same_directory(parent_info, os.fstat(parent_fd)):
+            raise OSError(f"local scratch parent changed during garbage collection: {local_root.parent}")
+        descriptor = os.open(local_root.name, flags, dir_fd=parent_fd)
+        try:
+            if not _same_directory(root_info, os.fstat(descriptor)):
+                raise OSError(f"local scratch root changed during garbage collection: {local_root}")
+            with os.scandir(descriptor) as entries:
+                orphaned = tuple(
+                    sorted(entry.name for entry in entries if entry.name not in live_session_ids and entry.is_dir(follow_symlinks=False))
+                )
+            if apply:
+                for name in orphaned:
+                    if not _same_directory(parent_info, local_root.parent.lstat()) or not _same_directory(root_info, local_root.lstat()):
+                        raise OSError(f"local scratch root changed during garbage collection: {local_root}")
+                    # Python's fd-based rmtree checks the child identity without
+                    # following replacement symlinks. Parent and root are pinned.
+                    shutil.rmtree(name, dir_fd=descriptor)
+            return orphaned
+        finally:
+            os.close(descriptor)
+    finally:
+        os.close(parent_fd)

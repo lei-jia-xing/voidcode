@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from tests.fixtures.core_factory import governance_host, open_core_for_test, tool_snapshot
+from voidcode.core import local_store
 from voidcode.core.engine.governance import ToolGovernance
 from voidcode.core.local_store import (
     LOCAL_DIRECTORY,
@@ -80,8 +84,13 @@ def test_local_store_containment_copy_delete_and_gc(tmp_path: Path) -> None:
 
     assert collect_orphaned_local_dirs(local_root, live_session_ids={"sess-1"}, apply=False) == ("sess-2",)
     assert dst_dir.is_dir()
-    assert collect_orphaned_local_dirs(local_root, live_session_ids={"sess-1"}, apply=True) == ("sess-2",)
-    assert not dst_dir.exists()
+    if local_store._local_gc_fd_supported():
+        assert collect_orphaned_local_dirs(local_root, live_session_ids={"sess-1"}, apply=True) == ("sess-2",)
+        assert not dst_dir.exists()
+    else:
+        with pytest.raises(OSError, match="Cannot safely remove"):
+            collect_orphaned_local_dirs(local_root, live_session_ids={"sess-1"}, apply=True)
+        assert dst_dir.is_dir()
 
     delete_session_local_dir(local_root, "sess-1")
     assert not src_dir.exists()
@@ -160,6 +169,121 @@ def test_core_state_gc_reclaims_orphaned_local_directories(tmp_path: Path) -> No
     (orphan_dir / "plan.md").write_text("drop", encoding="utf-8")
     core.close()
 
-    collect_state_garbage(tmp_path / "state", apply=True)
+    if local_store._local_gc_fd_supported():
+        collect_state_garbage(tmp_path / "state", apply=True)
+        assert not orphan_dir.exists()
+    else:
+        with pytest.raises(OSError, match="Cannot safely remove"):
+            collect_state_garbage(tmp_path / "state", apply=True)
+        assert orphan_dir.is_dir()
     assert live_dir.is_dir()
-    assert not orphan_dir.exists()
+
+
+def _linked_directory(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
+
+
+def test_gc_skips_child_links_and_requires_safe_recursive_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "local"
+    root.mkdir()
+    (root / "orphan").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("KEEP")
+    _linked_directory(root / "linked", outside)
+    assert collect_orphaned_local_dirs(root, live_session_ids=set(), apply=False) == ("orphan",)
+    if local_store._local_gc_fd_supported():
+        assert collect_orphaned_local_dirs(root, live_session_ids=set(), apply=True) == ("orphan",)
+        assert not (root / "orphan").exists() and (root / "linked").is_symlink()
+        (root / "orphan").mkdir()
+    monkeypatch.setattr(local_store, "_local_gc_fd_supported", lambda: False)
+    with pytest.raises(OSError, match="Cannot safely remove"):
+        collect_orphaned_local_dirs(root, live_session_ids=set(), apply=True)
+    assert (root / "orphan").is_dir() and (root / "linked").is_symlink()
+    assert (outside / "keep.txt").read_text() == "KEEP"
+
+
+@pytest.mark.skipif(not local_store._local_gc_fd_supported(), reason="requires fd-safe recursive removal")
+@pytest.mark.parametrize("after_open", [False, True])
+def test_gc_does_not_follow_replaced_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after_open: bool) -> None:
+    root = tmp_path / "local"
+    (root / "orphan").mkdir(parents=True)
+    original_root = tmp_path / "original-root"
+    outside = tmp_path / "outside"
+    (outside / "unmanaged").mkdir(parents=True)
+    sentinel = outside / "unmanaged" / "keep"
+    sentinel.write_text("KEEP")
+    real_open = os.open
+
+    def replace_root(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if path != root.name or kwargs.get("dir_fd") is None:
+            return real_open(path, flags, *args, **kwargs)
+        if after_open:
+            descriptor = real_open(path, flags, *args, **kwargs)
+            root.rename(original_root)
+            _linked_directory(root, outside)
+            return descriptor
+        root.rename(original_root)
+        _linked_directory(root, outside)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(local_store, "_local_gc_fd_supported", lambda: True)
+    monkeypatch.setattr(local_store.os, "open", replace_root)
+    with pytest.raises(OSError):
+        collect_orphaned_local_dirs(root, live_session_ids=set(), apply=True)
+    assert sentinel.read_text() == "KEEP"
+    assert (original_root / "orphan").is_dir()
+
+
+@pytest.mark.skipif(not local_store._local_gc_fd_supported(), reason="requires fd-safe recursive removal")
+def test_gc_does_not_follow_replaced_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "local"
+    (root / "orphan").mkdir(parents=True)
+    original = tmp_path / "original-child"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep"
+    sentinel.write_text("KEEP")
+    real_rmtree = shutil.rmtree
+
+    def replace_child(path: Any, *args: Any, **kwargs: Any) -> None:
+        if path == "orphan":
+            (root / "orphan").rename(original)
+            _linked_directory(root / "orphan", outside)
+        real_rmtree(path, *args, **kwargs)
+
+    replace_child.avoids_symlink_attacks = True  # ty: ignore[unresolved-attribute]
+    monkeypatch.setattr(local_store.shutil, "rmtree", replace_child)
+    with pytest.raises(OSError):
+        collect_orphaned_local_dirs(root, live_session_ids=set(), apply=True)
+    assert sentinel.read_text() == "KEEP"
+    assert original.is_dir()
+
+
+@pytest.mark.skipif(not local_store._local_gc_fd_supported(), reason="requires fd-safe recursive removal")
+def test_gc_does_not_follow_replaced_state_parent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state = tmp_path / "state"
+    root = state / "local"
+    (root / "orphan").mkdir(parents=True)
+    original = tmp_path / "original-parent"
+    outside = tmp_path / "outside"
+    (outside / "local" / "unmanaged").mkdir(parents=True)
+    sentinel = outside / "local" / "unmanaged" / "keep"
+    sentinel.write_text("KEEP")
+    real_open = os.open
+
+    def replace_parent(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if path == state:
+            state.rename(original)
+            _linked_directory(state, outside)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(local_store, "_local_gc_fd_supported", lambda: True)
+    monkeypatch.setattr(local_store.os, "open", replace_parent)
+    with pytest.raises(OSError):
+        collect_orphaned_local_dirs(root, live_session_ids=set(), apply=True)
+    assert sentinel.read_text() == "KEEP"
+    assert (original / "local" / "orphan").is_dir()
