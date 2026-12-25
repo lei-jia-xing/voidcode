@@ -242,6 +242,11 @@ def _tool_target_hint(arguments: object) -> str:
 
 def render_run_progress_event(event_type: str, payload: Mapping[str, object], *, color: bool) -> str | None:
     """Format one concise progress line for stderr during interactive CLI ``run``."""
+    if event_type == "core.provider_retry":
+        from .projections.provider_retry import provider_retry_text
+
+        text = provider_retry_text(payload)
+        return _dim(f"  {text}", color=color) if text else None
     if event_type == "core.model_turn":
         result = _as_mapping(payload.get("result"))
         if result is None:
