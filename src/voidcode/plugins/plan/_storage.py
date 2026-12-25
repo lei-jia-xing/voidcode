@@ -8,10 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from voidcode.sdk.commands import CommandPresentation
+from voidcode.sdk.commands import CommandPresentation, present
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import LOCAL_URI_PREFIX
-from voidcode.sdk.views import ViewAction
+from voidcode.sdk.views import MarkdownViewData, ViewAction
 
 PLANS_SUBDIR: Final[str] = "plans"
 PLANS_URI_PREFIX: Final[str] = f"{LOCAL_URI_PREFIX}{PLANS_SUBDIR}/"
@@ -211,18 +211,6 @@ def summarize_entries(services: PluginServices) -> tuple[tuple[str, str | None],
     return tuple(summaries)
 
 
-def actions_payload(actions: tuple[ViewAction, ...]) -> list[dict[str, object]]:
-    return [
-        {
-            "label": action.label,
-            "action": action.action,
-            "arguments": dict(action.arguments),
-            "prepare_input": action.prepare_input,
-        }
-        for action in actions
-    ]
-
-
 def draft_required_message(plan_uri: str) -> str:
     return f"No non-empty plan to approve at `{plan_uri}`. Ask the assistant to write the draft, or use /plan off to leave without approving."
 
@@ -274,11 +262,7 @@ def review_presentation(
     else:
         actions = (ViewAction(label="Enter Plan Mode", action="plan"),)
         title = "Plan Mode Inactive"
-    return CommandPresentation(
-        title=title,
-        view_type="markdown",
-        data={
-            "content": render_plan_markdown(state, model=model, draft_text=draft_text, other_plans=other_plans),
-            "actions": actions_payload(actions),
-        },
+    return present(
+        title,
+        MarkdownViewData(render_plan_markdown(state, model=model, draft_text=draft_text, other_plans=other_plans), actions=actions),
     )

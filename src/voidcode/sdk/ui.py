@@ -1,8 +1,5 @@
 """Declarative UI contracts and builders for plugin views."""
 
-from dataclasses import asdict
-from typing import Literal
-
 from ._ui_nodes import (
     MAX_UI_DEPTH,
     MAX_UI_NODES,
@@ -191,54 +188,6 @@ def when(min_width: int, then: UiNode | str, otherwise: UiNode | str | None = No
     )
 
 
-def ui_view(
-    *,
-    owner: str,
-    name: str,
-    title: str,
-    root: UiNode,
-    style: ComponentStyle | None = None,
-    actions: tuple[ViewAction, ...] = (),
-    live: bool = False,
-    live_action: ViewAction | None = None,
-    placement: Literal["auto", "live", "overlay", "statusline"] = "auto",
-):
-    """Build a validated ``PluginViewDescriptor`` backed by a declarative UI tree."""
-    from .views import PluginViewDescriptor
-
-    data = asdict(UiViewData(root=root, style=style, actions=actions))
-    return PluginViewDescriptor(
-        owner=owner,
-        name=name,
-        title=title,
-        view_type="ui",
-        data=data,
-        live=live,
-        live_action=live_action,
-        placement=placement,
-    )
-
-
-def ui_presentation(
-    *,
-    title: str,
-    root: UiNode,
-    style: ComponentStyle | None = None,
-    actions: tuple[ViewAction, ...] = (),
-    refresh_after_ms: int | None = None,
-):
-    """Build a validated ``CommandPresentation`` backed by a declarative UI tree."""
-    from .commands import CommandPresentation
-
-    data = asdict(UiViewData(root=root, style=style, actions=actions))
-    return CommandPresentation(
-        title=title,
-        view_type="ui",
-        data=data,
-        refresh_after_ms=refresh_after_ms,
-    )
-
-
 __all__ = [
     "MAX_UI_DEPTH",
     "MAX_UI_NODES",
@@ -294,7 +243,5 @@ __all__ = [
     "spinner",
     "table",
     "text",
-    "ui_presentation",
-    "ui_view",
     "when",
 ]

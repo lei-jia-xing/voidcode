@@ -99,6 +99,7 @@ from .codec import (
 from .commands import (
     Command as Command,
     command as command,
+    present as present,
     CommandCatalog as CommandCatalog,
     PluginCatalogEntry as PluginCatalogEntry,
     CommandDefinition as CommandDefinition,
@@ -415,6 +416,10 @@ from .views import (
     MediaViewData as MediaViewData,
     NoticeViewData as NoticeViewData,
     PluginView as PluginView,
+    ViewContent as ViewContent,
+    view_data_bytes as view_data_bytes,
+    PresentationData as PresentationData,
+    view as view,
     PluginViewDescriptor as PluginViewDescriptor,
     ViewCatalogEntry as ViewCatalogEntry,
     StatusViewData as StatusViewData,

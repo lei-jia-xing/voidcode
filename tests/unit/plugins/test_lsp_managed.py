@@ -477,7 +477,38 @@ def test_disabled_inventory_uses_the_same_configuration_contract(tmp_path: Path)
     assert result.status == "ok"
     assert result.data is not None and result.data["enabled"] is False
     assert "disabled by configuration" in (result.output or "")
+    assert result.presentation is not None
+    assert result.presentation.view_type == "notice"
+    assert result.presentation.data["message"] == (result.output or "") + " Check LSP configuration in voidcode.toml, then run /reload."
     assert not services.calls
+
+
+def test_inventory_typed_choices_and_details_roundtrip(tmp_path: Path) -> None:
+    from voidcode.sdk.commands import CommandInvocation, CommandResult
+    from voidcode.sdk.views import ChoicesViewData, FieldsViewData, choices_dispatch
+
+    plugin = create_plugin({"servers": {"echo": {"command": [sys.executable, "-V"], "extensions": [".txt"]}}})
+    command = next(command for command in plugin.commands if command.definition.name == "lsp")
+    services = _Services(tmp_path)
+    context = _context(tmp_path, "sess-1", _Abort())
+    inventory = command.invoke(CommandInvocation(context=context, name="lsp"), services)
+    assert inventory.status == "ok"
+    assert inventory.presentation is not None and inventory.presentation.view_type == "choices"
+    received = CommandResult.from_payload(inventory.as_payload())
+    assert received == inventory
+    assert received.presentation is not None
+    choices = ChoicesViewData.from_payload(received.presentation.data)
+    assert [(option.id, option.label) for option in choices.options] == [("echo", "echo · stopped")]
+    name, arguments = choices_dispatch(choices, "echo")
+
+    detail = command.invoke(CommandInvocation(context=context, name=name, arguments=arguments), services)
+    assert detail.status == "ok"
+    assert detail.presentation is not None and detail.presentation.view_type == "fields"
+    assert CommandResult.from_payload(detail.as_payload()) == detail
+    rows = FieldsViewData.from_payload(detail.presentation.data).rows
+    assert {row.label: row.value for row in rows}["Status"] == "stopped"
+    assert {row.label: row.value for row in rows}["Server"] == "echo"
+    assert not services.calls, "inventory and details are passive"
 
 
 def test_server_eof_is_recorded_as_protocol_failure(harness: tuple[_Services, Path], monkeypatch: pytest.MonkeyPatch) -> None:

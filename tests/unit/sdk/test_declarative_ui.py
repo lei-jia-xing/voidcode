@@ -8,7 +8,7 @@ from dataclasses import asdict
 import pytest
 
 from voidcode.sdk import ui
-from voidcode.sdk.commands import CommandPresentation
+from voidcode.sdk.commands import CommandPresentation, present
 from voidcode.sdk.ui import (
     MAX_UI_DEPTH,
     MAX_UI_NODES,
@@ -17,7 +17,7 @@ from voidcode.sdk.ui import (
     UiViewData,
     ViewAction,
 )
-from voidcode.sdk.views import PluginViewDescriptor, parse_view_data, validate_view_data
+from voidcode.sdk.views import PluginViewDescriptor, ViewContent, describe_view, parse_view_data, validate_view_data
 from voidcode.transport.http import rpc_schema_document
 
 
@@ -46,14 +46,10 @@ def test_fluent_ui_builders_roundtrip_strictly() -> None:
         subtitle="v1",
         padding=1,
     )
-    descriptor = ui.ui_view(
-        owner="builder",
-        name="pipeline",
-        title="Pipeline",
-        root=tree,
-        actions=(ViewAction(label="Refresh", action="builder.refresh"),),
-        live=True,
-        placement="live",
+    descriptor = describe_view(
+        "builder",
+        "pipeline",
+        ViewContent("Pipeline", UiViewData(tree, actions=(ViewAction(label="Refresh", action="builder.refresh"),)), live=True, placement="live"),
     )
     payload = descriptor.as_payload()
     assert payload["placement"] == "live"
@@ -63,7 +59,7 @@ def test_fluent_ui_builders_roundtrip_strictly() -> None:
     assert len(parsed.actions) == 1
     assert parsed.actions[0].action == "builder.refresh"
 
-    pres = ui.ui_presentation(title="Inspect", root=ui.text("hello"), refresh_after_ms=1000)
+    pres = present("Inspect", UiViewData(ui.text("hello")), refresh_after_ms=1000)
     assert isinstance(pres, CommandPresentation)
     assert pres.view_type == "ui"
     assert pres.refresh_after_ms == 1000

@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 
-from voidcode.sdk.commands import CommandPresentation
-from voidcode.sdk.views import MAX_VIEW_DATA_BYTES
+from voidcode.sdk.commands import CommandPresentation, present
+from voidcode.sdk.views import MAX_VIEW_DATA_BYTES, ChoiceOption, MarkdownViewData, ViewAction, view_data_bytes
 
 from . import text
 from .models import TERMINAL_STATUSES, TodoTask
@@ -67,19 +66,19 @@ def todo_presentation(state: TodoState, *, offset: int = 0, limit: int = 10) -> 
             lines.append(f"- **{text.display_text(phase, 80)}** · [{task['status']}] {preview}{blocker}")
         if not tasks:
             lines.append("Todo list is empty. Add tasks to start planning.")
-        actions: list[dict[str, object]] = [{"label": "Add tasks", "action": "todo.add", "prepare_input": True}]
+        actions = [ViewAction(label="Add tasks", action="todo.add", prepare_input=True)]
         if offset:
-            actions.append({"label": "Previous tasks", "action": "todo", "arguments": {"offset": max(0, offset - (count or limit)), "limit": limit}})
+            actions.append(ViewAction(label="Previous tasks", action="todo", arguments={"offset": max(0, offset - (count or limit)), "limit": limit}))
         if offset + count < len(tasks):
-            actions.append({"label": "Next tasks", "action": "todo", "arguments": {"offset": offset + count, "limit": limit}})
+            actions.append(ViewAction(label="Next tasks", action="todo", arguments={"offset": offset + count, "limit": limit}))
         actions.extend(
-            {"label": _edit_label(task, duplicates), "action": "todo.edit", "arguments": {"task_id": task["id"]}} for _phase, task in selected
+            ViewAction(label=_edit_label(task, duplicates), action="todo.edit", arguments={"task_id": task["id"]}) for _phase, task in selected
         )
         if tasks:
-            actions.append({"label": "Clear todos", "action": "todo.clear"})
-        data = {"content": "\n".join(lines), "actions": actions}
-        if len(json.dumps(data).encode("utf-8")) <= MAX_VIEW_DATA_BYTES - 4096:
-            return CommandPresentation(title="Todo list", view_type="markdown", data=data)
+            actions.append(ViewAction(label="Clear todos", action="todo.clear"))
+        data = MarkdownViewData(content="\n".join(lines), actions=tuple(actions))
+        if view_data_bytes(data) <= MAX_VIEW_DATA_BYTES:
+            return present("Todo list", data)
         if count <= 1:
             raise ValueError("Todo detail exceeds the view limit")
         count = max(1, count // 2)
@@ -96,7 +95,7 @@ _TASK_OP_LABELS: Mapping[TodoOp, str] = {
 }
 
 
-def task_operations(task: TodoTask) -> list[dict[str, str]]:
+def task_operations(task: TodoTask) -> tuple[ChoiceOption, ...]:
     ops: tuple[TodoOp, ...]
     if task["status"] in TERMINAL_STATUSES:
         ops = (TodoOp.RM,)
@@ -107,4 +106,4 @@ def task_operations(task: TodoTask) -> list[dict[str, str]]:
         ops = (TodoOp.BLOCK, *ops)
         if task["status"] != "in_progress":
             ops = (TodoOp.START, *ops)
-    return [{"id": op.value, "label": _TASK_OP_LABELS[op]} for op in (TodoOp.EDIT, *ops)]
+    return tuple(ChoiceOption(id=op.value, label=_TASK_OP_LABELS[op]) for op in (TodoOp.EDIT, *ops))

@@ -16,12 +16,13 @@ from voidcode.capabilities.prompts import load_prompt
 from voidcode.capabilities.resource_pages import render_stored_artifact_page
 from voidcode.sdk.arguments import Arguments, JsonArguments
 from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
-from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult, SlashEntry, command
+from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult, SlashEntry, command, present
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.resources import ResourceReadCaller
 from voidcode.sdk.services import ArtifactServices, ChildOutcome, PluginServices
 from voidcode.sdk.tools import TextOutput, ToolEffect
+from voidcode.sdk.views import ChoiceOption, FormField, FormViewData
 
 from .workspace_review import GitStatusSnapshot, ReviewFileDiff, WorkspaceReviewService, git_status_snapshot
 
@@ -367,29 +368,27 @@ def _outcome_result(
 
 def _prepare_review_command(invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
     _ = (invocation, services)
-    return CommandPresentation(
-        title="Review changes",
-        view_type="form",
-        data={
-            "action": review_command.definition.name,
-            "initial_values": {"target": "uncommitted"},
-            "fields": [
-                {
-                    "name": "target",
-                    "label": "Changes to review",
-                    "field_type": "text",
-                    "options": [
-                        {"id": "uncommitted", "label": "Workspace changes (staged, unstaged and untracked; likely-secret files omitted)"},
-                        {"id": "base_branch", "label": "Changes against a base branch (branch required)"},
-                        {"id": "commit", "label": "One commit (commit SHA required)"},
-                        {"id": "custom", "label": "Workspace changes with custom instructions (focus required)"},
-                    ],
-                },
-                {"name": "branch", "label": "Base branch — required for branch comparison, e.g. main", "field_type": "text", "required": False},
-                {"name": "sha", "label": "Commit SHA — required for one-commit review", "field_type": "text", "required": False},
-                {"name": "focus", "label": "Reviewer focus — required for custom instructions", "field_type": "multiline", "required": False},
-            ],
-        },
+    return present(
+        "Review changes",
+        FormViewData(
+            action=review_command.definition.name,
+            initial_values={"target": "uncommitted"},
+            fields=(
+                FormField(
+                    "target",
+                    "Changes to review",
+                    options=(
+                        ChoiceOption("uncommitted", "Workspace changes (staged, unstaged and untracked; likely-secret files omitted)"),
+                        ChoiceOption("base_branch", "Changes against a base branch (branch required)"),
+                        ChoiceOption("commit", "One commit (commit SHA required)"),
+                        ChoiceOption("custom", "Workspace changes with custom instructions (focus required)"),
+                    ),
+                ),
+                FormField("branch", "Base branch — required for branch comparison, e.g. main", required=False),
+                FormField("sha", "Commit SHA — required for one-commit review", required=False),
+                FormField("focus", "Reviewer focus — required for custom instructions", field_type="multiline", required=False),
+            ),
+        ),
     )
 
 

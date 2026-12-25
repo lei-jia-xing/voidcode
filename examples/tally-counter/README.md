@@ -66,8 +66,10 @@ re-admits the live configuration as a new generation in-session.
 
 - Tool and command declare `SESSION`: internal state, auto-allowed in every
   approval mode, never refused by `read_only`.
-- Definitions live in `__init__.py` next to the handlers: that module is the
-  single source of truth for what this plugin registers.
+- The `@tool`, `@command`, and `@view` registrations live next to their
+  handlers in `__init__.py`. The view returns typed `ViewContent` with a
+  `StatusViewData` value; the core supplies its registered name and plugin
+  identity and encodes it for clients.
 - Each state write must satisfy the declared schema. Stored versions must match
   the declaration exactly. A mismatch refuses startup or reload and leaves the
   saved state intact. See the [plugin contract](../../docs/contracts/plugin.md).

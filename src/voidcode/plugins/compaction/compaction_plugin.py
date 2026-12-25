@@ -15,10 +15,10 @@ from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import (
     Command,
     CommandInvocation,
-    CommandPresentation,
     CommandResult,
     SlashEntry,
     command,
+    present,
 )
 from voidcode.sdk.hooks import ContextOverflowContext, PluginFact, RunFinishedFact, UsageFact
 from voidcode.sdk.invocation import ToolContext
@@ -26,6 +26,7 @@ from voidcode.sdk.plugin import SessionForkContext, parse_plugin_config
 from voidcode.sdk.services import HistoryServices, PluginServices, StateServices, ToolServices
 from voidcode.sdk.tools import ToolEffect
 from voidcode.sdk.transcript import ContextRecord
+from voidcode.sdk.views import FieldRow, FieldsViewData
 
 from .projection import (
     DEFAULT_KEEP_RECENT_TOKENS,
@@ -588,7 +589,7 @@ def _row_accounting(row: Mapping[str, object] | None) -> _ProjectionAccounting:
 
 
 def _compact_receipt(*, output: str, data: CompactReceipt) -> CommandResult:
-    rows = [{"label": "Result", "value": "Nothing new to compact" if data["noop"] else "Compacted"}]
+    rows = [FieldRow("Result", "Nothing new to compact" if data["noop"] else "Compacted")]
     labels = (
         ("reason", "Reason"),
         ("covered_from_sequence", "First covered event"),
@@ -598,12 +599,12 @@ def _compact_receipt(*, output: str, data: CompactReceipt) -> CommandResult:
         ("summary_kind", "Summary source"),
         ("measured_input_tokens", "Measured input tokens"),
     )
-    rows.extend({"label": label, "value": "Unknown" if data.get(key) is None else str(data[key])} for key, label in labels)
+    rows.extend(FieldRow(label, "Unknown" if data.get(key) is None else str(data[key])) for key, label in labels)
     return CommandResult(
         status="ok",
         output=output,
         data=data,
-        presentation=CommandPresentation(title="Conversation compaction", view_type="fields", data={"rows": rows}),
+        presentation=present("Conversation compaction", FieldsViewData(tuple(rows))),
     )
 
 

@@ -140,27 +140,18 @@ def test_two_plugins_can_register_same_view_name_and_zero_config_reload_works(tm
                 f'''from __future__ import annotations
 
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.views import PluginViewDescriptor
+from voidcode.sdk.views import StatusViewData, ViewContent, view
 
 
-class StatusView:
-    name = "status"
-
-    def render(self, session_id, services):
-        _ = (session_id, services)
-        return PluginViewDescriptor(
-            owner={pid!r},
-            name=self.name,
-            title="{pid} status",
-            view_type="status",
-            data={{"label": {pid!r}, "value": "ok"}},
-            placement="statusline",
-        )
+@view(name="status")
+def status_view(session_id, services):
+    _ = (session_id, services)
+    return ViewContent("{pid} status", StatusViewData({pid!r}, "ok"), placement="statusline")
 
 
 def create_plugin(config):
     _ = config
-    return Plugin(views=(StatusView(),))
+    return Plugin(views=(status_view,))
 ''',
                 encoding="utf-8",
             )

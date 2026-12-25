@@ -23,6 +23,7 @@ from voidcode.bootstrap import open_core
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import SqliteStore
+from voidcode.sdk.views import StatusViewData, ViewsSnapshot
 
 _EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "tally-counter"
 
@@ -112,6 +113,15 @@ def test_example_command_and_tool_share_durable_session_state(tmp_path: Path) ->
             assert run.status == "completed", run.as_payload()
             assert len(server.requests) == 2, server.requests
 
+            snapshot = core.plugin_views("tally-session")
+            (view,) = tuple(v for v in snapshot.views if v.owner == "tally-counter")
+            assert view.name == "tally" and view.title == "Tally"
+            assert isinstance(view.parsed_data, StatusViewData)
+            assert view.parsed_data.value == "8 (2 update(s))"
+            assert view.parsed_data.style is not None and view.parsed_data.style.foreground == "#12ab34"
+            assert snapshot.revision_id == revision
+            assert ViewsSnapshot.from_payload(snapshot.as_payload()) == snapshot
+
             with SqliteStore(state / "voidcode.db") as store:
                 stored, _version = store.plugin_state("tally-counter", "session", "tally-session")
                 assert stored == {"schema_version": 1, "total": 8, "updates": 2}, stored
@@ -156,7 +166,12 @@ def test_documented_tally_quickstart(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert first["data"] == {"total": 3, "updates": 1}
     assert second["data"] == {"total": 5, "updates": 2}
     tally = next(view for view in views["views"] if view["owner"] == "tally-counter")
+    assert tally["name"] == "tally" and tally["title"] == "Tally"
+    assert tally["view_type"] == "status"
     assert tally["data"]["value"] == "5 (2 update(s))"
+    assert tally["data"]["style"]["foreground"] == "#12ab34"
+    decoded = ViewsSnapshot.from_payload(views)
+    assert decoded.as_payload() == views
     with SqliteStore(state / "voidcode.db") as store:
         assert store.session_row("demo").turn == 0
         stored, _version = store.plugin_state("tally-counter", "session", "demo")

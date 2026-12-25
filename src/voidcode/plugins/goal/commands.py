@@ -15,9 +15,11 @@ from voidcode.sdk.commands import (
     ConfirmationRequest,
     SlashEntry,
     command,
+    present,
 )
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
+from voidcode.sdk.views import MarkdownViewData, NoticeViewData, ViewAction
 
 from .budget import _apply_budget, _get_closed_window_spend
 from .continuations import _enqueue_pursuit
@@ -67,9 +69,9 @@ def _prepare_goal_form(invocation: CommandInvocation, services: PluginServices, 
     expected_id = invocation.arguments.get("expected_goal_id")
     expected_status = invocation.arguments.get("expected_goal_status")
     if not _matches_goal(goal, expected_id, expected_status):
-        return CommandPresentation(title="Goal changed", view_type="notice", data={"message": _STALE_GOAL})
+        return present("Goal changed", NoticeViewData(_STALE_GOAL))
     if goal is None and not replacing:
-        return CommandPresentation(title="Edit Goal", view_type="notice", data={"message": "No active goal. Open /goal to set one."})
+        return present("Edit Goal", NoticeViewData("No active goal. Open /goal to set one."))
     return _goal_form(goal, replacing=replacing)
 
 
@@ -92,14 +94,14 @@ def _goal_presentation(goal: GoalState, state_version: int) -> CommandPresentati
     ]
     target = _goal_identity(goal)
     action_args = {**target, "expected_state_version": state_version}
-    actions: list[dict[str, object]] = [{"label": "Edit goal", "action": "goal.edit", "arguments": target, "prepare_input": True}]
+    actions = [ViewAction("Edit goal", "goal.edit", target, prepare_input=True)]
     if goal.status in {"active", "blocked", "usage-limited", "budget-limited"}:
-        actions.append({"label": "Pause goal", "action": "goal.pause", "arguments": action_args})
+        actions.append(ViewAction("Pause goal", "goal.pause", action_args))
     if goal.status in {"paused", "blocked", "usage-limited", "budget-limited"}:
-        actions.append({"label": "Resume goal", "action": "goal.resume", "arguments": action_args})
-    actions.append({"label": "Replace goal", "action": "goal.set", "arguments": target, "prepare_input": True})
-    actions.append({"label": "Clear goal", "action": "goal.clear", "arguments": action_args})
-    return CommandPresentation(title="Current goal", view_type="markdown", data={"content": "\n\n".join(lines), "actions": actions})
+        actions.append(ViewAction("Resume goal", "goal.resume", action_args))
+    actions.append(ViewAction("Replace goal", "goal.set", target, prepare_input=True))
+    actions.append(ViewAction("Clear goal", "goal.clear", action_args))
+    return present("Current goal", MarkdownViewData("\n\n".join(lines), actions=tuple(actions)))
 
 
 @command(

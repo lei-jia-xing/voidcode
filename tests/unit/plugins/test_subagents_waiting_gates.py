@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -15,11 +16,11 @@ from tests.provider_loopback import openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import SessionStatus, StoreConflict
-from voidcode.plugins.subagents.monitor import MONITOR_COMMAND, SubagentStatusView
+from voidcode.plugins.subagents.monitor import MONITOR_COMMAND, subagent_status_view
 from voidcode.sdk._client_run_models import ResumeSpec
-from voidcode.sdk.services import DescendantNode
+from voidcode.sdk.services import DescendantNode, PluginServices
 from voidcode.sdk.testing import MemoryResourceReaderServices
-from voidcode.sdk.views import MarkdownViewData, ViewAction
+from voidcode.sdk.views import MarkdownViewData, ViewAction, describe_view
 from voidcode.tui.keys import Key
 from voidcode.tui.terminal_app import CoreTuiApp
 from voidcode.tui.views import InteractiveMarkdown
@@ -245,7 +246,7 @@ def test_subagent_status_view_and_tui_switch_session_action() -> None:
                 ),
             )
 
-    view = SubagentStatusView().render("root-1", _Services())  # type: ignore[arg-type]
+    view = describe_view("subagents", subagent_status_view.name, subagent_status_view.render("root-1", cast(PluginServices, _Services())))
     assert view.live is True
     assert " · ask" in str(view.data)
 

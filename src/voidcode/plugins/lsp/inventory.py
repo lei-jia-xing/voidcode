@@ -11,8 +11,9 @@ from typing import TypedDict
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import Command, CommandInvocation, CommandPresentation, CommandResult, SlashEntry, command
+from voidcode.sdk.commands import Command, CommandInvocation, CommandResult, SlashEntry, command, present
 from voidcode.sdk.services import PluginServices
+from voidcode.sdk.views import ChoiceOption, ChoicesViewData, FieldRow, FieldsViewData, NoticeViewData
 
 from .lsp_manager import LspManager
 from .lsp_types import LspManagerMode, LspServerStatus
@@ -58,8 +59,8 @@ class _LspInventoryHandler:
             server = next((row for row in servers if row["name"] == selected), None)
             if server is None:
                 return CommandResult(status="error", error=f"Unknown LSP server: {selected}. Reopen /lsp to choose an available server.")
-            rows = [
-                {"label": label, "value": str(value)[:1500]}
+            rows = tuple(
+                FieldRow(label=label, value=str(value)[:1500])
                 for label, value in (
                     ("Server", server["name"]),
                     ("Status", server["status"]),
@@ -69,29 +70,27 @@ class _LspInventoryHandler:
                     ("Languages", ", ".join(server["languages"]) or "Not specified"),
                     ("Last error", server["last_error"] or "None reported"),
                 )
-            ]
+            )
             return CommandResult(
                 status="ok",
                 output=_render_servers([server], mode=state.mode, enabled=configuration.configured_enabled),
                 data={"server": server},
-                presentation=CommandPresentation(title="Language server details", view_type="fields", data={"rows": rows}),
+                presentation=present("Language server details", FieldsViewData(rows=rows)),
             )
         if not configuration.configured_enabled or not servers:
             message = _render_servers(servers, mode=state.mode, enabled=configuration.configured_enabled)
-            presentation = CommandPresentation(
-                title="Language servers",
-                view_type="notice",
-                data={"message": message + " Check LSP configuration in voidcode.toml, then run /reload."},
+            presentation = present(
+                "Language servers",
+                NoticeViewData(message=message + " Check LSP configuration in voidcode.toml, then run /reload."),
             )
         else:
-            presentation = CommandPresentation(
-                title="Language servers",
-                view_type="choices",
-                data={
-                    "options": [{"id": row["name"], "label": f"{row['name'][:160]} · {row['status']}"} for row in servers[:32]],
-                    "action": "lsp",
-                    "argument_name": "server",
-                },
+            presentation = present(
+                "Language servers",
+                ChoicesViewData(
+                    options=tuple(ChoiceOption(id=row["name"], label=f"{row['name'][:160]} · {row['status']}") for row in servers[:32]),
+                    action="lsp",
+                    argument_name="server",
+                ),
             )
         return CommandResult(
             status="ok",

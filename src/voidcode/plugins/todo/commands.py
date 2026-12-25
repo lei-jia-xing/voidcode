@@ -7,9 +7,10 @@ from typing import Literal
 from pydantic import ConfigDict, Field
 
 from voidcode.sdk.arguments import Arguments, NoArguments
-from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult, command
+from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult, command, present
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
+from voidcode.sdk.views import ChoiceOption, FormField, FormViewData
 
 from . import limits, text
 from .identity import TASK_ID_PATTERN
@@ -76,20 +77,13 @@ def _prepare_todo_edit_command(invocation: CommandInvocation, services: PluginSe
     if not tasks:
         return todo_presentation(state)
     duplicates = duplicate_contents(state)
-    options = [{"id": task["id"], "label": picker_label(task, duplicates)} for task in tasks[:100]]
-    return CommandPresentation(
-        title="Choose todo task",
-        view_type="form",
-        data={
-            "action": todo_edit_command.definition.name,
-            "fields": [
-                {
-                    "name": "task_id",
-                    "label": f"Task ({min(len(tasks), 100)} of {len(tasks)})",
-                    "options": options,
-                }
-            ],
-        },
+    options = tuple(ChoiceOption(id=task["id"], label=picker_label(task, duplicates)) for task in tasks[:100])
+    return present(
+        "Choose todo task",
+        FormViewData(
+            action=todo_edit_command.definition.name,
+            fields=(FormField(name="task_id", label=f"Task ({min(len(tasks), 100)} of {len(tasks)})", options=options),),
+        ),
     )
 
 
@@ -117,19 +111,18 @@ def todo_edit_command(args: _TodoEditArgs, invocation: CommandInvocation, servic
     return CommandResult(
         status="ok",
         output=text.bounded_command_output(f"{task['content']} [{task['status']}]"),
-        presentation=CommandPresentation(
-            title=f"Edit task: {text.display_text(task['content'], 120)} [{task['status']}]",
-            view_type="form",
-            data={
-                "action": "todo.update",
-                "arguments": {"task_id": task["id"], "expected_revision": state.revision},
-                "initial_values": {"content": task["content"], "op": TodoOp.EDIT.value},
-                "fields": [
-                    {"name": "content", "label": "Task text", "field_type": "multiline"},
-                    {"name": "op", "label": "Operation", "options": task_operations(task)},
-                    {"name": "reason", "label": "Block reason (optional)", "field_type": "multiline", "required": False},
-                ],
-            },
+        presentation=present(
+            f"Edit task: {text.display_text(task['content'], 120)} [{task['status']}]",
+            FormViewData(
+                action="todo.update",
+                arguments={"task_id": task["id"], "expected_revision": state.revision},
+                initial_values={"content": task["content"], "op": TodoOp.EDIT.value},
+                fields=(
+                    FormField(name="content", label="Task text", field_type="multiline"),
+                    FormField(name="op", label="Operation", options=task_operations(task)),
+                    FormField(name="reason", label="Block reason (optional)", field_type="multiline", required=False),
+                ),
+            ),
         ),
     )
 
@@ -175,15 +168,14 @@ def todo_update_command(args: _TodoUpdateArgs, invocation: CommandInvocation, se
 def _prepare_todo_add_command(invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
     _ = invocation
     state, _ = _store(services).load()
-    return CommandPresentation(
-        title="Add todo tasks",
-        view_type="form",
-        data={
-            "action": todo_add_command.definition.name,
-            "arguments": {"expected_revision": state.revision},
-            "initial_values": {"phase": state.phases[-1]["name"] if state.phases else "Tasks"},
-            "fields": [{"name": "phase", "label": "Phase"}, {"name": "items", "label": "Tasks (one per line)", "field_type": "multiline"}],
-        },
+    return present(
+        "Add todo tasks",
+        FormViewData(
+            action=todo_add_command.definition.name,
+            arguments={"expected_revision": state.revision},
+            initial_values={"phase": state.phases[-1]["name"] if state.phases else "Tasks"},
+            fields=(FormField(name="phase", label="Phase"), FormField(name="items", label="Tasks (one per line)", field_type="multiline")),
+        ),
     )
 
 

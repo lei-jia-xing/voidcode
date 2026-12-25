@@ -255,3 +255,60 @@ def test_plugin_view_descriptor_live_and_action_roundtrip() -> None:
         )
     with pytest.raises(ValueError, match="cannot shadow"):
         FormViewData.from_payload({"action": "edit", "arguments": {"revision": 7}, "fields": [{"name": "revision", "label": "Revision"}]})
+
+
+def test_typed_author_presentations_use_the_existing_canonical_wire() -> None:
+    import json
+
+    from voidcode.sdk.commands import present
+    from voidcode.sdk.views import ChoiceOption, MarkdownViewData, ViewContent, describe_view, view_data_bytes
+
+    choices = ChoicesViewData((ChoiceOption("one", "One", recommended=True), ChoiceOption("two", "Two", preview="二")), "pick")
+    legacy_choices = CommandPresentation(
+        title="Choose",
+        view_type="choices",
+        data={
+            "options": [{"id": "one", "label": "One", "recommended": True}, {"id": "two", "label": "Two", "preview": "二"}],
+            "action": "pick",
+        },
+    )
+    presentation = present("Choose", choices)
+    assert presentation == legacy_choices
+    assert view_data_bytes(choices) == len(json.dumps(presentation.as_payload()["data"], allow_nan=False).encode("utf-8"))
+
+    actions = (
+        ViewAction(label="Refresh", action="inspect.refresh", arguments={"page": 2}, prepare_input=True),
+        ViewAction(label="Open", kind="switch_session", arguments={"session_id": "child"}),
+    )
+    content = MarkdownViewData("Unicode ✓\n", actions=actions)
+    descriptor = describe_view("admitted-plugin", "summary", ViewContent("Summary", content, live=True, placement="live"))
+    assert descriptor.owner == "admitted-plugin"
+    assert descriptor.name == "summary"
+    assert descriptor.parsed_data == content
+    assert descriptor.data == present("Summary", content).data
+    assert PluginViewDescriptor.from_payload(descriptor.as_payload()) == descriptor
+    assert view_data_bytes(content) == len(json.dumps(descriptor.as_payload()["data"], allow_nan=False).encode("utf-8"))
+
+
+def test_typed_author_data_uses_the_same_bounds_and_excludes_confirmations() -> None:
+    from typing import cast
+
+    from voidcode.sdk.commands import present
+    from voidcode.sdk.views import MAX_VIEW_DATA_BYTES, MarkdownViewData, PresentationData, ViewContent, describe_view, view_data_bytes
+
+    overhead = view_data_bytes(MarkdownViewData(""))
+    exact = MarkdownViewData("x" * (MAX_VIEW_DATA_BYTES - overhead))
+    assert view_data_bytes(exact) == MAX_VIEW_DATA_BYTES
+    assert present("exact", exact).view_type == "markdown"
+    assert describe_view("o", "n", ViewContent("exact", exact)).view_type == "markdown"
+    oversized = MarkdownViewData(exact.content + "x")
+    with pytest.raises(ValueError, match="exceeds"):
+        present("large", oversized)
+    with pytest.raises(ValueError, match="exceeds"):
+        describe_view("o", "n", ViewContent("large", oversized))
+
+    forbidden = cast(PresentationData, ConfirmationViewData(request_id="invented", message="Approve?"))
+    with pytest.raises(ValueError, match="non-confirmation"):
+        present("Fake gate", forbidden)
+    with pytest.raises(ValueError, match="non-confirmation"):
+        describe_view("o", "n", ViewContent("Fake gate", forbidden))

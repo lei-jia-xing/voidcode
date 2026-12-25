@@ -29,9 +29,9 @@ from .tool import (
     update_goal,
 )
 from .views import (
-    GoalDetailsView,
-    GoalFormView,
-    GoalStatusView,
+    goal_details_view,
+    goal_form_view,
+    goal_status_view,
 )
 
 
@@ -52,9 +52,9 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         goal_load_objective,
     )
     views = (
-        GoalStatusView(),
-        GoalDetailsView(),
-        GoalFormView(),
+        goal_status_view,
+        goal_details_view,
+        goal_form_view,
     )
 
     return Plugin(
