@@ -547,6 +547,38 @@ def test_natural_multi_field_arguments_preserve_text_and_explicit_json() -> None
     assert any("valid JSON" in row for row in terminal.committed)
 
 
+def test_invalid_natural_integer_and_json_arguments_do_not_consume_draft() -> None:
+    app, terminal = _app()
+    descriptor = CommandDescriptor(
+        name="count",
+        owner="example",
+        description="Set a count",
+        entry=SlashEntry(path=("count",), argument="number"),
+        argument_schema={"type": "object", "properties": {"number": {"type": "integer"}}, "required": ["number"]},
+    )
+    cache_catalog(app, (descriptor,), "rev-1")
+    calls = []
+    app._invoke_async = lambda name, arguments, revision, **kwargs: calls.append((name, arguments))
+    rejected_drafts = (
+        "/count ²",
+        "/count " + "9" * 4301,
+        '/count {"number":' + "9" * 4301 + "}",
+        '/count {"number":NaN}',
+        '/count {"number":1e309}',
+        '/count {"number":' + "[" * 2000 + "0" + "]" * 2000 + "}",
+    )
+    for draft in rejected_drafts:
+        app.composer.set_text(draft)
+        app._handle_input_bytes(b"\r")
+        assert app.composer.value == draft
+        assert not calls
+    assert sum("draft kept" in row for row in terminal.committed) == len(rejected_drafts)
+    app.composer.set_text("/count 12")
+    app._handle_input_bytes(b"\r")
+    assert calls == [("count", {"number": 12})]
+    assert not app.composer.value
+
+
 def test_commands_without_slash_entry_are_not_discoverable_or_routable() -> None:
     app, terminal = _app()
     cache_catalog(

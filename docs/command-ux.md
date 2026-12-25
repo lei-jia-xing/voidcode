@@ -80,6 +80,10 @@ through admitted activity; they do not need an explicit `/views` request.
 
 An unset local model shows /model and /login in the composer. Enter on a draft opens setup, not a failed model turn: choose an existing credential's model or explicitly sign in first. Esc keeps the draft. /login opens the provider picker; /login provider [--api-key|--no-browser] uses the existing CLI credential flow in a suspended terminal. Credentials are not composer input. A successful login does not send any prompt or implicitly replace an admitted model: choose /model to adopt it, or /reload to retain the current model.
 
+### Getting help and correcting commands
+
+Use /help followed by the public command name (for example /help model or /help goal set). Tab completes help topics from the current slash catalog. Canonical plugin IDs remain accepted for detailed help. Commands with no arguments reject extra text; malformed command arguments remain editable rather than being dispatched. Declared command schemas remain authoritative.
+
 ## Completion acceptance
 
 - `/` and `/sk` show one root `skills`, with its description and namespace marker.
