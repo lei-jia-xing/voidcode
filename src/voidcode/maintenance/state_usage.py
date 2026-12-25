@@ -6,13 +6,13 @@ import re
 import stat
 from collections import Counter
 from collections.abc import Iterator, Mapping, Set
-from contextlib import closing, suppress
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
 from ..core.artifacts import SHA256_PATTERN
-from ..core.storage import DATABASE_FILENAME, open_read_only
+from ..core.storage import DATABASE_FILENAME, inspect_database
 from ..core.storage._database import ForeignDatabaseError
 from ._references import DOCUMENTS
 
@@ -107,7 +107,7 @@ def _inspect_database(database: Path, blobs: Mapping[str, int]) -> tuple[int | N
         return None, set()
     if not stat.S_ISREG(entry.st_mode):
         raise ForeignDatabaseError(f"state usage requires a regular database file: {database}")
-    with closing(open_read_only(database)) as connection:
+    with inspect_database(database) as connection:
         connection.execute("BEGIN")
         page_size = int(connection.execute("PRAGMA page_size").fetchone()[0])
         free_pages = int(connection.execute("PRAGMA freelist_count").fetchone()[0])

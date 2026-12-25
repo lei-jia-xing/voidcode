@@ -5,12 +5,11 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..events import EventType
-from ._database import _ConnectionStore, open_read_only
+from ._database import _ConnectionStore, inspect_database
 from ._rows import _decode_event, _decode_fork_origin, _decode_session, _decode_session_info
 from ._values import SessionRecord, StoredEvent
 
@@ -227,7 +226,7 @@ def inspect_session_list(database: Path, workspace: str, *, limit: int, include_
         database.lstat()
     except FileNotFoundError:
         return ()
-    with closing(open_read_only(database)) as connection:
+    with inspect_database(database) as connection:
         return _session_rows(connection, workspace, limit=limit, include_archived=include_archived)
 
 
@@ -245,7 +244,7 @@ def inspect_session_search(
         database.lstat()
     except FileNotFoundError:
         return ()
-    with closing(open_read_only(database)) as connection:
+    with inspect_database(database) as connection:
         return _search_sessions(connection, workspace, query, limit=limit, include_archived=include_archived)
 
 

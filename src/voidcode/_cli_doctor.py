@@ -166,10 +166,8 @@ def _check_sandbox(cfg: Config | None) -> dict[str, object]:
 
 
 def _check_state(workspace: Path, state_dir: Path) -> dict[str, object]:
-    from contextlib import closing
-
-    from .core.storage import DATABASE_FILENAME, open_read_only
-    from .core.storage._database import SCHEMA_VERSION, ForeignDatabaseError
+    from .core.storage import DATABASE_FILENAME, inspect_database
+    from .core.storage._database import SCHEMA_VERSION, DatabaseChangedError, StorageError
 
     resolved_state = state_dir.resolve()
     if resolved_state.is_relative_to(workspace):
@@ -182,28 +180,18 @@ def _check_state(workspace: Path, state_dir: Path) -> dict[str, object]:
     db_path = resolved_state / DATABASE_FILENAME
     if not db_path.exists():
         return _check_entry("state", "ok", f"{resolved_state} (database not initialized yet)")
-    wal = db_path.with_name(f"{db_path.name}-wal")
-    shm = db_path.with_name(f"{db_path.name}-shm")
     try:
-        # A normal read-only connection creates WAL files even for a closed database.
-        live = wal.exists() and shm.exists()
-        if not live and wal.exists() and wal.stat().st_size:
-            return _check_entry(
-                "state", "error", f"Uncheckpointed WAL without its shared-memory index at {wal}", hint="Open the workspace to recover it."
-            )
-        before = db_path.stat()
-        with closing(open_read_only(db_path, immutable=not live)) as conn:
-            row = conn.execute("SELECT COUNT(*) FROM sessions WHERE workspace = ?", (str(workspace),)).fetchone()
-            total_sessions = int(row[0]) if row is not None else 0
-        after = db_path.stat()
-        if not live and (before.st_mtime_ns != after.st_mtime_ns or before.st_ino != after.st_ino or (wal.exists() and wal.stat().st_size)):
-            return _check_entry("state", "warn", f"Database changed during inspection at {db_path}", hint="Run doctor again for a consistent count.")
-    except (ForeignDatabaseError, sqlite3.Error, OSError) as exc:
+        with inspect_database(db_path) as conn:
+            total_sessions = conn.execute("SELECT COUNT(*) FROM sessions WHERE workspace = ?", (str(workspace),)).fetchone()[0]
+            size = db_path.stat().st_size
+    except DatabaseChangedError as exc:
+        return _check_entry("state", "warn", str(exc), hint="Run doctor again for a consistent count.")
+    except (StorageError, sqlite3.Error, OSError) as exc:
         return _check_entry("state", "error", f"{db_path}: {exc}")
     return _check_entry(
         "state",
         "ok",
-        f"{db_path} · schema v{SCHEMA_VERSION} · {total_sessions} session(s) · {after.st_size:,} bytes",
+        f"{db_path} · schema v{SCHEMA_VERSION} · {total_sessions} session(s) · {size:,} bytes",
     )
 
 

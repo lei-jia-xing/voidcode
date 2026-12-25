@@ -525,9 +525,15 @@ CLI_SPEC = CliCommand(
         CliCommand(
             name="state",
             help="Inspect and maintain the offline state directory",
-            description="Report usage, compact SQLite, garbage-collect unreferenced files, or adopt a build.",
+            description="Locate retained workspace history, report usage, compact SQLite, collect unreferenced files, or adopt a build.",
             subcommand_dest="state_command",
             subcommands=(
+                CliCommand(
+                    name="list",
+                    help="Locate stored workspaces, including missing or renamed projects",
+                    description="List recorded paths under the default state root, or inspect one explicit --state-dir. "
+                    "Use -C <original-path> session list/show/export to read retained history without reopening the workspace.",
+                ),
                 CliCommand(
                     name="usage",
                     help="Report state directory file usage",

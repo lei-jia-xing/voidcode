@@ -152,7 +152,7 @@ For an in-depth explanation, see the [Architecture Overview](./docs/architecture
 ## Configuration & State
 
 - **Configuration**: `voidcode.toml` only. Only `voidcode.toml` is ever read; any other filename is ignored, not detected or converted.
-- **State**: `$XDG_STATE_HOME/voidcode/<workspace-sha256>/voidcode.db`, next to `private/` (the 0600 configuration snapshot) and `artifacts/` (content-addressed tool outputs). `--state-dir` overrides it; it must be outside the workspace.
+- **State**: `$XDG_STATE_HOME/voidcode/<workspace-sha256>/voidcode.db`, next to `private/` (the 0600 configuration snapshot) and `artifacts/` (content-addressed tool outputs). `--state-dir` overrides it; it must be outside the workspace. Use `voidcode state list` to locate saved history, including renamed projects.
 - **No migration**: a database at any other schema version (including legacy v5) is refused read-only; legacy session databases from earlier architectures are neither imported nor auto-deleted.
 
 ## Development & Testing
