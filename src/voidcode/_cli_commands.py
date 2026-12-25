@@ -899,13 +899,7 @@ def _emit_waiting_notice(
 
 
 def _latest_session_from_core(core: Core) -> str:
-    store = getattr(core, "store", None)
-    workspace = getattr(core, "workspace", None)
-    if store is not None and workspace is not None and hasattr(store, "session_rows"):
-        rows = store.session_rows(str(workspace), limit=1, include_archived=False)
-        if rows:
-            return str(rows[0].session_id)
-    raise ValueError("no active session found in this workspace")
+    return core.store.resolve_session_reference(str(core.workspace), "latest", include_archived=False)
 
 
 def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str, object]]:

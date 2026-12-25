@@ -216,7 +216,7 @@ CLI_SPEC = CliCommand(
                     action="store_true",
                     default=False,
                     value_kind="none",
-                    help="Continue the most recent session in this workspace",
+                    help="Continue the most recent active root conversation in this workspace",
                 ),
                 CliOption(
                     ("-i", "--image"),

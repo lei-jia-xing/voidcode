@@ -639,3 +639,28 @@ def test_cancelled_tool_records_decode_through_sse_and_keep_execution_flags(even
     assert result.execution.execution_stopped == stopped.execution_stopped
     assert result.execution.cancellation_signalled is True
     assert result.execution.side_effect_state == ("settled" if stopped.execution_stopped else "unknown")
+
+
+def test_latest_selects_root_and_explicit_child_references_still_resolve(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+    _, client, workspace, state = arm_client
+    older = client.create_session("older-root")
+    recent = client.create_session("recent-root")
+    with SqliteStore(state / "voidcode.db") as store:
+        revision = store.workspace_current(str(workspace))
+        assert revision is not None
+        store.create_child_session(
+            "delegated-child",
+            str(workspace),
+            revision,
+            parent_session_id=recent.session_id,
+            root_session_id=recent.session_id,
+            depth=1,
+            birth={"root_id": "synthetic-root", "root_action_budget": None},
+        )
+    assert client.list_sessions()[0].session_id == "delegated-child"
+    assert client.resolve_session("latest", include_archived=False).session_id == recent.session_id
+    assert client.resolve_session("delegated-child").session_id == "delegated-child"
+    assert client.resolve_session("delegated-").session_id == "delegated-child"
+    client.set_session_archived(recent.session_id, archived=True)
+    assert client.resolve_session("latest", include_archived=False).session_id == older.session_id
+    assert client.resolve_session("latest", include_archived=True).session_id == recent.session_id
