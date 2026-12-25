@@ -44,6 +44,12 @@ class _BlockingClient:
     def command_catalog(self) -> CommandCatalog:
         return CommandCatalog(revision_id="rev-1", commands=())
 
+    def get_session(self, session_id: str) -> SessionRow:
+        return _row(session_id)
+
+    def resolve_session(self, reference: str, *, include_archived: bool = True) -> SessionRow:
+        return self.get_session(reference)
+
     def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
         self.calls.append(("sessions", "start"))
         self.started.set()

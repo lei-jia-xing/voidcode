@@ -248,8 +248,59 @@ def inspect_session_search(
         return _search_sessions(connection, workspace, query, limit=limit, include_archived=include_archived)
 
 
+def _resolve_session_reference(connection: sqlite3.Connection | None, workspace: str, reference: str, *, include_archived: bool) -> str:
+    """Resolve exact IDs, unique prefixes, and latest within one workspace."""
+    cleaned = reference.strip()
+    if not cleaned:
+        raise ValueError("session identifier must not be empty")
+    if connection is None:
+        if cleaned == "latest":
+            raise ValueError("no session found in this workspace")
+        return cleaned
+    if cleaned == "latest":
+        sql = "SELECT session_id FROM sessions WHERE workspace = ?"
+        if not include_archived:
+            sql += " AND archived_at IS NULL"
+        sql += " ORDER BY updated_at DESC, rowid DESC LIMIT 1"
+        row = connection.execute(sql, (workspace,)).fetchone()
+        if row is None:
+            raise ValueError("no session found in this workspace" if include_archived else "no active session found in this workspace")
+        return str(row[0])
+
+    # An explicit full ID can intentionally select an archived session. The filter scopes latest/prefix lookup.
+    exact = connection.execute("SELECT session_id FROM sessions WHERE workspace = ? AND session_id = ?", (workspace, cleaned)).fetchone()
+    if exact is not None:
+        return str(exact[0])
+
+    escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    sql = "SELECT session_id FROM sessions WHERE workspace = ? AND session_id LIKE ? ESCAPE '\\'"
+    if not include_archived:
+        sql += " AND archived_at IS NULL"
+    sql += " ORDER BY updated_at DESC LIMIT 6"
+    matches = [str(row[0]) for row in connection.execute(sql, (workspace, f"{escaped}%")).fetchall()]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        preview = ", ".join(matches[:5])
+        suffix = ", …" if len(matches) > 5 else ""
+        raise ValueError(f"ambiguous session prefix {cleaned!r}: matches {preview}{suffix}")
+    return cleaned
+
+
+def inspect_session_reference(database: Path, workspace: str, reference: str, *, include_archived: bool = True) -> str:
+    if not database.is_file():
+        return _resolve_session_reference(None, workspace, reference, include_archived=include_archived)
+    with inspect_database(database) as connection:
+        return _resolve_session_reference(connection, workspace, reference, include_archived=include_archived)
+
+
 class _SessionQueriesMixin(_ConnectionStore):
     """Session summaries, event projections, and joined reads."""
+
+    def resolve_session_reference(self, workspace: str, reference: str, *, include_archived: bool = True) -> str:
+        with self._lock:
+            self._check_open()
+            return _resolve_session_reference(self._connection, workspace, reference, include_archived=include_archived)
 
     def session_rows(self, workspace: str, *, limit: int, include_archived: bool = False) -> tuple[SessionRow, ...]:
         with self._lock:
