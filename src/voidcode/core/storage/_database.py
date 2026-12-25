@@ -125,7 +125,11 @@ class DatabaseChangedError(StorageError):
 
 @contextmanager
 def inspect_database(database: Path) -> Generator[sqlite3.Connection]:
-    """Read a settled DB without creating SQLite sidecars; observe live WAL through its index."""
+    """Read a settled DB without creating sidecars; use SQLite's normal WAL reads otherwise.
+
+    SQLite may recreate WAL/SHM if the last writer closes after the live check.
+    Never remove those files: another writer may have opened them in the meantime.
+    """
     wal = database.with_name(f"{database.name}-wal")
     shm = database.with_name(f"{database.name}-shm")
     journal = database.with_name(f"{database.name}-journal")

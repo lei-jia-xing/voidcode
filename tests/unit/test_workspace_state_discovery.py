@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -69,8 +70,11 @@ def test_settled_inspection_has_no_sidecars_and_rejects_incomplete_wal(tmp_path:
     directory = state_directory(workspace)
     directory.mkdir(parents=True)
     db = directory / DATABASE_FILENAME
-    with SqliteStore(db):
-        pass
+    with SqliteStore(db) as store:
+        revision = store.put_revision({})
+        store.record_workspace_revision(str(workspace), revision)
+        store.create_session("archived", str(workspace), revision)
+        store.set_session_archived("archived", workspace=str(workspace), archived=True)
     args = ["-C", str(workspace), "--json", "state", "usage"]
     assert cli.main(args) == 0
     report = json.loads(capsys.readouterr().out)
@@ -78,6 +82,12 @@ def test_settled_inspection_has_no_sidecars_and_rejects_incomplete_wal(tmp_path:
     assert cli.main(args) == 0
     assert json.loads(capsys.readouterr().out) == report
     assert set(directory.iterdir()) == {db}
+    before = db.read_bytes()
+    for command in (("session", "prune-plan", "archived"), ("state", "gc")):
+        assert cli.main(["-C", str(workspace), "--json", *command]) == 0
+        capsys.readouterr()
+        assert set(directory.iterdir()) == {db}
+        assert db.read_bytes() == before
     # A writer appearing during an immutable read invalidates that result.
     wal = directory / (DATABASE_FILENAME + "-wal")
     with pytest.raises(DatabaseChangedError), inspect_database(db):
@@ -101,3 +111,45 @@ def test_inventory_reports_damaged_buckets_without_opening_links(tmp_path: Path,
     assert report["workspaces"] == [] and len(report["errors"]) == 1
     assert str(broken) in report["errors"][0]
     assert sorted(p.name for p in broken.iterdir()) == [DATABASE_FILENAME]
+
+
+def test_usage_reports_sidecars_in_concurrent_last_writer_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from voidcode.core.storage import _database
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    directory = state_directory(workspace)
+    directory.mkdir(parents=True)
+    db = directory / DATABASE_FILENAME
+    writer = SqliteStore(db)
+    try:
+        revision = writer.put_revision({})
+        writer.record_workspace_revision(str(workspace), revision)
+        writer.create_session("retained", str(workspace), revision)
+        wal, shm = (directory / (DATABASE_FILENAME + suffix) for suffix in ("-wal", "-shm"))
+        assert wal.stat().st_size > 0 and shm.exists()
+        open_read_only = _database.open_read_only
+        checkpointed: list[bytes] = []
+
+        def close_before_connect(database: Path, *, immutable: bool = False) -> sqlite3.Connection:
+            assert not immutable
+            writer.close()
+            assert not wal.exists() and not shm.exists()
+            checkpointed.append(db.read_bytes())
+            return open_read_only(database, immutable=immutable)
+
+        # Branch selection has already observed a live WAL. SQLite can create
+        # sidecars when it opens the read after the last writer closes.
+        with monkeypatch.context() as patch:
+            patch.setattr(_database, "open_read_only", close_before_connect)
+            assert cli.main(["-C", str(workspace), "--json", "state", "usage"]) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert checkpointed == [db.read_bytes()]
+        actual = [path for path in (db, wal, shm) if path.exists()]
+        assert report["database"] == {"files": len(actual), "bytes": sum(path.stat().st_size for path in actual)}
+        assert cli.main(["-C", str(workspace), "--json", "session", "list"]) == 0
+        assert [row["session_id"] for row in json.loads(capsys.readouterr().out)["sessions"]] == ["retained"]
+    finally:
+        writer.close()

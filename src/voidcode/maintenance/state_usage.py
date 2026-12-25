@@ -121,12 +121,22 @@ def inspect_state_usage(directory: Path, *, include_artifact_mentions: bool = Fa
     blobs: dict[str, int] = {}
     for path, size in iter_state_files(directory):
         category = _category(path)
+        if category == "database":
+            continue
         files[category] += 1
         sizes[category] += size
         if include_artifact_mentions and path.parent == Path("artifacts") and SHA256_PATTERN.fullmatch(path.name):
             blobs[path.name] = size
 
     freelist_bytes, mentioned = _inspect_database(directory / DATABASE_FILENAME, blobs)
+    # A live SQLite reader can recreate sidecars during a concurrent writer close.
+    # Sample database files after the inspection so those bytes are not hidden.
+    for name in _DATABASE_FILES:
+        with suppress(FileNotFoundError):
+            entry = (directory / name).lstat()
+            if stat.S_ISREG(entry.st_mode):
+                files["database"] += 1
+                sizes["database"] += entry.st_size
     artifact_mentions = None
     if include_artifact_mentions:
         mentioned_bytes = sum(blobs[digest] for digest in mentioned)
