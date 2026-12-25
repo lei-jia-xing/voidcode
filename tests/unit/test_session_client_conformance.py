@@ -27,8 +27,8 @@ from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import SqliteStore, StoredEvent
-from voidcode.sdk import SessionClient
-from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_common import ClientError
+from voidcode.sdk._client_protocol import SessionTransport
 from voidcode.sdk._client_run_models import (
     ResumeSpec,
     RunSpec,
@@ -158,7 +158,7 @@ def _configure(
 
 
 @contextmanager
-def _client(arm: str, workspace: Path, state: Path) -> Generator[SessionClient]:
+def _client(arm: str, workspace: Path, state: Path) -> Generator[SessionTransport]:
     if arm == "local":
         with open_core(workspace, state_dir=state) as core:
             yield CoreLocalClient(core, workspace=workspace)
@@ -184,7 +184,7 @@ def _client(arm: str, workspace: Path, state: Path) -> Generator[SessionClient]:
 
 
 @pytest.fixture(params=["local", "remote"])
-def arm_client(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[tuple[str, SessionClient, Path, Path]]:
+def arm_client(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[tuple[str, SessionTransport, Path, Path]]:
     plugin = tmp_path / "tally-counter"
     shutil.copytree(_EXAMPLE, plugin, ignore=shutil.ignore_patterns("__pycache__"))
     workspace, state = tmp_path / "workspace", tmp_path / "state"
@@ -195,7 +195,7 @@ def arm_client(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[tuple
 
 
 @pytest.fixture(params=["local", "remote"])
-def write_approval_client(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[SessionClient]:
+def write_approval_client(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[SessionTransport]:
     plugin = tmp_path / "tally-counter"
     shutil.copytree(_EXAMPLE, plugin, ignore=shutil.ignore_patterns("__pycache__"))
     workspace, state = tmp_path / "workspace", tmp_path / "state"
@@ -205,7 +205,7 @@ def write_approval_client(request: pytest.FixtureRequest, tmp_path: Path) -> Ite
             yield client
 
 
-def test_session_references_are_safe_on_both_client_arms(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+def test_session_references_are_safe_on_both_client_arms(arm_client: tuple[str, SessionTransport, Path, Path]) -> None:
     _, client, workspace, state = arm_client
     first = client.create_session("common-aaaaaaaa")
     second = client.create_session("common-bbbbbbbb")
@@ -214,7 +214,7 @@ def test_session_references_are_safe_on_both_client_arms(arm_client: tuple[str, 
     assert client.resolve_session("common-a").session_id == first.session_id
     assert client.resolve_session("literal%").session_id == wildcard.session_id
     with pytest.raises(
-        CoreClientError,
+        ClientError,
         match=r"ambiguous session prefix.*common-aaaaaaaa.*common-bbbbbbbb|ambiguous session prefix.*common-bbbbbbbb.*common-aaaaaaaa",
     ):
         client.resolve_session("common-")
@@ -224,10 +224,10 @@ def test_session_references_are_safe_on_both_client_arms(arm_client: tuple[str, 
     assert client.resolve_session("literalXvalue", include_archived=False).archived_at is not None
     client.set_session_archived(second.session_id, archived=True)
     assert client.resolve_session("common-", include_archived=False).session_id == first.session_id
-    with pytest.raises(CoreClientError, match="ambiguous session prefix"):
+    with pytest.raises(ClientError, match="ambiguous session prefix"):
         client.resolve_session("common-", include_archived=True)
     assert client.resolve_session("common-b", include_archived=True).session_id == second.session_id
-    with pytest.raises(CoreClientError, match="unknown session"):
+    with pytest.raises(ClientError, match="unknown session"):
         client.resolve_session("unavailable")
     with SqliteStore(state / "voidcode.db") as store:
         revision = store.workspace_current(str(workspace))
@@ -235,17 +235,17 @@ def test_session_references_are_safe_on_both_client_arms(arm_client: tuple[str, 
         foreign = str(workspace.parent / "foreign")
         store.record_workspace_revision(foreign, revision)
         store.create_session("common-foreign", foreign, revision)
-    with pytest.raises(CoreClientError, match="belongs to another workspace"):
+    with pytest.raises(ClientError, match="belongs to another workspace"):
         client.resolve_session("common-foreign")
-    with pytest.raises(CoreClientError, match="unknown session"):
+    with pytest.raises(ClientError, match="unknown session"):
         client.resolve_session("common-f")
     local_longer = client.create_session("common-foreign-extra")
-    with pytest.raises(CoreClientError, match="belongs to another workspace"):
+    with pytest.raises(ClientError, match="belongs to another workspace"):
         client.resolve_session("common-foreign")
     assert client.resolve_session("common-foreign-e").session_id == local_longer.session_id
 
 
-def test_delegated_child_parent_roundtrips_both_client_arms(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+def test_delegated_child_parent_roundtrips_both_client_arms(arm_client: tuple[str, SessionTransport, Path, Path]) -> None:
     _, client, workspace, state = arm_client
     root = client.create_session("lineage-root")
     with SqliteStore(state / "voidcode.db") as store:
@@ -271,7 +271,7 @@ def test_delegated_child_parent_roundtrips_both_client_arms(arm_client: tuple[st
     assert type(child).from_payload(child.as_payload()) == child
 
 
-def test_reversible_archive_on_both_client_arms(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+def test_reversible_archive_on_both_client_arms(arm_client: tuple[str, SessionTransport, Path, Path]) -> None:
     _, client, _, _ = arm_client
     session = client.create_session("branch")
     archived = client.set_session_archived(session.session_id, archived=True)
@@ -289,7 +289,7 @@ def test_reversible_archive_on_both_client_arms(arm_client: tuple[str, SessionCl
     assert gc_plan.applied is False
     assert gc_plan.process_spool == ()
     assert gc_plan.local_scratch == ()
-    with pytest.raises(CoreClientError) as refused:
+    with pytest.raises(ClientError) as refused:
         client.run(session.session_id, RunSpec(prompt="Run after restoring the branch"))
     assert refused.value.code == "session_archived"
 
@@ -299,7 +299,7 @@ def test_reversible_archive_on_both_client_arms(arm_client: tuple[str, SessionCl
     assert client.run(session.session_id, RunSpec(prompt="Run after restoring the branch")).status == "completed"
 
 
-def test_run_and_resume_forward_interaction(write_approval_client: SessionClient) -> None:
+def test_run_and_resume_forward_interaction(write_approval_client: SessionTransport) -> None:
     from voidcode.sdk.tools import ToolFailure, ToolSuccess
     from voidcode.sdk.transcript import TranscriptTool
 
@@ -317,10 +317,11 @@ def test_run_and_resume_forward_interaction(write_approval_client: SessionClient
     parked = client.run(parked_session.session_id, RunSpec(prompt="write twice"))
     assert parked.status == "waiting"
     assert parked.pending_approval is not None
+    assert parked.pending_approval.call.tool_name == "write"
     resumed = client.resume(
         parked_session.session_id,
         ResumeSpec(
-            approval_request_id=str(parked.pending_approval["request_id"]),
+            approval_request_id=parked.pending_approval.request_id,
             decision="allow",
             interaction="unattended",
         ),
@@ -358,7 +359,7 @@ def _stored_events(state: Path, session_id: str) -> tuple[StoredEvent, ...]:
 
 
 def test_command_mutates_durable_state_and_stale_revision_has_no_effect(
-    arm_client: tuple[str, SessionClient, Path, Path],
+    arm_client: tuple[str, SessionTransport, Path, Path],
 ) -> None:
     _, client, workspace, state = arm_client
     session = client.create_session("tally-session")
@@ -366,13 +367,13 @@ def test_command_mutates_durable_state_and_stale_revision_has_no_effect(
     first = client.invoke_command(session.session_id, "tally", {"delta": 3}, expected_revision=catalog.revision_id)
     assert first.status == "ok"
     assert _stored_total(state, session.session_id) == 3
-    with pytest.raises(CoreClientError) as stale:
+    with pytest.raises(ClientError) as stale:
         client.invoke_command(session.session_id, "tally", {"delta": 100}, expected_revision="not-the-displayed-revision")
     assert stale.value.status_code == 409 and stale.value.code == "stale_revision"
     assert _stored_total(state, session.session_id) == 3
 
 
-def test_run_drives_tool_and_history_pages_advance(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+def test_run_drives_tool_and_history_pages_advance(arm_client: tuple[str, SessionTransport, Path, Path]) -> None:
     from voidcode.sdk.provider import ProviderMessage
     from voidcode.sdk.transcript import TranscriptEntry, TranscriptTool
 
@@ -421,7 +422,7 @@ def test_run_drives_tool_and_history_pages_advance(arm_client: tuple[str, Sessio
 
 
 def test_root_budget_grant_and_resume_cross_local_and_rpc_clients(
-    arm_client: tuple[str, SessionClient, Path, Path],
+    arm_client: tuple[str, SessionTransport, Path, Path],
 ) -> None:
     _, client, _, state = arm_client
     session = client.create_session("budget-session")
@@ -464,12 +465,12 @@ def test_eval_composition_crosses_client_boundaries_and_persists_namespace(arm: 
                 assert parked.status == "waiting" and parked.pending_approval is not None
                 approved = client.resume(
                     session.session_id,
-                    ResumeSpec(approval_request_id=str(parked.pending_approval["request_id"]), decision="allow"),
+                    ResumeSpec(approval_request_id=parked.pending_approval.request_id, decision="allow"),
                 )
                 assert approved.status == "waiting" and approved.pending_composition is not None
                 decoded = RunResult.from_payload(approved.as_payload())
                 assert decoded.pending_composition == approved.pending_composition
-                composition_id = approved.pending_composition.get("composition_id")
+                composition_id = approved.pending_composition.composition_id
                 assert isinstance(composition_id, str) and composition_id
                 return composition_id, approved
 
@@ -540,7 +541,51 @@ def test_eval_composition_crosses_client_boundaries_and_persists_namespace(arm: 
             finish_parent_turn()
 
 
-def test_stream_frames_carry_typed_transcript(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+@pytest.mark.parametrize("arm", ["local", "remote"])
+def test_typed_ask_receipt_answers_real_model_question(arm: str, tmp_path: Path) -> None:
+    from voidcode.sdk import AskMultiSelect, PendingAsk, RunResult
+
+    plugin = tmp_path / "tally-counter"
+    shutil.copytree(_EXAMPLE, plugin, ignore=shutil.ignore_patterns("__pycache__"))
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    questions = [
+        {"kind": "field", "name": "focus", "label": "Focus", "field_type": "text"},
+        {"kind": "multi", "name": "tags", "label": "Tags", "options": [{"id": "a", "label": "A", "recommended": True}]},
+    ]
+    replies = [
+        openai_response(
+            message={
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [_call("ask-1", "ask", title="Preferences", questions=questions)],
+            },
+            finish="tool_calls",
+        ),
+        openai_response(message={"role": "assistant", "content": "ASK-OK"}, finish="stop"),
+    ]
+    with _provider(replies) as server:
+        _configure(workspace, server, plugin)
+        with _client(arm, workspace, state) as client:
+            session = client.create_session("typed-ask")
+            result = client.run(session.session_id, RunSpec("Get my preferences"))
+            assert result.status == "waiting", result.error
+            gate = result.pending_ask
+            assert isinstance(gate, PendingAsk)
+            assert gate.request.title == "Preferences"
+            assert isinstance(gate.request.questions[1], AskMultiSelect)
+            assert gate.request.questions[1].options[0].recommended
+            assert RunResult.from_payload(result.as_payload()) == result
+            resolved = client.answer_ask(
+                session.session_id,
+                gate.request.request_id,
+                {"focus": "synthetic", "tags": ["a"]},
+                expected_revision=gate.request.revision_id,
+            )
+            assert resolved.status == "completed" and resolved.output == "ASK-OK"
+        assert len(server.requests) == 2
+
+
+def test_stream_frames_carry_typed_transcript(arm_client: tuple[str, SessionTransport, Path, Path]) -> None:
     from voidcode.sdk._client_frames import (
         EventFrame,
         HeadFrame,
@@ -570,21 +615,21 @@ def test_stream_frames_carry_typed_transcript(arm_client: tuple[str, SessionClie
     assert turn.output == "tally updated"
 
 
-def test_invalid_inputs_refused_identically(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+def test_invalid_inputs_refused_identically(arm_client: tuple[str, SessionTransport, Path, Path]) -> None:
     _, client, _, _ = arm_client
     session = client.create_session()
     catalog = client.command_catalog()
-    with pytest.raises(CoreClientError) as bad_id:
+    with pytest.raises(ClientError) as bad_id:
         client.get_session("has/slash")
     assert bad_id.value.status_code == 400 and bad_id.value.code == "invalid_params"
-    with pytest.raises(CoreClientError) as empty_id:
+    with pytest.raises(ClientError) as empty_id:
         client.create_session("")
     assert empty_id.value.status_code == 400 and empty_id.value.code == "invalid_params"
     with pytest.raises(ValueError, match="max_steps"):
         client.run(session.session_id, RunSpec(prompt="hi", max_steps=0))
     with pytest.raises(ValueError, match="max_steps"):
         client.run(session.session_id, RunSpec(prompt="hi", max_steps=True))  # type: ignore[arg-type]
-    with pytest.raises(CoreClientError) as bad_decision:
+    with pytest.raises(ClientError) as bad_decision:
         client.confirm(session.session_id, "req-1", "maybe", expected_revision=catalog.revision_id)  # ty: ignore[invalid-argument-type]  # deliberate invalid decision for runtime refusal
     assert bad_decision.value.status_code == 400 and bad_decision.value.code == "invalid_params"
     with pytest.raises(ValueError, match="prompt"):
@@ -592,16 +637,16 @@ def test_invalid_inputs_refused_identically(arm_client: tuple[str, SessionClient
 
     followups = client.list_followups(session.session_id)
     assert followups.session_id == session.session_id and followups.followups == ()
-    with pytest.raises(CoreClientError) as empty_rev:
+    with pytest.raises(ClientError) as empty_rev:
         client.withdraw_followup(session.session_id, "cid-1", expected_revision="")
     assert empty_rev.value.status_code == 400 and empty_rev.value.code == "invalid_params"
-    with pytest.raises(CoreClientError) as empty_cid:
+    with pytest.raises(ClientError) as empty_cid:
         client.withdraw_followup(session.session_id, "", expected_revision=catalog.revision_id)
     assert empty_cid.value.status_code == 400 and empty_cid.value.code == "invalid_params"
-    with pytest.raises(CoreClientError) as stale_withdraw:
+    with pytest.raises(ClientError) as stale_withdraw:
         client.withdraw_followup(session.session_id, "cid-1", expected_revision="not-the-displayed-revision")
     assert stale_withdraw.value.status_code == 409 and stale_withdraw.value.code == "stale_revision"
-    with pytest.raises(CoreClientError) as missing_withdraw:
+    with pytest.raises(ClientError) as missing_withdraw:
         client.withdraw_followup(session.session_id, "cid-1", expected_revision=catalog.revision_id)
     assert missing_withdraw.value.status_code == 404
 
@@ -667,7 +712,7 @@ def test_cancelled_tool_records_decode_through_sse_and_keep_execution_flags(even
     assert result.execution.side_effect_state == ("settled" if stopped.execution_stopped else "unknown")
 
 
-def test_latest_selects_root_and_explicit_child_references_still_resolve(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+def test_latest_selects_root_and_explicit_child_references_still_resolve(arm_client: tuple[str, SessionTransport, Path, Path]) -> None:
     _, client, workspace, state = arm_client
     older = client.create_session("older-root")
     recent = client.create_session("recent-root")
@@ -707,7 +752,7 @@ def _append_replay_events(state: Path, session_id: str, count: int) -> None:
 
 
 @pytest.mark.parametrize("after,tail_limit,start", [(0, None, 1), (100, 20, 101), (0, 200, 313)])
-def test_stream_replay_head_is_bounded(arm_client: tuple[str, SessionClient, Path, Path], after: int, tail_limit: int | None, start: int) -> None:
+def test_stream_replay_head_is_bounded(arm_client: tuple[str, SessionTransport, Path, Path], after: int, tail_limit: int | None, start: int) -> None:
     from voidcode.sdk._client_frames import EventFrame, HeadFrame
 
     _, client, _, state = arm_client
@@ -737,7 +782,7 @@ def test_stream_replay_head_is_bounded(arm_client: tuple[str, SessionClient, Pat
 
 @pytest.mark.parametrize("tail_limit", [None, 20])
 def test_stream_finite_replay_stops_at_captured_tip(
-    arm_client: tuple[str, SessionClient, Path, Path], monkeypatch: pytest.MonkeyPatch, tail_limit: int | None
+    arm_client: tuple[str, SessionTransport, Path, Path], monkeypatch: pytest.MonkeyPatch, tail_limit: int | None
 ) -> None:
     from voidcode.core.engine import Core
     from voidcode.sdk._client_frames import EventFrame, HeadFrame
@@ -780,7 +825,7 @@ def test_stream_finite_replay_stops_at_captured_tip(
     asyncio.run(collect())
 
 
-def test_stream_follow_replays_backlog_and_concurrent_append(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+def test_stream_follow_replays_backlog_and_concurrent_append(arm_client: tuple[str, SessionTransport, Path, Path]) -> None:
     from contextlib import aclosing
 
     from voidcode.sdk._client_frames import EventFrame, HeadFrame
@@ -805,3 +850,50 @@ def test_stream_follow_replays_backlog_and_concurrent_append(arm_client: tuple[s
             assert sequences == list(range(1, 132))
 
     asyncio.run(collect())
+
+
+def test_async_session_handle_never_recreates_missing_session(arm_client: tuple[str, SessionTransport, Path, Path]) -> None:
+    from contextlib import nullcontext
+
+    from voidcode.client import Client, Session
+
+    _, transport, _, _ = arm_client
+
+    async def exercise() -> None:
+        async with Client(nullcontext(transport)) as client:
+            with pytest.raises(ClientError) as absent:
+                await client.session("absent")
+            assert absent.value.status_code == 404
+            assert absent.value.code == "unknown_session"
+            # A handle obtained before external deletion must not recreate a session.
+            # The synthetic missing identity tests the same transport admission guard.
+            stale = Session(client, "absent")
+            with pytest.raises(ClientError) as missing_run:
+                await stale.run("Do not recreate")
+            assert missing_run.value.status_code == 404
+            assert missing_run.value.code == "unknown_session"
+            assert await client.list_sessions() == []
+            session = await client.create_session("known")
+            assert session.id == "known"
+            with pytest.raises(ClientError) as duplicate:
+                await client.create_session("known")
+            assert duplicate.value.status_code == 409
+            assert duplicate.value.code == "session_exists"
+            assert (await client.session("kno")).id == session.id
+            assert (await session.info()).turn == 0
+            outcome = await session.run("add five")
+            assert outcome.status == "completed"
+            assert outcome.output == "tally updated"
+            assert (await session.info()).turn == 1
+            competing = await asyncio.gather(client.create_session("race"), client.create_session("race"), return_exceptions=True)
+            created = [entry for entry in competing if isinstance(entry, Session)]
+            refused = [entry for entry in competing if isinstance(entry, ClientError)]
+            assert len(created) == len(refused) == 1
+            assert created[0].id == "race"
+            assert (refused[0].status_code, refused[0].code) == (409, "session_exists")
+            assert {row.session_id for row in await client.list_sessions()} == {"known", "race"}
+        with pytest.raises(ClientError) as closed:
+            await session.info()
+        assert closed.value.code == "client_closed"
+
+    asyncio.run(exercise())

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from voidcode.capabilities.files.path_queries import PathCompletionRequest, PathCompletionResult
-from voidcode.sdk._client_protocol import SessionClient
+from voidcode.sdk._client_protocol import SessionTransport
 from voidcode.sdk.commands import PrefixEntry
 from voidcode.sdk.resources import RESOURCE_COMPLETION_SCHEMES, ResourceCompletionEntry, ResourceCompletionResult, ResourcePreview
 
@@ -101,7 +101,7 @@ class CompletionController:
         styles: Styles,
         work: WorkGroup,
         event_queue: queue.Queue[events.TuiFrame],
-        client: SessionClient,
+        client: SessionTransport,
     ) -> None:
         self._composer = composer
         self._styles = styles

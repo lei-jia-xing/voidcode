@@ -22,7 +22,7 @@ from voidcode.capabilities.files.path_queries import PATH_COMPLETION, PathComple
 from voidcode.capabilities.providers.dispatch import RegisteredProvider, provider_configs
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
 from voidcode.config import CONFIG_FILE_NAME, ModelField, load_config, resolve_providers, update_model_section, update_tui_section
-from voidcode.sdk._client_protocol import SessionClient
+from voidcode.sdk._client_protocol import SessionTransport
 from voidcode.sdk.provider import ImageAttachment, ProviderExecutionError, ProviderTurnResult
 from voidcode.sdk.resources import (
     ResourceCompletionResult,
@@ -90,7 +90,7 @@ from .views import InteractiveModelPicker
 
 
 class _ClientQueryTransport:
-    def __init__(self, client: SessionClient, session_id: str) -> None:
+    def __init__(self, client: SessionTransport, session_id: str) -> None:
         self._client = client
         self._session_id = session_id
 
@@ -101,7 +101,7 @@ class _ClientQueryTransport:
 
 
 def complete(
-    client: SessionClient,
+    client: SessionTransport,
     *,
     session_id: str,
     generation: int,
@@ -150,7 +150,7 @@ def complete(
 
 
 def preview_resource(
-    client: SessionClient,
+    client: SessionTransport,
     *,
     session_id: str,
     generation: int,
@@ -177,7 +177,7 @@ def preview_resource(
 
 
 def list_sessions(
-    client: SessionClient, *, session_id: str, generation: int, include_archived: bool = False
+    client: SessionTransport, *, session_id: str, generation: int, include_archived: bool = False
 ) -> SessionsLoadedEvent | SessionsFailedEvent:
     try:
         sessions = tuple(client.list_sessions(include_archived=include_archived))
@@ -187,7 +187,7 @@ def list_sessions(
 
 
 def search_sessions(
-    client: SessionClient,
+    client: SessionTransport,
     query: str,
     *,
     session_id: str,
@@ -208,7 +208,7 @@ def search_sessions(
     )
 
 
-def change_session_archive(client: SessionClient, target: str | None, *, archived: bool, session_id: str, generation: int) -> NoticeEvent:
+def change_session_archive(client: SessionTransport, target: str | None, *, archived: bool, session_id: str, generation: int) -> NoticeEvent:
     try:
         target_id = client.resolve_session(target).session_id if target is not None else session_id
         row = client.set_session_archived(target_id, archived=archived)
@@ -218,7 +218,7 @@ def change_session_archive(client: SessionClient, target: str | None, *, archive
     return NoticeEvent(text=f"{verb} session branch {row.session_id}", session_id=session_id, generation=generation)
 
 
-def inspect_session_prune(client: SessionClient, target: str | None, *, session_id: str, generation: int) -> tuple[NoticeEvent, ...]:
+def inspect_session_prune(client: SessionTransport, target: str | None, *, session_id: str, generation: int) -> tuple[NoticeEvent, ...]:
     try:
         target_id = client.resolve_session(target).session_id if target is not None else session_id
         plan = client.session_prune_plan(target_id)
@@ -237,7 +237,7 @@ def inspect_session_prune(client: SessionClient, target: str | None, *, session_
     return tuple(notes)
 
 
-def load_permissions(client: SessionClient, *, session_id: str, generation: int) -> PermissionsLoadedEvent | PermissionsFailedEvent:
+def load_permissions(client: SessionTransport, *, session_id: str, generation: int) -> PermissionsLoadedEvent | PermissionsFailedEvent:
     try:
         policy = client.approval_policy_status(session_id)
     except Exception as exc:
@@ -245,7 +245,7 @@ def load_permissions(client: SessionClient, *, session_id: str, generation: int)
     return PermissionsLoadedEvent(policy=policy, session_id=session_id, generation=generation)
 
 
-def revoke_permission(client: SessionClient, *, rule_id: str, session_id: str, generation: int) -> PermissionRevokedEvent:
+def revoke_permission(client: SessionTransport, *, rule_id: str, session_id: str, generation: int) -> PermissionRevokedEvent:
     try:
         revoked = client.revoke_approval_policy(session_id, rule_id)
     except Exception as exc:
@@ -254,7 +254,7 @@ def revoke_permission(client: SessionClient, *, rule_id: str, session_id: str, g
 
 
 def create_session(
-    client: SessionClient,
+    client: SessionTransport,
     *,
     session_id: str,
     generation: int,
@@ -275,7 +275,7 @@ def create_session(
 
 
 def load_rewind_points(
-    client: SessionClient,
+    client: SessionTransport,
     *,
     session_id: str,
     generation: int,
@@ -296,7 +296,7 @@ def load_rewind_points(
 
 
 def rewind_session(
-    client: SessionClient,
+    client: SessionTransport,
     *,
     session_id: str,
     generation: int,
@@ -311,7 +311,7 @@ def rewind_session(
 
 
 def prepare_rewind(
-    client: SessionClient,
+    client: SessionTransport,
     *,
     session_id: str,
     generation: int,
@@ -386,7 +386,7 @@ def prepare_rewind(
 
 
 def rewind_with_file_restore(
-    client: SessionClient,
+    client: SessionTransport,
     *,
     session_id: str,
     generation: int,
@@ -425,7 +425,7 @@ def rewind_with_file_restore(
     )
 
 
-def load_live_views(client: SessionClient, *, session_id: str, generation: int) -> LiveViewsLoadedEvent | LiveViewsFailedEvent:
+def load_live_views(client: SessionTransport, *, session_id: str, generation: int) -> LiveViewsLoadedEvent | LiveViewsFailedEvent:
     try:
         snapshot = client.views(session_id)
     except Exception as exc:
@@ -433,7 +433,7 @@ def load_live_views(client: SessionClient, *, session_id: str, generation: int) 
     return LiveViewsLoadedEvent(revision_id=snapshot.revision_id, views=snapshot.views, session_id=session_id, generation=generation)
 
 
-def load_trace(client: SessionClient, *, session_id: str, generation: int) -> TraceLoadedEvent | TraceFailedEvent:
+def load_trace(client: SessionTransport, *, session_id: str, generation: int) -> TraceLoadedEvent | TraceFailedEvent:
     try:
         report = client.trace(session_id, include_children=True)
     except Exception as exc:
@@ -441,7 +441,7 @@ def load_trace(client: SessionClient, *, session_id: str, generation: int) -> Tr
     return TraceLoadedEvent(report=report, session_id=session_id, generation=generation)
 
 
-def _read_full_transcript(client: SessionClient, session_id: str) -> tuple[TranscriptEntry, ...]:
+def _read_full_transcript(client: SessionTransport, session_id: str) -> tuple[TranscriptEntry, ...]:
     entries: list[TranscriptEntry] = []
     after = 0
     while True:
@@ -453,7 +453,7 @@ def _read_full_transcript(client: SessionClient, session_id: str) -> tuple[Trans
     return tuple(entries)
 
 
-def load_copy_snippets(client: SessionClient, *, session_id: str, generation: int) -> CopySnippetsLoadedEvent | CopySnippetsFailedEvent:
+def load_copy_snippets(client: SessionTransport, *, session_id: str, generation: int) -> CopySnippetsLoadedEvent | CopySnippetsFailedEvent:
     try:
         entries = _read_full_transcript(client, session_id)
         snippets = extract_copy_snippets(entries)
@@ -462,7 +462,7 @@ def load_copy_snippets(client: SessionClient, *, session_id: str, generation: in
     return CopySnippetsLoadedEvent(snippets=snippets, session_id=session_id, generation=generation)
 
 
-def load_thinking_blocks(client: SessionClient, *, session_id: str, generation: int) -> ThinkingBlocksLoadedEvent | ThinkingBlocksFailedEvent:
+def load_thinking_blocks(client: SessionTransport, *, session_id: str, generation: int) -> ThinkingBlocksLoadedEvent | ThinkingBlocksFailedEvent:
     """Read committed reasoning blocks for the current session off the UI thread."""
     try:
         entries = _read_full_transcript(client, session_id)
@@ -477,7 +477,7 @@ def load_thinking_blocks(client: SessionClient, *, session_id: str, generation: 
 
 
 def export_transcript(
-    client: SessionClient,
+    client: SessionTransport,
     *,
     session_id: str,
     fmt: Literal["markdown", "jsonl"],
@@ -508,7 +508,7 @@ def export_transcript(
 
 
 def recall_cancelled_followup(
-    client: SessionClient, followup: CancelledFollowup, *, session_id: str, generation: int
+    client: SessionTransport, followup: CancelledFollowup, *, session_id: str, generation: int
 ) -> CancelledFollowupRecallEvent:
     """Prepare the entire recalled prompt and its original immutable images, or none."""
     try:
@@ -534,7 +534,7 @@ def recall_cancelled_followup(
         return CancelledFollowupRecallEvent(followup=followup, error=str(exc), session_id=session_id, generation=generation)
 
 
-def load_followups(client: SessionClient, *, session_id: str, generation: int) -> FollowupsLoadedEvent | FollowupsLoadFailedEvent:
+def load_followups(client: SessionTransport, *, session_id: str, generation: int) -> FollowupsLoadedEvent | FollowupsLoadFailedEvent:
     try:
         receipt = client.list_followups(session_id)
     except Exception as exc:
@@ -543,7 +543,7 @@ def load_followups(client: SessionClient, *, session_id: str, generation: int) -
 
 
 def withdraw_followup(
-    client: SessionClient,
+    client: SessionTransport,
     *,
     session_id: str,
     continuation_id: str,
@@ -656,7 +656,7 @@ def _rollback_model_config(config_path: Path, previous_bytes: bytes | None, writ
 
 
 def switch_model(
-    client: SessionClient,
+    client: SessionTransport,
     *,
     workspace: Path,
     field: ModelField,
@@ -707,7 +707,7 @@ def switch_model(
 
 
 def _fetch_input_view(
-    client: SessionClient,
+    client: SessionTransport,
     *,
     session_id: str,
     owner: str,
@@ -728,7 +728,7 @@ def _fetch_input_view(
 
 
 def command_input(
-    client: SessionClient,
+    client: SessionTransport,
     *,
     owner: str,
     name: str,
@@ -760,7 +760,7 @@ def command_input(
 
 
 def live_input(
-    client: SessionClient,
+    client: SessionTransport,
     *,
     action: str,
     revision: str,

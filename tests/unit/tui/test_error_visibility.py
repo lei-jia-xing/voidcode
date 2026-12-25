@@ -10,7 +10,7 @@ from tests.fixtures.tui_stubs import StubClient as _StubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from tests.fixtures.tui_stubs import plain_rows as _plain
 from voidcode.sdk._client_common import (
-    CoreClientError,
+    ClientError,
     StreamEvent,
 )
 from voidcode.sdk._client_frames import EventFrame
@@ -164,7 +164,7 @@ def test_model_switch_config_read_failure_returns_a_visible_event(tmp_path: Path
 def test_reconnect_health_failure_is_committed_instead_of_silently_returning() -> None:
     class _FailingHealthClient(_StubClient):
         def health(self):
-            raise CoreClientError("health unavailable", code="health_failed")
+            raise ClientError("health unavailable", code="health_failed")
 
     app, terminal = _app(_FailingHealthClient())
     app._follower.reconcile_connection("s1")
@@ -225,7 +225,7 @@ def test_slow_clipboard_failure_cannot_cross_a_session_generation(monkeypatch) -
 def test_remote_disconnect_emits_one_actionable_notice() -> None:
     class _DisconnectClient(_StubClient):
         async def events_stream(self, *_args: object, **_kwargs: object):
-            raise CoreClientError("socket closed", code="outcome_unknown")
+            raise ClientError("socket closed", code="outcome_unknown")
             yield  # pragma: no cover - makes this an async generator
 
     app, terminal = _app(_DisconnectClient())

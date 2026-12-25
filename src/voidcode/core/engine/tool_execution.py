@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from ...sdk._client_gate_models import RewriteStep
 from ...sdk.codec import encode_tool_call
 from ...sdk.invocation import ToolContext
 from ...sdk.json_values import json_wire_object
@@ -18,7 +19,7 @@ from ...sdk.tools import TextOutput, ToolCall, ToolFailure, ToolResult, ToolSucc
 from ..activation import ActivationFenced
 from ..cancellation import Cancellation
 from ..events import EventType
-from ..execution import RewriteStep, _Execution, committed_event, pending_tool_call, wire_object
+from ..execution import _Execution, committed_event, pending_tool_call, wire_object
 from ..log_context import bind_log_context
 from ..plugins import EMPTY_STAGED, EffectiveTool, FrozenStaged, ToolInvocationOutcome, ToolSuspension
 from ..storage.store import (

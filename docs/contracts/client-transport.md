@@ -1,16 +1,17 @@
 # Client Transport Contract
 
-VoidCode has one typed `SessionClient` contract over one core authority. The
-local TUI calls the core directly. Remote TUI clients use JSON-RPC 2.0
-on a persistent WebSocket; there are no business HTTP routes or SSE streams.
+VoidCode has one public async Python client over one core authority. Both the
+SDK and the terminal UI use the same private client transport operations. The
+local arm calls the core directly. Remote clients use JSON-RPC 2.0 on a
+persistent WebSocket; there are no business HTTP routes or SSE streams.
 
 ## Surfaces
 
 | Surface | Transport |
 |---|---|
 | One-shot CLI | Direct core invocation; rescue `session show` can read SQLite without a core. |
-| Local TUI | `CoreLocalClient`, implementing the SDK `SessionClient`. |
-| Remote TUI | `CoreRpcClient`, implementing the same contract over WebSocket. |
+| Local SDK/TUI | Embedded core, no socket. |
+| Remote SDK/TUI | Same core contract over WebSocket. |
 | HTTP | Authenticated `/api/health` and `/api/openapi.json` only. |
 
 `serve` binds loopback only, including dynamic port 0 and bracketed IPv6 URLs.
@@ -116,7 +117,7 @@ registry: shared SDK DTOs, `x-rpc-methods`, and `x-rpc-notifications`.
 Standard errors are -32700 (parse), -32600 (invalid request), -32601 (method),
 -32602 (parameters), and -32603 (internal failure). Application refusals use
 -32000 with optional `data.code` and HTTP-equivalent `data.status`; clients retain
-these as `CoreClientError.code` and `CoreClientError.status_code`.
+these as `ClientError.code` and `ClientError.status_code`.
 Authentication is -32001. Internal failures never expose raw inputs.
 
 A connection accepts at most 32 ordinary pending calls, with eight additional
@@ -212,8 +213,8 @@ A request id from one gate is never sent to the other endpoint. Both are project
 
 ## TUI Client
 
-- Launched embedded against a direct in-process core (`CoreLocalClient`: no socket, same refusals and session-frame contract as the RPC arm) or remote with `--server`/`--token` (`CoreRpcClient`). Both implement the public `voidcode.sdk.SessionClient` Protocol; programmatic callers open either arm with `voidcode.bootstrap.open_session_client()` (see the [SDK client quickstart](../../examples/sdk-client/README.md)).
-- Optional arm abilities are declared, never inferred: each `SessionClient`
+- Launched embedded against a direct in-process core (`CoreLocalClient`: no socket, same refusals and session-frame contract as the RPC arm) or remote with `--server`/`--token` (`CoreRpcClient`). Both implement the same internal transport contract; programmatic callers open either arm with the public async `voidcode.client.Client` (see the [SDK client quickstart](../../examples/sdk-client/README.md)).
+- Optional arm abilities are declared, never inferred: each client
   exposes an immutable `ClientCapabilities` set. The local arm declares
   `embedded`, `model_switch`, and reasoning-effort switching; the remote arm
   declares none. Footer path shortening and `/model`/`/effort` switching use
@@ -253,28 +254,35 @@ The footer reads the admitted generation DTO only — `GET /api/health` — refr
 
 Start with the [runnable Python SDK client quickstart](../../examples/sdk-client/README.md) for local and remote setup, actual run receipts, explicit approval handling and transcript paging.
 
-Both arms satisfy the public `voidcode.sdk.SessionClient` (runtime-checkable Protocol) and
-return the same SDK types; only the transport differs. Each arm additionally
-declares `client.capabilities.supports(ClientCapability.EMBEDDED |
-MODEL_SWITCH | THINKING_SWITCH)`; callers dispatch on that declaration rather
-than the concrete class. Client-operation refusals raise `voidcode.sdk.CoreClientError` (`str` =
-server message, `.code` machine code, `.status_code` HTTP-equivalent
-application status).
+The public Python SDK provides `Client.local(workspace, state_dir=...)` and
+`Client.remote(url, token=...)`, each an async context manager. Workspace-wide
+operations live on the client; session-scoped operations live on its bound
+`Session` handles, obtained by explicit creation or lookup. Results use the
+same typed DTOs across arms; client refusals raise `ClientError` (including
+the HTTP-equivalent status and machine-readable code; local client lifecycle
+errors use status 0).
 
 ```python
-from voidcode.bootstrap import open_session_client
-from voidcode.sdk import ClientCapability, ResumeSpec, RunSpec
+from voidcode.client import Client
+from voidcode.sdk import RunSpec
 
-with open_session_client(workspace=ws) as client:  # or server_url=..., token=...
-    session = client.create_session()
-    catalog = client.command_catalog()
-    result = client.run(session.session_id, RunSpec(prompt="hello"))
-    page = client.transcript(session.session_id)
-    if client.capabilities.supports(ClientCapability.MODEL_SWITCH):
-        ...  # only the embedded arm can rewrite the workspace config
+async with Client.local(workspace) as client:  # or Client.remote(url, token=...)
+    session = await client.create_session()
+    catalog = await client.command_catalog()
+    result = await session.run(RunSpec(prompt="hello"))
+    page = await session.transcript()
     while page.has_more:  # advance even when entries is empty
-        page = client.transcript(session.session_id, after_sequence=page.next_sequence)
+        page = await session.transcript(after_sequence=page.next_sequence)
 ```
+
+Client contexts own outstanding operations and close subscriptions before
+releasing their transport. Use `async with session.events(...)` even when
+ending observation early; caller-owned asyncio cancellation and timeouts
+propagate. Canceling an event consumer never cancels a run; canceling an
+await is not a guarantee that submitted work stopped. Only an
+explicit `await session.cancel()` requests that the core stop execution.
+Context exit drains outstanding operations; do not blindly repeat a timed-out
+mutation.
 
 Event replay starts with a bounded head page, then ordered individual event frames.
 The exact head size can differ between local and RPC clients. With `follow=False`,
@@ -290,14 +298,6 @@ the stream with a terminal `error` frame carrying sequence + event type +
 exception class (never raw input). Clients stop on it without advancing their
 applied cursor or hot-reconnecting. SDK `StreamEvent.from_payload` +
 `parse_session_frame` own all session-frame decoding.
-
-`events_stream(..., cancel=StreamCancellation())` owns only the event iterator:
-closing the handle before or during iteration stops that stream, without
-canceling application code in the consumer task. Caller-owned asyncio task
-cancellation and timeouts propagate. Use `async with contextlib.aclosing(...)`
-when ending iteration early, and `client.cancel(session_id)` explicitly to
-request cancellation of model work; closing observation never cancels a run.
-
 
 ## Tool Icons
 
@@ -344,8 +344,8 @@ read-only services and creates no command event. Only catalog commands
 advertising `has_input` support it. Preparation validates supplied keys/types
 against the command schema with top-level `required` removed, so bare `{}` still
 opens required-field forms; unknown or wrongly typed arguments are rejected
-before the handler runs. Both SessionClient implementations expose
-`command_input(arguments=...)`.
+before the handler runs. The public SDK exposes
+`await session.command_input(..., arguments=...)`.
 
 `CommandPresentation` may carry advisory `refresh_after_ms` (250..60000): only
 presentations carrying it refresh, and only while their view is open. `Choices`

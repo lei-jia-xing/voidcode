@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Literal
 
-from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_common import ClientError
 from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.commands import CommandResult
 from voidcode.sdk.views import PluginViewDescriptor
@@ -222,7 +222,7 @@ class OverlayCoordinator:
         generation: int,
     ) -> None:
         app = self._app
-        if isinstance(exc, CoreClientError) and exc.code == "upgrade_pending":
+        if isinstance(exc, ClientError) and exc.code == "upgrade_pending":
             # Still armed with the same request id: no auto-resend, the
             # user re-decides after the restart.
             app._streams.upgrade_pending_notice(upgrade_label, session_id=session_id, generation=generation)
@@ -629,7 +629,7 @@ class OverlayCoordinator:
                 )
             except Exception as exc:
                 self.clear_overlay_command(name)
-                if isinstance(exc, CoreClientError) and exc.code == "upgrade_pending":
+                if isinstance(exc, ClientError) and exc.code == "upgrade_pending":
                     app._streams.upgrade_pending_notice(f"/{shown}", session_id=session_id, generation=generation)
                 else:
                     detail = _clean_command_error(str(exc))

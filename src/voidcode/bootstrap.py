@@ -6,8 +6,7 @@ import hashlib
 import json
 import re
 import sys
-from collections.abc import Generator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Mapping, Sequence
 from importlib.metadata import PackageNotFoundError, distribution, version
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple
@@ -46,7 +45,7 @@ from .sdk._session_row import validated_session_id
 from .sdk.json_values import canonical_json, json_wire_object
 
 if TYPE_CHECKING:
-    from .sdk._client_protocol import SessionClient
+    pass
 
 
 BUNDLED_PLUGIN_IDS = (
@@ -734,41 +733,6 @@ def _open_core(
             for suffix in ("", "-wal", "-shm"):
                 Path(f"{database}{suffix}").unlink(missing_ok=True)
         raise
-
-
-@contextmanager
-def open_session_client(
-    *,
-    workspace: Path | None = None,
-    state_dir: Path | None = None,
-    server_url: str | None = None,
-    token: str | None = None,
-) -> Generator[SessionClient]:
-    """Open one typed session client: local owned core or remote WebSocket RPC.
-
-    Exactly one of ``workspace`` (local arm, owns its ``Core``) or
-    ``server_url`` (remote arm) is required. Closing the context closes the
-    client, and the local arm's core with it.
-    """
-    if (workspace is None) == (server_url is None):
-        raise ValueError("open_session_client needs exactly one of workspace or server_url")
-    if workspace is not None:
-        from .tui.local_client import CoreLocalClient
-
-        core = open_core(workspace, state_dir=state_dir)
-        try:
-            yield CoreLocalClient(core, workspace=core.workspace)
-        finally:
-            core.close()
-    else:
-        from .tui.client import CoreRpcClient
-
-        assert server_url is not None
-        client = CoreRpcClient(server_url, token=token)
-        try:
-            yield client
-        finally:
-            client.close()
 
 
 def adopt_generation(*, workspace: Path, state_dir: Path, session_id: str | None, clock: Clock | None = None) -> dict[str, object]:

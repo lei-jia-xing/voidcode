@@ -486,15 +486,77 @@ def test_interaction_fields_and_pending_ask() -> None:
     result = RunResult(session_id="s", run_id="r", revision_id="v", status="waiting")
     assert "pending_ask" not in result.as_payload()
     assert "pending_composition" not in result.as_payload()
+    from voidcode.sdk import CompositionDraft, PendingAsk, PendingComposition
+
+    request = _request(
+        FormField(name="text", label="Describe"),
+        AskMultiSelect(name="tags", label="Tags", options=(ChoiceOption(id="a", label="A", recommended=True),)),
+    )
+    ask = PendingAsk(request=request, parked_at_ms=12, idempotency_key="ask-key")
+    composition = PendingComposition(
+        composition_id="composition-1",
+        tool_name="eval",
+        owner="eval",
+        revision_id="v",
+        draft=CompositionDraft(action="eval", payload={"probe": "x"}),
+        parked_at_ms=10,
+    )
     parked = RunResult(
         session_id="s",
         run_id="r",
         revision_id="v",
         status="waiting",
-        pending_ask={"request_id": "ask-1"},
-        pending_composition={"composition_id": "composition-1", "tool_name": "eval"},
+        pending_ask=ask,
+        pending_composition=composition,
     )
     payload = parked.as_payload()
-    assert payload["pending_ask"] == {"request_id": "ask-1"}
-    assert payload["pending_composition"] == {"composition_id": "composition-1", "tool_name": "eval"}
+    assert payload["pending_ask"] == ask.as_payload()
+    assert payload["pending_composition"] == composition.as_payload()
     assert RunResult.from_payload(payload) == parked
+
+
+def test_reconstructed_approval_and_composition_receipt_preserves_both_gates() -> None:
+    from voidcode.sdk import RunResult
+
+    payload = {
+        "session_id": "s",
+        "run_id": "r",
+        "revision_id": "v",
+        "status": "waiting",
+        "output": None,
+        "error": None,
+        "pending_approval": {
+            "request_id": "approval-1",
+            "call": {"tool_name": "write", "arguments": {"path": "x"}, "tool_call_id": "c"},
+            "batch_sequence": 1,
+            "owner": "files",
+            "definition_digest": "digest",
+            "target_id": "target",
+            "eligible_owners": ["journal"],
+            "policy_owner": "review",
+            "policy_question": "Review the edit?",
+            "policy_preview": "Changed one line",
+            "approval_preview": {"kind": "diff", "path": "x", "before": "", "after": "new"},
+        },
+        "pending_composition": {
+            "composition_id": "comp",
+            "tool_name": "eval",
+            "owner": "eval",
+            "revision_id": "v",
+            "draft": {"action": "eval", "payload": {}, "tool_allowlist": None},
+            "parked_at_ms": 10,
+        },
+    }
+    result = RunResult.from_payload(payload)
+    assert result.pending_approval is not None and result.pending_composition is not None
+    assert result.pending_approval.request_id == "approval-1"
+    assert result.pending_approval.call.tool_name == "write"
+    assert result.pending_approval.approval_preview is not None
+    assert result.pending_approval.approval_preview.after == "new"
+    assert result.pending_approval.eligible_owners == ("journal",)
+    assert result.pending_approval.policy_context is not None
+    assert result.pending_approval.policy_context.owner == "review"
+    assert result.pending_approval.policy_context.ask.question == "Review the edit?"
+    assert result.pending_approval.policy_context.ask.preview == "Changed one line"
+    assert result.pending_composition.composition_id == "comp"
+    assert result.as_payload() == payload

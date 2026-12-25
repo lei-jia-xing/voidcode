@@ -10,7 +10,7 @@ import pytest
 from tests.fixtures.tui_stubs import StubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from voidcode.sdk._client_common import (
-    CoreClientError,
+    ClientError,
     HealthStatus,
     SessionRow,
     StreamEvent,
@@ -620,7 +620,7 @@ class _FencedClient(_StubClient):
 
     def __init__(self) -> None:
         super().__init__()
-        self._refusal = CoreClientError("core is draining for an upgrade; retry after it restarts", status_code=503, code="upgrade_pending")
+        self._refusal = ClientError("core is draining for an upgrade; retry after it restarts", status_code=503, code="upgrade_pending")
 
     def resume(self, session_id: str, spec: ResumeSpec | None = None) -> RunResult:
         raise self._refusal
@@ -1827,7 +1827,7 @@ def test_rejected_run_preserves_prompt_and_stops_spinner() -> None:
 
     class Rejected(_RunClient):
         def run(self, session_id: str, spec: RunSpec) -> RunResult:
-            raise CoreClientError("upgrade in progress", status_code=503, code="upgrade_pending")
+            raise ClientError("upgrade in progress", status_code=503, code="upgrade_pending")
 
     terminal = _StubTerminal()
     app = CoreTuiApp(Rejected(), session_id="s1", terminal=terminal)

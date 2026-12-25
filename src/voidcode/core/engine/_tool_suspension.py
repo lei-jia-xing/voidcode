@@ -7,12 +7,13 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from ...sdk._ask_models import AskRequest
+from ...sdk._client_gate_models import RewriteStep
 from ...sdk.codec import encode_tool_call
 from ...sdk.foreground import CompositionNestedRefused, SuspendComposition
 from ...sdk.tools import ToolCall, ToolFailure
 from ..cancellation import Cancellation
 from ..events import EventType
-from ..execution import RewriteStep, _Execution
+from ..execution import _Execution
 from ..plugins import EffectiveTool, FrozenStaged, ToolSuspension
 from ..storage.store import (
     MAX_CONTINUATION_PAYLOAD_BYTES,

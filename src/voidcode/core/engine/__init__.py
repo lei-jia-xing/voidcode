@@ -12,7 +12,7 @@ from typing import Literal
 
 from ...sdk._client_common import SessionRow, SessionSearchHit
 from ...sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
-from ...sdk._client_run_models import ApprovalPolicyListReceipt, ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, ResumeSpec
+from ...sdk._client_run_models import ApprovalPolicyListReceipt, ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, ResumeSpec, RunSpec
 from ...sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from ...sdk.hooks import StopCause
 from ...sdk.invocation import ToolContext
@@ -61,6 +61,7 @@ from ..storage.store import (
     SqliteStore,
     StagedCancellation,
     StoredEvent,
+    UnknownSession,
 )
 from ..workspace_lock import acquire_workspace_lock
 from ._lifecycle import CoreLifecycle
@@ -432,7 +433,10 @@ class Core(
 
     def session_row(self, session_id: str) -> SessionRow:
         self.ensure_open()
-        row = self.store.session_row(session_id)
+        try:
+            row = self.store.session_row(session_id)
+        except KeyError:
+            raise UnknownSession(f"unknown session: {session_id}", session_id) from None
         if row.workspace != str(self.workspace):
             raise ValueError("session belongs to another workspace")
         return row
@@ -502,6 +506,18 @@ class Core(
             root_action_budget=root_action_budget,
             images=images,
             interaction=interaction,
+        )
+
+    def run_existing(self, session_id: str, spec: RunSpec) -> CoreResult:
+        """Run on a session that already exists; never recreate a stale handle."""
+        return self._run_coordinator.run(
+            spec.prompt,
+            session_id=session_id,
+            max_steps=spec.max_steps,
+            root_action_budget=spec.root_action_budget,
+            images=spec.images,
+            interaction=spec.interaction,
+            create_if_missing=False,
         )
 
     def run_internal(

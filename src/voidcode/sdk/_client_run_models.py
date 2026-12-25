@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final, Literal, Self
+from typing import Annotated, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PlainValidator, field_validator, model_validator
 
 from ._client_common import SessionId, _decode
+from ._client_gate_models import PendingApproval, PendingAsk, PendingComposition, decode_pending_approval
 from .hooks import StopCause
-from .json_values import json_wire_object, own_json_object
 from .provider import ImageAttachment
 from .services import BudgetExhaustion
 from .services.common import SQLITE_INT_MAX
@@ -48,8 +48,8 @@ class ApprovalDecision:
 
     request_id: str
     decision: Literal["allow", "deny"]
-    reason: str | None
-    grant_session_policy: bool
+    reason: str | None = None
+    grant_session_policy: bool = False
     grant_policy_pattern: str | None = None
 
 
@@ -243,19 +243,11 @@ class RunResult:
     status: Literal["completed", "waiting", "failed", "interrupted", "queued"]
     output: str | None = None
     error: str | None = None
-    pending_approval: Mapping[str, object] | None = None
-    pending_ask: Mapping[str, object] | None = None
-    pending_composition: Mapping[str, object] | None = None
+    pending_approval: Annotated[PendingApproval, PlainValidator(decode_pending_approval, json_schema_input_type=dict[str, object])] | None = None
+    pending_ask: PendingAsk | None = None
+    pending_composition: PendingComposition | None = None
     stop_cause: StopCause | None = None
     budget_exhaustion: BudgetExhaustion | None = None
-
-    def __post_init__(self) -> None:
-        if self.pending_approval is not None:
-            object.__setattr__(self, "pending_approval", own_json_object(self.pending_approval))
-        if self.pending_ask is not None:
-            object.__setattr__(self, "pending_ask", own_json_object(self.pending_ask))
-        if self.pending_composition is not None:
-            object.__setattr__(self, "pending_composition", own_json_object(self.pending_composition))
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> RunResult:
@@ -269,12 +261,12 @@ class RunResult:
             "status": self.status,
             "output": self.output,
             "error": self.error,
-            "pending_approval": None if self.pending_approval is None else json_wire_object(self.pending_approval),
+            "pending_approval": None if self.pending_approval is None else self.pending_approval.as_payload(),
         }
         if self.pending_ask is not None:
-            payload["pending_ask"] = json_wire_object(self.pending_ask)
+            payload["pending_ask"] = self.pending_ask.as_payload()
         if self.pending_composition is not None:
-            payload["pending_composition"] = json_wire_object(self.pending_composition)
+            payload["pending_composition"] = self.pending_composition.as_payload()
         if self.stop_cause is not None:
             payload["stop_cause"] = self.stop_cause
         if self.budget_exhaustion is not None:

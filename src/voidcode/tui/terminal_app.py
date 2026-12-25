@@ -13,7 +13,7 @@ from typing import Literal
 from voidcode.config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName, load_config
 from voidcode.sdk._client_common import SessionRow
 from voidcode.sdk._client_frames import HeadHydration
-from voidcode.sdk._client_protocol import SessionClient
+from voidcode.sdk._client_protocol import SessionTransport
 from voidcode.sdk._client_rewind_models import RewindPoint
 from voidcode.sdk._client_run_models import ApprovalPolicyListReceipt
 from voidcode.sdk._client_stream import StreamCancellation
@@ -98,7 +98,7 @@ class CoreTuiApp:
 
     def __init__(
         self,
-        client: SessionClient,
+        client: SessionTransport,
         *,
         session_id: str | None = None,
         continue_latest: bool = False,

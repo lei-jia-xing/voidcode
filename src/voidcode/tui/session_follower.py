@@ -10,7 +10,7 @@ import queue
 import threading
 from collections.abc import Callable
 
-from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_common import ClientError
 from voidcode.sdk._client_frames import (
     DEFAULT_HEAD_TAIL_LIMIT,
     ErrorFrame,
@@ -18,7 +18,7 @@ from voidcode.sdk._client_frames import (
     HeadFrame,
     RestartFrame,
 )
-from voidcode.sdk._client_protocol import SessionClient
+from voidcode.sdk._client_protocol import SessionTransport
 from voidcode.sdk._client_stream import StreamCancellation
 
 from .events import (
@@ -49,7 +49,7 @@ class SessionFollower:
     def __init__(
         self,
         *,
-        client: SessionClient,
+        client: SessionTransport,
         queue: queue.Queue[TuiFrame],
         stop_event: threading.Event,
         cursors: dict[str, int],
@@ -181,13 +181,13 @@ class SessionFollower:
                 except Exception as exc:
                     if self._stop_event.is_set() or epoch != self._epoch:
                         return
-                    if isinstance(exc, CoreClientError) and exc.status_code in {400, 401, 403, 404}:
+                    if isinstance(exc, ClientError) and exc.status_code in {400, 401, 403, 404}:
                         self._queue.put(StreamErrorEvent(error=str(exc), session_id=session_id, generation=epoch))
                         return
                     logger.debug("session event stream reconnecting after: %s", exc)
                     if not disconnected:
                         detail = "Connection lost; reconnecting automatically"
-                        if isinstance(exc, CoreClientError) and exc.code == "outcome_unknown":
+                        if isinstance(exc, ClientError) and exc.code == "outcome_unknown":
                             detail += "; inspect session history before retrying an operation"
                         self._queue.put(NoticeEvent(text=detail, tone="warning", session_id=session_id, generation=epoch))
                     disconnected = True

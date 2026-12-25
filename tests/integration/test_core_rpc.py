@@ -23,7 +23,7 @@ from websockets.typing import Subprotocol
 
 from voidcode.bootstrap import bundled_sources
 from voidcode.config import dumps_toml
-from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_common import ClientError
 from voidcode.sdk._client_frames import (
     ErrorFrame,
     EventFrame,
@@ -200,7 +200,7 @@ def test_disconnect_does_not_cancel_or_resend_mutations(remote) -> None:
         try:
             _marker(workspace / "count")
             client.close()
-            with pytest.raises(CoreClientError, match="outcome may be unknown"):
+            with pytest.raises(ClientError, match="outcome may be unknown"):
                 future.result(timeout=5)
             assert observer.get_session("durable").session_id == "durable"
         finally:
@@ -344,7 +344,7 @@ def test_command_input_returns_dynamic_values_without_invoking(remote, tmp_path:
         assert client.get_session("input").last_event_sequence == before
         assert app._core is not None
         assert app._core.store.plugin_state("probe", "session", "input")[0] is None
-        with pytest.raises(CoreClientError, match="stale"):
+        with pytest.raises(ClientError, match="stale"):
             client.command_input("input", "probe.pick", "stale-revision")
     finally:
         client.close()
