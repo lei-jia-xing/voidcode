@@ -44,6 +44,7 @@ from .formatting import (
 from .output_reuse import CopyableSnippet, InteractiveCopyPicker, parse_export_args
 from .term_text import escape_terminal_controls
 from .trace_view import build_trace_view
+from .tui_state import SessionDraft
 from .views import (
     InteractiveChoices,
     InteractiveConfirmation,
@@ -159,6 +160,13 @@ class SessionCoordinator:
         if isinstance(app.state.overlays.active, InteractiveArtifactViewer):
             app.terminal.commit_rows([app.styles.fg("warning", f"Artifact viewer closed on session switch: {app.state.overlays.active.source.uri}")])
         app._artifact_ack_deadline = None
+        current_session = app.state.session_id
+        if current_session:
+            draft = SessionDraft(app.composer.session_draft(), app.state.pending_images.items, app.state.attachment_path)
+            if draft.composer is not None or draft.images or draft.attachment_path is not None:
+                app.state.session_drafts[current_session] = draft
+            else:
+                app.state.session_drafts.pop(current_session, None)
         app._follower.new_epoch()
         app._completion.reset_session()
         while True:
@@ -168,8 +176,13 @@ class SessionCoordinator:
                 break
         app._streams.close_live_input()
         restored_history = app._session_controller.reset_for_switch(session_id, current_history=app.composer.history)
-        app.composer.reset_local_recovery()
         app.composer.load_history(restored_history)
+        restored = app.state.session_drafts.pop(session_id, None)
+        app.composer.restore_session_draft(restored.composer if restored is not None else None)
+        if restored is not None:
+            for image in restored.images:
+                app.state.pending_images.add(image)
+            app.state.attachment_path = restored.attachment_path
         app._maybe_welcome()
         app._start_event_stream()
 
@@ -305,9 +318,9 @@ class SessionCoordinator:
         app = self._app
         app.state.thinking_expanded = expanded
         if expanded:
-            app.terminal.commit_rows([app.styles.fg("dim", "Reasoning expanded (future turns; /thinking to browse earlier blocks).")])
+            app.terminal.commit_rows([app.styles.fg("dim", "Reasoning expanded (live and future turns; /thinking to browse earlier blocks).")])
         else:
-            app.terminal.commit_rows([app.styles.fg("dim", "Reasoning collapsed to one line (future turns; /thinking to browse earlier blocks).")])
+            app.terminal.commit_rows([app.styles.fg("dim", "Reasoning collapsed (live and future turns; /thinking to browse earlier blocks).")])
 
     def toggle_thinking(self) -> None:
         self._set_thinking_expanded(not self._app.state.thinking_expanded)
@@ -347,7 +360,7 @@ class SessionCoordinator:
             for block in reversed(blocks)
         ]
         state_note = "expanded" if app.state.thinking_expanded else "collapsed"
-        content = f"_Inline mode: {state_note} (press Ctrl+T or run /thinking on|off to toggle future turns)._\n\n" + "\n\n---\n\n".join(sections)
+        content = f"_Inline mode: {state_note}. Close this view, then run /thinking on|off to change it._\n\n" + "\n\n---\n\n".join(sections)
         app.state.overlays.show(
             InteractiveMarkdown(
                 MarkdownViewData(content=content),

@@ -10,6 +10,7 @@ from rich.table import Table
 from rich.text import Text
 
 from voidcode.sdk.views import (
+    DiffViewData,
     FieldRow,
     FieldsViewData,
     JsonViewData,
@@ -18,6 +19,7 @@ from voidcode.sdk.views import (
     NoticeViewData,
     StatusViewData,
     TableViewData,
+    ViewData,
 )
 
 from ._diff_render import _append_unified_diff, _render_diff_body, _styles_arg, render_diff  # noqa: F401
@@ -290,3 +292,24 @@ def render_media(data: MediaViewData, width: int, styles: Styles | None = None) 
         theme=resolved.rich_theme(),
         color_system=resolved.color_system,
     )
+
+
+def render_static_view(data: ViewData, width: int, styles: Styles | None = None) -> list[str] | None:
+    """Render inert view content only; forms, choices and UI actions cannot activate here."""
+    if isinstance(data, NoticeViewData):
+        return render_notice(data, width, styles)
+    if isinstance(data, MarkdownViewData):
+        return render_markdown(data, width, styles)
+    if isinstance(data, FieldsViewData):
+        return render_fields(data, width, styles)
+    if isinstance(data, DiffViewData):
+        return render_diff(data, width, styles)
+    if isinstance(data, StatusViewData):
+        return render_status(data, width, styles)
+    if isinstance(data, TableViewData):
+        return render_table(data, width, styles)
+    if isinstance(data, JsonViewData):
+        return render_json(data, width, styles)
+    if isinstance(data, MediaViewData):
+        return render_media(data, width, styles)
+    return None

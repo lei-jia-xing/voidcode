@@ -81,3 +81,20 @@ def test_slash_thinking_opens_scrollable_overlay_with_committed_reasoning() -> N
     rendered = "\n".join(overlay.render_rows(80, app.styles, max_rows=30))
     assert rendered.index("Latest reasoning body") < rendered.index("Earlier reasoning body")
     assert "Inline mode: collapsed" in rendered
+
+
+def test_live_reasoning_obeys_mode_and_bounded_preview() -> None:
+    app = CoreTuiApp(_ThinkingClient(()), session_id="s1", terminal=StubTerminal())
+    app.state.working.stream_dispatch = "dispatch"
+    app.state.working.stream_reasoning["dispatch"] = ["HEAD-MARKER " + "中" * 8192 + "\nLAST-LINE"]
+    collapsed = app._runtime.live_stream_rows(80)
+    assert len(collapsed) == 1
+    assert not any("LAST-LINE" in row for row in collapsed)
+
+    app._handle_composer_key(Key("ctrl+t"))
+    expanded = app._runtime.live_stream_rows(80)
+    assert any("LAST-LINE" in row for row in expanded)
+    assert not any("HEAD-MARKER" in row for row in expanded)
+
+    app._handle_composer_key(Key("ctrl+t"))
+    assert app._runtime.live_stream_rows(80) == collapsed
