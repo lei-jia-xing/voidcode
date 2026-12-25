@@ -622,10 +622,12 @@ def render_frame(app: CoreTuiApp) -> None:
         elif isinstance(overlay, (InteractiveForm, InteractiveAsk)):
             overlay_rows = overlay.render_rows(width, app.styles, max_rows=max_rows, panel_box=panel_box)
         elif isinstance(overlay, InteractiveConfirmation):
-            overlay_rows = overlay.render_rows(width, app.styles, panel_box=panel_box)
+            overlay_rows = overlay.render_rows(width, app.styles, max_rows=max_rows, panel_box=panel_box)
         else:
             overlay_rows = overlay.render_rows(width, app.styles)
         app.terminal.paint_frame(TuiFrame(transcript_rows=(), chrome_rows=(*overlay_rows, *footer_rows), cursor=None))
+        if isinstance(overlay, InteractiveConfirmation):
+            overlay.acknowledge_painted()
     elif snap.composer is not None:
         _render_composer(app, width, footer_rows, snap)
 

@@ -499,7 +499,12 @@ class InteractiveConfirmation:
         #: The revision this confirmation was displayed under; the stored
         #: request id stays the identity, this is the generation the user saw.
         self.revision_id = revision_id
-        self.selected_index = 0
+        self.selected_index: int | None = None
+        self.scroll = 0
+        self._max_scroll = 0
+        self._page_rows = _PAGE_SCROLL_ROWS
+        self._intent_visible = False
+        self._intent_painted = False
 
     @property
     def request_id(self) -> str:
@@ -513,16 +518,39 @@ class InteractiveConfirmation:
     def actions(self) -> tuple[str, ...]:
         return self.view.actions
 
+    def acknowledge_painted(self) -> None:
+        """Only the actually painted confirmation may be committed."""
+        self._intent_painted = self._intent_painted or self._intent_visible
+
     def handle_key(self, key: Key) -> ConfirmationDecided | None:
-        if key.name in ("left", "h", "up", "k"):
-            self.selected_index = (self.selected_index - 1) % len(self.view.actions)
+        if key.text:
+            # A typed or pasted command must never approve the pending action.
+            self.selected_index = None
+            self._intent_painted = False
             return None
-        if key.name in ("right", "l", "down", "j", "tab"):
-            self.selected_index = (self.selected_index + 1) % len(self.view.actions)
+        if key.name in ("tab", "right", "shift+tab", "left") and self.view.actions:
+            direction = 1 if key.name in ("tab", "right") else -1
+            start = self.selected_index
+            if start is None:
+                start = -1 if direction == 1 else 0
+            self.selected_index = (start + direction) % len(self.view.actions)
+            self._intent_painted = False
             return None
-        if key.name == "enter":
-            return ConfirmationDecided(request_id=self.view.request_id, decision=self.view.actions[self.selected_index])
-        if key.name == "esc":
+        if key.name in ("up", "down", "pageUp", "pageDown", "home", "end"):
+            offset = scroll_offset_for_key(key.name, self.scroll, self._max_scroll, page_rows=self._page_rows)
+            if offset is not None:
+                self.scroll = offset
+            return None
+        if key.name in ("enter", "return") and self.selected_index is not None:
+            if not self._intent_painted:
+                return None
+            decision = self.view.actions[self.selected_index]
+            self.selected_index = None
+            self._intent_painted = False
+            return ConfirmationDecided(request_id=self.view.request_id, decision=decision)
+        self.selected_index = None
+        self._intent_painted = False
+        if key.name in ("esc", "escape"):
             return ConfirmationDecided(request_id=self.view.request_id, decision="deny")
         return None
 
@@ -532,14 +560,21 @@ class InteractiveConfirmation:
         styles: Styles | None = None,
         *,
         panel_box: rich_box.Box | None = None,
+        max_rows: int | None = None,
     ) -> list[str]:
         resolved = _styles_arg(styles)
         fg, bg, tone_slot = resolve_component(self.view.style)
-        text = Text()
+        body = Text()
         message = escape_terminal_controls(self.view.message)
-        text.append(f"{message}\n\n", style=resolved.style(tone_slot or "text", color=fg, background=bg, bold=True))
-        text.append("Request ID: ", style=resolved.style("dim"))
-        text.append(f"{escape_terminal_controls(self.view.request_id)}\n\n", style=resolved.style(tone_slot or "accent", color=fg, background=bg))
+        body.append(f"{message}\n", style=resolved.style(tone_slot or "text", color=fg, background=bg, bold=True))
+        body.append("Request ID: ", style=resolved.style("dim"))
+        body.append(escape_terminal_controls(self.view.request_id), style=resolved.style(tone_slot or "accent", color=fg, background=bg))
+
+        controls = Text()
+        if self.selected_index is None:
+            controls.append("Choose: ", style=resolved.style("dim"))
+        else:
+            controls.append("Selected: ", style=resolved.style("text", bold=True))
         for i, act in enumerate(self.view.actions):
             clean = escape_terminal_controls(act)
             is_selected = i == self.selected_index
@@ -549,9 +584,27 @@ class InteractiveConfirmation:
                 style = resolved.style("error", bold=True, reverse=True)
             else:
                 style = resolved.style("dim")
-            text.append(f" [ {clean.upper()} ] ", style=style)
-            text.append("  ")
-        return frame_overlay_panel(
+            prefix = "❯" if is_selected else " "
+            controls.append(f"{prefix}[{clean.upper()}] ", style=style)
+        controls.append("\nTab/←/→ select · Enter confirm\nEsc deny · ↑/↓ PgUp/PgDn scroll", style=resolved.style("dim"))
+
+        # Keep the prompt's subject and action controls separate. A long plugin
+        # message must not scroll the confirmation itself off the terminal.
+        inner_width = max(1, width - 4)
+        body_rows = render_lines(body, inner_width, theme=resolved.rich_theme(), color_system=resolved.color_system)
+        control_rows = render_lines(controls, inner_width, theme=resolved.rich_theme(), color_system=resolved.color_system)
+        frame_rows = 2 if panel_box is not None else 1
+        available = len(body_rows) if max_rows is None else max(1, max_rows - len(control_rows) - frame_rows)
+        overflow = len(body_rows) > available
+        self._page_rows = max(1, available - int(overflow))
+        self._max_scroll = max(0, len(body_rows) - self._page_rows)
+        self.scroll = min(self.scroll, self._max_scroll)
+        end = min(self.scroll + self._page_rows, len(body_rows))
+        text = Text.from_ansi("\n".join(body_rows[self.scroll : end]) + "\n")
+        if overflow:
+            text.append(f"Lines {self.scroll + 1}–{end}/{len(body_rows)}\n", style=resolved.style("dim"))
+        text.append_text(controls)
+        rows = frame_overlay_panel(
             text,
             title="Action Confirmation",
             width=width,
@@ -561,6 +614,8 @@ class InteractiveConfirmation:
             border_color=fg,
             border_bg=bg,
         )
+        self._intent_visible = self.selected_index is not None and (max_rows is None or len(rows) <= max_rows)
+        return rows
 
 
 class InteractiveApproval:
