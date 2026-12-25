@@ -52,7 +52,7 @@ from voidcode.sdk._client_run_models import (
     RunResult,
     RunSpec,
 )
-from voidcode.sdk._client_stream import StreamCancellation
+from voidcode.sdk._client_stream import StreamCancellation, StreamStopped, wait_stream_operation
 from voidcode.sdk.arguments import validation_error_message
 from voidcode.sdk.commands import (
     CommandCatalog,
@@ -80,6 +80,34 @@ class _StreamEnd:
 
 _END = _StreamEnd()
 type _StreamQueueItem = SessionFrame | Exception | _StreamEnd
+
+
+class _StreamSubscription:
+    """One iterator's send/retire ordering, independent of the socket lock."""
+
+    def __init__(self) -> None:
+        self.identity = uuid4().hex
+        self.sink: queue.Queue[_StreamQueueItem] = queue.Queue(maxsize=RPC_QUEUE_MESSAGES)
+        self._lock = threading.Lock()
+        self._retired = False
+        self._claimed = False
+
+    @property
+    def retired(self) -> bool:
+        with self._lock:
+            return self._retired
+
+    def claim_send(self) -> bool:
+        with self._lock:
+            if self._retired:
+                return False
+            self._claimed = True
+            return True
+
+    def retire(self) -> bool:
+        with self._lock:
+            self._retired = True
+            return self._claimed
 
 
 class CoreRpcClient(SessionClient):
@@ -219,11 +247,23 @@ class CoreRpcClient(SessionClient):
                                 break
                         sink.put_nowait(error)
 
-    def _call(self, method: str, params: Mapping[str, object] | None = None, *, timeout: float = 300) -> dict[str, object]:
+    def _call(
+        self, method: str, params: Mapping[str, object] | None = None, *, timeout: float = 300, subscription: _StreamSubscription | None = None
+    ) -> dict[str, object]:
         identity = uuid4().hex
         future: concurrent.futures.Future[object] = concurrent.futures.Future()
         with self._lock:
+            if subscription is not None and subscription.retired:
+                raise StreamStopped
             socket = self._connect()
+            # Connecting may block. Claim the send only after it returns, so a
+            # retired iterator can refuse a late worker before any subscription
+            # is registered or sent. The socket lock orders claimed sends
+            # before their matching unsubscribe.
+            if subscription is not None:
+                if not subscription.claim_send():
+                    raise StreamStopped
+                self._streams[subscription.identity] = subscription.sink
             self._pending[identity] = future
             try:
                 socket.send(json.dumps({"jsonrpc": "2.0", "id": identity, "method": method, "params": dict(params or {})}, allow_nan=False))
@@ -563,6 +603,35 @@ class CoreRpcClient(SessionClient):
     def context_history(self, session_id: str, *, limit: int = 100) -> ContextHistory:
         return decode_context_history(self._call("session.context", {"session_id": session_id, "limit": limit}))
 
+    def _ack_stream(self, subscription: _StreamSubscription, cursor: int) -> None:
+        with self._lock:
+            socket = self._socket
+            if socket is None or subscription.retired:
+                return
+            try:
+                socket.send(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "session.ack",
+                            "params": {"subscription_id": subscription.identity, "through_sequence": cursor},
+                        }
+                    )
+                )
+            except ConnectionClosed:
+                # The reader reports a concurrent connection loss, not the ack.
+                pass
+
+    def _unsubscribe_stream(self, identity: str) -> None:
+        with self._lock:
+            self._streams.pop(identity, None)
+            connected = self._socket is not None
+        if connected and not self._closed:
+            try:
+                self._call("session.unsubscribe", {"subscription_id": identity}, timeout=5)
+            except CoreClientError:
+                pass
+
     async def events_stream(
         self,
         session_id: str,
@@ -572,19 +641,12 @@ class CoreRpcClient(SessionClient):
         cancel: StreamCancellation | None = None,
         tail_limit: int | None = None,
     ) -> AsyncGenerator[SessionFrame]:
-        identity = uuid4().hex
-        sink: queue.Queue[_StreamQueueItem] = queue.Queue(maxsize=RPC_QUEUE_MESSAGES)
-        if cancel is not None:
-            task = asyncio.current_task()
-            if task is not None:
-                cancel.attach(asyncio.get_running_loop(), task)
-        subscribed = False
+        subscription = _StreamSubscription()
+        identity = subscription.identity
+        stopped = cancel.attach(asyncio.get_running_loop()) if cancel is not None else None
         try:
             if cancel is not None and cancel.is_closed:
                 return
-            with self._lock:
-                self._streams[identity] = sink
-            subscribed = True
             subscribe_params: dict[str, object] = {
                 "subscription_id": identity,
                 "session_id": session_id,
@@ -593,17 +655,21 @@ class CoreRpcClient(SessionClient):
             }
             if tail_limit is not None:
                 subscribe_params["tail_limit"] = tail_limit
-            await asyncio.to_thread(self._call, "session.subscribe", subscribe_params)
-            while True:
+            await wait_stream_operation(asyncio.to_thread(self._call, "session.subscribe", subscribe_params, subscription=subscription), stopped)
+            while cancel is None or not cancel.is_closed:
                 try:
-                    frame = await asyncio.to_thread(sink.get, True, 0.2)
+                    frame = await wait_stream_operation(asyncio.to_thread(subscription.sink.get, True, 0.2), stopped)
                 except queue.Empty:
                     continue
                 if isinstance(frame, _StreamEnd):
                     return
                 if isinstance(frame, Exception):
                     raise frame
+                if cancel is not None and cancel.is_closed:
+                    return
                 yield frame
+                if cancel is not None and cancel.is_closed:
+                    return
                 default_head_cursor = (
                     frame.hydration.through_sequence if isinstance(frame, HeadFrame) and frame.hydration is not None else after_sequence
                 )
@@ -613,38 +679,15 @@ class CoreRpcClient(SessionClient):
                     else (frame.event.sequence if isinstance(frame, EventFrame) else None)
                 )
                 if cursor is not None:
-                    with self._lock:
-                        socket = self._socket
-                        if socket is not None:
-                            try:
-                                socket.send(
-                                    json.dumps(
-                                        {
-                                            "jsonrpc": "2.0",
-                                            "method": "session.ack",
-                                            "params": {
-                                                "subscription_id": identity,
-                                                "through_sequence": cursor,
-                                            },
-                                        }
-                                    )
-                                )
-                            except ConnectionClosed:
-                                # Acks are best-effort: a concurrent close ends the
-                                # stream through the reader's error frame, not here.
-                                pass
+                    await wait_stream_operation(asyncio.to_thread(self._ack_stream, subscription, cursor), stopped)
                 if isinstance(frame, ErrorFrame):
                     return
-        except asyncio.CancelledError:
+        except StreamStopped:
             return
         finally:
-            with self._lock:
-                self._streams.pop(identity, None)
-                connected = self._socket is not None
-            if subscribed and connected and not self._closed:
-                try:
-                    await asyncio.to_thread(self._call, "session.unsubscribe", {"subscription_id": identity}, timeout=5)
-                except CoreClientError, asyncio.CancelledError:
-                    pass
-            if cancel is not None:
-                cancel.detach()
+            if cancel is not None and stopped is not None:
+                cancel.detach(stopped)
+            if subscription.retire():
+                # Schedule cleanup before awaiting it; shielding keeps a
+                # caller-owned timeout from cancelling the cleanup worker.
+                await asyncio.shield(asyncio.get_running_loop().run_in_executor(None, self._unsubscribe_stream, identity))

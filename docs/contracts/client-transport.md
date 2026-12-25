@@ -286,6 +286,14 @@ exception class (never raw input). Clients stop on it without advancing their
 applied cursor or hot-reconnecting. SDK `StreamEvent.from_payload` +
 `parse_session_frame` own all session-frame decoding.
 
+`events_stream(..., cancel=StreamCancellation())` owns only the event iterator:
+closing the handle before or during iteration stops that stream, without
+canceling application code in the consumer task. Caller-owned asyncio task
+cancellation and timeouts propagate. Use `async with contextlib.aclosing(...)`
+when ending iteration early, and `client.cancel(session_id)` explicitly to
+request cancellation of model work; closing observation never cancels a run.
+
+
 ## Tool Icons
 
 Each tool declares its own display identity (`Icon(glyph)` on

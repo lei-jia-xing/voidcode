@@ -56,7 +56,7 @@ from voidcode.sdk._client_run_models import (
     RunResult,
     RunSpec,
 )
-from voidcode.sdk._client_stream import StreamCancellation
+from voidcode.sdk._client_stream import StreamCancellation, StreamStopped, wait_stream_operation
 from voidcode.sdk.commands import (
     CommandCatalog,
     CommandInputSnapshot,
@@ -505,26 +505,26 @@ class CoreLocalClient(SessionClient):
         cancel: StreamCancellation | None = None,
         tail_limit: int | None = None,
     ) -> AsyncGenerator[SessionFrame]:
+        if cancel is not None and cancel.is_closed:
+            return
         self._validated(session_id)
         if tail_limit is not None and (type(tail_limit) is not int or tail_limit < 1):
             raise ValueError("tail_limit must be a positive integer or null")
-        if cancel is not None:
-            task = asyncio.current_task()
-            if task is not None:
-                cancel.attach(asyncio.get_running_loop(), task, on_close=self._core.notify_commit)
+        stopped = cancel.attach(asyncio.get_running_loop(), on_close=self._core.notify_commit) if cancel is not None else None
         try:
-            row = await asyncio.to_thread(self.get_session, session_id)
+            if cancel is not None and cancel.is_closed:
+                return
+            row = await wait_stream_operation(asyncio.to_thread(self.get_session, session_id), stopped)
             initial: list[StreamEvent] = []
             generation = self._core.commit_generation
-            cursor, hydration = await asyncio.to_thread(
-                resolve_head_stream_start,
-                self._core,
-                session_id,
-                after_sequence=after_sequence,
-                tail_limit=tail_limit,
+            cursor, hydration = await wait_stream_operation(
+                asyncio.to_thread(resolve_head_stream_start, self._core, session_id, after_sequence=after_sequence, tail_limit=tail_limit),
+                stopped,
             )
             while True:
-                chunk = await asyncio.to_thread(self._core.events_after, session_id, after_sequence=cursor, limit=FOLLOW_TAIL_LIMIT)
+                chunk = await wait_stream_operation(
+                    asyncio.to_thread(self._core.events_after, session_id, after_sequence=cursor, limit=FOLLOW_TAIL_LIMIT), stopped
+                )
                 if not chunk:
                     break
                 for event in chunk:
@@ -536,6 +536,8 @@ class CoreLocalClient(SessionClient):
                 cursor = chunk[-1].sequence
                 if len(chunk) < FOLLOW_TAIL_LIMIT:
                     break
+            if cancel is not None and cancel.is_closed:
+                return
             yield HeadFrame(session=row, events=tuple(initial), hydration=hydration)
             if not follow:
                 return
@@ -543,10 +545,21 @@ class CoreLocalClient(SessionClient):
             while True:
                 if cancel is not None and cancel.is_closed:
                     return
-                generation = await loop.run_in_executor(_COMMIT_WAIT_POOL, self._core.wait_for_commit, generation, _FOLLOW_WAIT_TIMEOUT)
+                try:
+                    generation = await wait_stream_operation(
+                        loop.run_in_executor(_COMMIT_WAIT_POOL, self._core.wait_for_commit, generation, _FOLLOW_WAIT_TIMEOUT), stopped
+                    )
+                except asyncio.CancelledError:
+                    # The caller owns cancellation; wake any already-running commit wait.
+                    self._core.notify_commit()
+                    raise
                 while True:
                     try:
-                        pending = await asyncio.to_thread(self._core.events_after, session_id, after_sequence=cursor, limit=FOLLOW_TAIL_LIMIT)
+                        pending = await wait_stream_operation(
+                            asyncio.to_thread(self._core.events_after, session_id, after_sequence=cursor, limit=FOLLOW_TAIL_LIMIT), stopped
+                        )
+                    except StreamStopped:
+                        return
                     except Exception as exc:
                         yield ErrorFrame(session_id=session_id, error=f"event read failed: {type(exc).__name__}")
                         return
@@ -559,14 +572,18 @@ class CoreLocalClient(SessionClient):
                             yield ErrorFrame(session_id=session_id, error=safe_projection_error(event, exc))
                             return
                         cursor = event.sequence
+                        if cancel is not None and cancel.is_closed:
+                            return
                         yield frame
+                        if cancel is not None and cancel.is_closed:
+                            return
                     if len(pending) < FOLLOW_TAIL_LIMIT:
                         break
-        except asyncio.CancelledError:
+        except StreamStopped:
             return
         finally:
-            if cancel is not None:
-                cancel.detach()
+            if cancel is not None and stopped is not None:
+                cancel.detach(stopped)
 
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
         return self._call(lambda: self._core.read_artifact(sha256, offset=offset, limit=limit))
