@@ -191,6 +191,11 @@ class ActionPanel[T: MarkdownViewData | UiViewData]:
 class InteractiveMarkdown(ActionPanel[MarkdownViewData]):
     """A scrollable detail with explicit actions; never mounted from history replay."""
 
+    def __init__(self, data: MarkdownViewData, *, revision_id: str = "", title: str = "View") -> None:
+        super().__init__(data, revision_id=revision_id, title=title)
+        self._body_key: tuple[MarkdownViewData, int, Styles | None] | None = None
+        self._body_rows: list[str] = []
+
     def render_rows(
         self,
         width: int,
@@ -200,7 +205,13 @@ class InteractiveMarkdown(ActionPanel[MarkdownViewData]):
         panel_box: rich_box.Box | None = None,
     ) -> list[str]:
         resolved = _styles_arg(styles)
-        body = render_markdown(self.view, max(1, width - 4), resolved)
+        body_width = max(1, width - 4)
+        key = (self.view, body_width, styles)
+        if key != self._body_key:
+            # The visible rows may change on every scroll; the document itself need not be parsed again.
+            self._body_rows = render_markdown(self.view, body_width, resolved)
+            self._body_key = key
+        body = self._body_rows
         has_actions = bool(self.view.actions)
         action_rows = min(3, max(1, max_rows - 5)) if has_actions else 0
         body_rows = max(1, max_rows - action_rows - 4)
