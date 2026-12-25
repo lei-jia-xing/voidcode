@@ -350,6 +350,65 @@ def test_session_local_dir_rejects_links_before_read_create_or_copy(tmp_path: Pa
     assert not (root / "new").exists()
 
 
+@pytest.mark.parametrize("destination_kind", ["symlink", "dangling_symlink", "regular"])
+def test_fork_refuses_nonempty_scratch_destination(tmp_path: Path, destination_kind: str) -> None:
+    root = tmp_path / "local"
+    source = session_local_dir(root, "source", create=True)
+    (source / "plan.md").write_text("SOURCE")
+    (source / "other.md").write_text("OTHER")
+    target = session_local_dir(root, "target", create=True)
+    outside = tmp_path / "outside"
+    dest = target / "plan.md"
+    if destination_kind == "regular":
+        dest.write_text("KEEP")
+    else:
+        if destination_kind == "symlink":
+            outside.write_text("KEEP")
+        try:
+            dest.symlink_to(outside)
+        except OSError:
+            pytest.skip("file symlink unavailable")
+    with pytest.raises(FileExistsError, match="fork target scratch directory must be empty"):
+        copy_session_local_dir(root, "source", "target")
+    assert (source / "plan.md").read_text() == "SOURCE"
+    assert not (target / "other.md").exists()
+    if destination_kind == "regular":
+        assert dest.read_text() == "KEEP"
+    else:
+        assert dest.is_symlink()
+        if destination_kind == "symlink":
+            assert outside.read_text() == "KEEP"
+        else:
+            assert not outside.exists()
+
+
+def test_fork_leaf_created_after_empty_check_is_not_followed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "local"
+    source = session_local_dir(root, "source", create=True)
+    (source / "plan.md").write_text("SOURCE")
+    target = session_local_dir(root, "target", create=True)
+    outside = tmp_path / "outside"
+    outside.write_text("KEEP")
+    # Verify symlinks are supported before installing the race hook.
+    probe = target / "probe"
+    try:
+        probe.symlink_to(outside)
+    except OSError:
+        pytest.skip("file symlink unavailable")
+    probe.unlink()
+    real_open = Path.open
+
+    def install_link(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path == source / "plan.md":
+            (target / "plan.md").symlink_to(outside)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", install_link)
+    with pytest.raises(FileExistsError):
+        copy_session_local_dir(root, "source", "target")
+    assert outside.read_text() == "KEEP"
+
+
 def test_scratch_creation_rechecks_directory_after_mkdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = tmp_path / "local"
     root.mkdir()

@@ -67,6 +67,10 @@ def copy_session_local_dir(local_root: Path, source_session_id: str, target_sess
     if not entries:
         return
     target = session_local_dir(local_root, target_session_id, create=True)
+    # A fork owns a new scratch directory. Never merge with stale contents
+    # from another scratch lifetime (including a link to an outside file).
+    if any(target.iterdir()):
+        raise FileExistsError(f"fork target scratch directory must be empty: {target}")
     for item in entries:
         dest = target / item.name
         if item.is_symlink() or item.is_junction():
@@ -79,7 +83,11 @@ def copy_session_local_dir(local_root: Path, source_session_id: str, target_sess
                 ignore=lambda _dir, names: [n for n in names if (Path(_dir) / n).is_symlink() or (Path(_dir) / n).is_junction()],
             )
         elif item.is_file():
-            shutil.copy2(item, dest)
+            # Exclusive creation also refuses any leaf that appeared since
+            # the empty-directory check, including a dangling symlink.
+            with item.open("rb") as reader, dest.open("xb") as writer:
+                shutil.copyfileobj(reader, writer)
+            shutil.copystat(item, dest)
 
 
 def delete_session_local_dir(local_root: Path, session_id: str) -> None:
