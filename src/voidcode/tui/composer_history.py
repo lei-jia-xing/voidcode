@@ -70,6 +70,10 @@ class ComposerHistory:
         self._history_draft = None
 
     @property
+    def has_recoverable_draft(self: Composer) -> bool:
+        return bool(self._text or self._cleared_draft or self._edits.undo or self._edits.redo)
+
+    @property
     def can_recall_cleared(self: Composer) -> bool:
         return not self._text and self._cleared_draft is not None
 

@@ -96,7 +96,7 @@ def _handle_followup_withdrawn(app: CoreTuiApp, frame: FollowupWithdrawnEvent, _
     app.state.working.followup_withdrawing = False
     receipt = frame.receipt
     app.state.working.queued_followups = tuple(item for item in app.state.working.queued_followups if item.continuation_id != receipt.continuation_id)
-    if not app.composer.value and not len(app.state.pending_images) and app.state.attachment_path is None:
+    if not app.composer.has_recoverable_draft and not len(app.state.pending_images) and app.state.attachment_path is None:
         app.composer.set_text(receipt.prompt)
         app.status_line = "Queued follow-up recalled to composer"
         return

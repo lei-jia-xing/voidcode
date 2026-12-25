@@ -453,3 +453,19 @@ def test_step_limited_queue_item_is_not_recalled_as_an_uncapped_draft() -> None:
     assert "step limit" in app.status_line
     assert app._work.pending == 0
     assert app.state.working.queued_followups == (item,)
+
+
+def test_withdraw_receipt_does_not_erase_cleared_draft_recovery() -> None:
+    app, _, _ = _app()
+    app._handle_input_bytes(b"important newer draft")
+    app._handle_input_bytes(b"\x03")
+    receipt = FollowupWithdrawReceipt("s1", "cid-1", "rev-1", "earlier queued prompt")
+    app.event_queue.put(events.FollowupWithdrawnEvent(receipt=receipt))
+    app._drain_events()
+    assert not app.composer.value and app.composer.can_recall_cleared
+    app._handle_input_bytes(b"\x1b[A")
+    assert app.composer.value == "important newer draft"
+    app._handle_input_bytes(b"\x1b[A")
+    assert app.composer.value == receipt.prompt
+    app._handle_input_bytes(b"\x1b[B")
+    assert app.composer.value == "important newer draft"
