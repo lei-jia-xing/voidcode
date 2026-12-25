@@ -520,6 +520,7 @@ class CompletionController:
         descriptions: dict[str, str] = {}
         replacements: dict[str, CompletionReplacement] = {}
         groups: set[str] = set()
+        path_candidates: set[str] = set()
         for entry in result.entries:
             if isinstance(entry, events.SessionCompletionEntry):
                 descriptions[entry.session_id] = entry.detail
@@ -537,6 +538,7 @@ class CompletionController:
             if replacement is None:
                 continue
             descriptions[entry.path] = entry.kind
+            path_candidates.add(entry.path)
             replacements[entry.path] = replacement
         if (
             active.shell_token is None
@@ -551,8 +553,18 @@ class CompletionController:
                 groups.add(root_uri)
         self._composer.completion_descriptions = descriptions
         self._composer.completion_groups = groups
-        self._composer.set_completion(tuple(replacements), target_range=active.target_range)
+        self._composer.set_completion(tuple(replacements), target_range=active.target_range, path_candidates=path_candidates)
         self._replacements = replacements
+        if isinstance(result, PathCompletionResult) and isinstance(active.request, PathCompletionRequest):
+            at_reference = active.draft[active.target_range[0] : active.target_range[0] + 1] == "@"
+            if result.truncated:
+                self._composer.completion_notice = f"{len(result.entries)} paths returned · refine search"
+            elif not replacements:
+                self._composer.completion_notice = (
+                    "No paths · @**/name searches deeper" if at_reference and active.request.depth == 1 else "No matching existing paths"
+                )
+            elif at_reference and not active.request.query and active.request.depth == 1:
+                self._composer.completion_notice = "@**/name searches nested files"
 
     def _clear_popup(self) -> None:
         self._composer.set_completion(())

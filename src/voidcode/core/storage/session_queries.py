@@ -35,6 +35,7 @@ _SESSION_ROWS = f"""
     FROM sessions s
 """
 _ROW_EVENTS = (EventType.USER_MESSAGE, EventType.SESSION_REWOUND)
+_RECENT_SESSION_ORDER = " ORDER BY updated_at DESC, rowid DESC"
 
 
 def read_session(connection: sqlite3.Connection, session_id: str) -> SessionRecord:
@@ -137,7 +138,7 @@ def _sessions(connection: sqlite3.Connection, workspace: str | None, limit: int 
         params = (workspace,)
     if not include_archived:
         sql += " AND archived_at IS NULL"
-    sql += " ORDER BY updated_at DESC"
+    sql += _RECENT_SESSION_ORDER
     if limit is not None:
         sql += " LIMIT ?"
         params = (*params, _validate_limit(limit))
@@ -150,7 +151,7 @@ def _session_rows(connection: sqlite3.Connection, workspace: str, *, limit: int,
     sql = _SESSION_ROWS + " WHERE workspace = ?"
     if not include_archived:
         sql += " AND archived_at IS NULL"
-    sql += " ORDER BY updated_at DESC LIMIT ?"
+    sql += _RECENT_SESSION_ORDER + " LIMIT ?"
     return tuple(_decode_session_row(row) for row in connection.execute(sql, (*_ROW_EVENTS, workspace, limit)))
 
 
@@ -248,8 +249,72 @@ def inspect_session_search(
         return _search_sessions(connection, workspace, query, limit=limit, include_archived=include_archived)
 
 
+def _resolve_session_reference(connection: sqlite3.Connection | None, workspace: str, reference: str, *, include_archived: bool) -> str:
+    """Resolve exact IDs, unique prefixes, and the latest root conversation within one workspace."""
+    cleaned = reference.strip()
+    if not cleaned:
+        raise ValueError("session identifier must not be empty")
+    if connection is None:
+        if cleaned == "latest":
+            raise ValueError(
+                "no session found in this workspace (root conversations only)"
+                if include_archived
+                else "no active session found in this workspace (root conversations only)"
+            )
+        return cleaned
+    if cleaned == "latest":
+        # Delegated children cannot start independent root actions. Explicit IDs
+        # and prefixes remain addressable for inspection and monitor navigation.
+        sql = "SELECT session_id FROM sessions WHERE workspace = ? AND parent_session_id IS NULL"
+        if not include_archived:
+            sql += " AND archived_at IS NULL"
+        sql += _RECENT_SESSION_ORDER + " LIMIT 1"
+        row = connection.execute(sql, (workspace,)).fetchone()
+        if row is None:
+            raise ValueError(
+                "no session found in this workspace (root conversations only)"
+                if include_archived
+                else "no active session found in this workspace (root conversations only)"
+            )
+        return str(row[0])
+
+    # A literal full ID takes precedence over prefixes, even when it is foreign or archived.
+    # Never turn an explicitly named foreign session into a local longer-ID mutation.
+    exact = connection.execute("SELECT workspace FROM sessions WHERE session_id = ?", (cleaned,)).fetchone()
+    if exact is not None:
+        if exact[0] != workspace:
+            raise ValueError("session belongs to another workspace")
+        return cleaned
+
+    escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    sql = "SELECT session_id FROM sessions WHERE workspace = ? AND session_id LIKE ? ESCAPE '\\'"
+    if not include_archived:
+        sql += " AND archived_at IS NULL"
+    sql += _RECENT_SESSION_ORDER + " LIMIT 6"
+    matches = [str(row[0]) for row in connection.execute(sql, (workspace, f"{escaped}%")).fetchall()]
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        preview = ", ".join(matches[:5])
+        suffix = ", …" if len(matches) > 5 else ""
+        raise ValueError(f"ambiguous session prefix {cleaned!r}: matches {preview}{suffix}")
+    return cleaned
+
+
+def inspect_session_reference(database: Path, workspace: str, reference: str, *, include_archived: bool = True) -> str:
+    if not database.is_file():
+        return _resolve_session_reference(None, workspace, reference, include_archived=include_archived)
+    with inspect_database(database) as connection:
+        return _resolve_session_reference(connection, workspace, reference, include_archived=include_archived)
+
+
 class _SessionQueriesMixin(_ConnectionStore):
     """Session summaries, event projections, and joined reads."""
+
+    def resolve_session_reference(self, workspace: str, reference: str, *, include_archived: bool = True) -> str:
+        with self._lock:
+            self._check_open()
+            return _resolve_session_reference(self._connection, workspace, reference, include_archived=include_archived)
 
     def session_rows(self, workspace: str, *, limit: int, include_archived: bool = False) -> tuple[SessionRow, ...]:
         with self._lock:
