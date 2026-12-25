@@ -22,6 +22,18 @@ class DraftSnapshot:
     blocks: tuple[tuple[int, int, bool], ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ComposerSessionDraft:
+    """Session-owned editor state, including recoverable drafts and edit boundaries."""
+
+    current: DraftSnapshot
+    cleared: DraftSnapshot | None
+    undo: tuple[DraftSnapshot, ...]
+    redo: tuple[DraftSnapshot, ...]
+    history_draft: DraftSnapshot | None
+    history_index: int | None
+
+
 class EditHistory:
     """Bound retained text as well as depth, keeping the most recent edit recoverable."""
 
@@ -64,6 +76,32 @@ class ComposerHistory:
             edits.push(target, self._snapshot())
             self._restore_draft(source.pop())
 
+    def session_draft(self: Composer) -> ComposerSessionDraft | None:
+        if not self.has_recoverable_draft and self._history_draft is None:
+            return None
+        return ComposerSessionDraft(
+            self._snapshot(),
+            self._cleared_draft,
+            tuple(self._edits.undo),
+            tuple(self._edits.redo),
+            self._history_draft,
+            self._history_index,
+        )
+
+    def restore_session_draft(self: Composer, state: ComposerSessionDraft | None) -> None:
+        self.clear()
+        if state is None:
+            return
+        self._restore_draft(state.current)
+        self._cleared_draft = state.cleared
+        self._edits.undo = list(state.undo)
+        self._edits.redo = list(state.redo)
+        index = state.history_index
+        recalled_text = state.current.text or (state.cleared.text if state.cleared is not None else "")
+        if index is not None and 0 <= index < len(self._history) and self._history[index] == recalled_text:
+            self._history_index = index
+            self._history_draft = state.history_draft
+
     def reset_local_recovery(self: Composer) -> None:
         self._edits = EditHistory()
         self._cleared_draft = None
@@ -81,8 +119,14 @@ class ComposerHistory:
         """Clear without treating unsent text as a submitted history entry."""
         if self._text:
             draft = self._snapshot()
+            # Clearing a browsed history entry is not abandoning its original
+            # unsent draft. Keep the browse position until recall/navigation.
+            history_index = self._history_index
+            history_draft = self._history_draft if history_index is not None else None
             self.clear()
             self._cleared_draft = draft
+            self._history_index = history_index
+            self._history_draft = history_draft
 
     @property
     def history(self: Composer) -> tuple[str, ...]:
@@ -107,8 +151,10 @@ class ComposerHistory:
 
     def _history_up(self: Composer) -> None:
         if not self._text and self._cleared_draft is not None:
+            history_index = self._history_index
             self._restore_draft(self._cleared_draft)
             self._cleared_draft = None
+            self._history_index = history_index
             return
         if not self._history:
             return
@@ -127,6 +173,7 @@ class ComposerHistory:
     def _history_down(self: Composer) -> None:
         if self._history_index is None:
             return
+        self._cleared_draft = None
         self._edits = EditHistory()
         if self._history_index < len(self._history) - 1:
             self._history_index += 1

@@ -113,7 +113,10 @@ def test_ask_multiselect_toggles_with_x_and_approval_reason_exits_on_esc() -> No
     approval = InteractiveApproval(
         ApprovalGate(call=ToolCall(tool_name="exec", arguments={"cmd": "ls"}), request_id="appr-1", run_id="run-1", revision_id="rev-1")
     )
-    assert approval.handle_key(Key("r")) is None
+    approval.handle_key(Key("shift+tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
+    assert approval.handle_key(Key("enter")) is None
     assert approval.reason_mode is True
     assert approval.handle_key(Key("paste", text="nope")) is None
     assert approval.handle_key(Key("esc")) is None

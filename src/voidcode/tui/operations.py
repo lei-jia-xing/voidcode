@@ -6,6 +6,7 @@ config operation and build the frame the event pump will apply.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import threading
@@ -22,7 +23,7 @@ from voidcode.capabilities.providers.dispatch import RegisteredProvider, provide
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
 from voidcode.config import CONFIG_FILE_NAME, ModelField, load_config, resolve_providers, update_model_section, update_tui_section
 from voidcode.sdk._client_protocol import SessionClient
-from voidcode.sdk.provider import ProviderExecutionError, ProviderTurnResult
+from voidcode.sdk.provider import ImageAttachment, ProviderExecutionError, ProviderTurnResult
 from voidcode.sdk.resources import (
     ResourceCompletionResult,
     ResourceContractError,
@@ -30,12 +31,15 @@ from voidcode.sdk.resources import (
     ResourceUnavailable,
     ResourceUnsupported,
 )
-from voidcode.sdk.services import QueryContractError, QueryUnavailable
+from voidcode.sdk.services import QueryContractError, QueryUnavailable, read_artifact_bytes
 from voidcode.sdk.transcript import TranscriptEntry
 from voidcode.sdk.views import PluginViewDescriptor
 
+from .attachments import MAX_IMAGE_BYTES, MAX_PENDING_IMAGES, MAX_TOTAL_IMAGE_BYTES, PendingAttachments, PendingImage
 from .events import (
     AbortToken,
+    CancelledFollowup,
+    CancelledFollowupRecallEvent,
     CommandInputReadyEvent,
     CompletionEvent,
     CompletionFailure,
@@ -204,18 +208,20 @@ def search_sessions(
     )
 
 
-def change_session_archive(client: SessionClient, target: str, *, archived: bool, session_id: str, generation: int) -> NoticeEvent:
+def change_session_archive(client: SessionClient, target: str | None, *, archived: bool, session_id: str, generation: int) -> NoticeEvent:
     try:
-        row = client.set_session_archived(target, archived=archived)
+        target_id = client.resolve_session(target).session_id if target is not None else session_id
+        row = client.set_session_archived(target_id, archived=archived)
     except Exception as exc:
         return NoticeEvent(text=str(exc), tone="error", session_id=session_id, generation=generation)
     verb = "Archived" if row.archived_at is not None else "Restored"
     return NoticeEvent(text=f"{verb} session branch {row.session_id}", session_id=session_id, generation=generation)
 
 
-def inspect_session_prune(client: SessionClient, target: str, *, session_id: str, generation: int) -> tuple[NoticeEvent, ...]:
+def inspect_session_prune(client: SessionClient, target: str | None, *, session_id: str, generation: int) -> tuple[NoticeEvent, ...]:
     try:
-        plan = client.session_prune_plan(target)
+        target_id = client.resolve_session(target).session_id if target is not None else session_id
+        plan = client.session_prune_plan(target_id)
     except Exception as exc:
         return (NoticeEvent(text=str(exc), tone="error", session_id=session_id, generation=generation),)
     summary = f"Prune plan for {plan.session_id}: {plan.session_count} session(s), {plan.event_count} event(s)"
@@ -501,6 +507,33 @@ def export_transcript(
     )
 
 
+def recall_cancelled_followup(
+    client: SessionClient, followup: CancelledFollowup, *, session_id: str, generation: int
+) -> CancelledFollowupRecallEvent:
+    """Prepare the entire recalled prompt and its original immutable images, or none."""
+    try:
+        if followup.max_steps is not None:
+            raise ValueError("Original follow-up used an explicit step cap; resend with that cap")
+        if len(followup.images) != followup.image_count:
+            raise ValueError("Original attachments unavailable; reattach them before resending the text")
+        if (
+            len(followup.images) > MAX_PENDING_IMAGES
+            or any(not 0 < ref.bytes <= MAX_IMAGE_BYTES for ref in followup.images)
+            or sum(ref.bytes for ref in followup.images) > MAX_TOTAL_IMAGE_BYTES
+        ):
+            raise ValueError("Original attachments exceed the composer limits")
+        pending = PendingAttachments()
+        for ref in followup.images:
+            raw = read_artifact_bytes(client, ref.sha256, max_bytes=ref.bytes)
+            if len(raw) != ref.bytes or hashlib.sha256(raw).hexdigest() != ref.sha256:
+                raise ValueError("Original attachment bytes do not match the retained reference")
+            attachment = ImageAttachment(ref.media_type, base64.b64encode(raw).decode("ascii"), ref.sha256)
+            pending.add(PendingImage.from_attachment(attachment))
+        return CancelledFollowupRecallEvent(followup=followup, images=pending.items, session_id=session_id, generation=generation)
+    except Exception as exc:
+        return CancelledFollowupRecallEvent(followup=followup, error=str(exc), session_id=session_id, generation=generation)
+
+
 def load_followups(client: SessionClient, *, session_id: str, generation: int) -> FollowupsLoadedEvent | FollowupsLoadFailedEvent:
     try:
         receipt = client.list_followups(session_id)
@@ -573,17 +606,18 @@ def load_model_choices(workspace: Path, *, picker: InteractiveModelPicker, sessi
                 live_errors.append(f"{provider}: {exc}")
                 continue
             models_list.extend(f"{provider}/{model}" for model in live_ids)
-        if not models_list and live_errors:
+        warning = f"{'; '.join(live_errors)}. Use /model <provider/model> for a custom model." if live_errors else None
+        if not models_list and warning:
             return ModelChoicesLoadedEvent(
                 picker=picker,
-                error=f"{'; '.join(live_errors)}. Use /model <provider/model> for a custom model.",
+                error=warning,
                 session_id=session_id,
                 generation=generation,
             )
         models = tuple(models_list)
     except (OSError, ValueError) as exc:
         return ModelChoicesLoadedEvent(picker=picker, error=str(exc), session_id=session_id, generation=generation)
-    return ModelChoicesLoadedEvent(picker=picker, models=models, session_id=session_id, generation=generation)
+    return ModelChoicesLoadedEvent(picker=picker, models=models, warning=warning, session_id=session_id, generation=generation)
 
 
 def _is_model_outside_local_catalog(workspace: Path, model_id: str) -> bool:

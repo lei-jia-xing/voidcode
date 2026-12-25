@@ -247,21 +247,6 @@ class FollowupManager:
             withdrawn=True,
         )
 
-    def record_followup_event(
-        self,
-        session_id: str,
-        event: EventDraft,
-        *,
-        run_id: str | None = None,
-    ) -> None:
-        self._host.store.append_session_event_at_tip(
-            session_id,
-            revision_id=self._host.revision_id,
-            event=event,
-            run_id=run_id,
-        )
-        self._host.notify_commit()
-
     def queue_followup(
         self,
         session: SessionRecord,
@@ -291,29 +276,8 @@ class FollowupManager:
         if sub.images:
             refs = self.spill_followup_images(sub.images)
             payload["images"] = [ref.as_dict() for ref in refs]
-        self._host.store.enqueue_continuation(
-            cid,
-            "core",
-            session.session_id,
-            "user_message",
-            session.run_id or "",
-            self._host.revision_id,
-            payload,
-            root_id=root_id,
-            role="user",
-        )
-        queued_payload: dict[str, object] = {
-            "continuation_id": cid,
-            "prompt": sub.prompt,
-            "image_count": len(sub.images),
-        }
-        if sub.max_steps is not None:
-            queued_payload["max_steps"] = sub.max_steps
-        self.record_followup_event(
-            session.session_id,
-            EventDraft(EventType.FOLLOWUP_QUEUED, "core", "user", queued_payload),
-            run_id=session.run_id or cid,
-        )
+        self._host.store.enqueue_user_followup(cid, session.session_id, session.run_id or "", self._host.revision_id, payload, root_id=root_id)
+        self._host.notify_commit()
         self._host.notify_child_state_changed()
         return CoreResult(
             session_id=session.session_id,

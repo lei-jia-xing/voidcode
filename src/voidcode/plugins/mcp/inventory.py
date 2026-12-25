@@ -74,7 +74,7 @@ class McpInventoryCommand(PydanticCommand[_McpInventoryArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="mcp",
         description="List configured MCP servers and their known tools or prompts.",
-        entry=SlashEntry(argument="server"),
+        entry=SlashEntry(argument="server", hint='[server] or {"server":"…","kind":"prompts","offset":0}'),
     )
 
     def __init__(self, manager: McpManager) -> None:

@@ -445,3 +445,16 @@ def test_scratch_missing_read_and_nondirectory_refusal(tmp_path: Path) -> None:
     with pytest.raises(OSError, match="session scratch directory must be a regular directory"):
         session_local_dir(root, "missing", create=False)
     assert (root / "missing").read_text() == "NOT DIRECTORY"
+
+
+@pytest.mark.parametrize("missing_flag", ["O_DIRECTORY", "O_NOFOLLOW"])
+def test_gc_missing_platform_flag_refuses_destructive_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing_flag: str) -> None:
+    root = tmp_path / "local"
+    (root / "orphan").mkdir(parents=True)
+    sentinel = root / "orphan" / "keep"
+    sentinel.write_text("KEEP")
+    monkeypatch.delattr(local_store.os, missing_flag, raising=False)
+    assert [item.session_id for item in collect_orphaned_local_dirs(root, live_session_ids=set(), apply=False)] == ["orphan"]
+    with pytest.raises(OSError, match="Cannot safely remove"):
+        collect_orphaned_local_dirs(root, live_session_ids=set(), apply=True)
+    assert sentinel.read_text() == "KEEP"

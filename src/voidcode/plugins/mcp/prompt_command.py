@@ -70,7 +70,7 @@ class McpPromptCommand(PydanticCommand[_McpPromptArgs]):
     definition: ClassVar[CommandDefinition] = CommandDefinition(
         name="mcp.prompt",
         description="Render one MCP prompt and enqueue it as a user message for the next model turn.",
-        entry=SlashEntry(argument="prompt"),
+        entry=SlashEntry(hint='{"server":"…","prompt":"…","arguments":{}}'),
         effects=frozenset({ToolEffect.WRITE, ToolEffect.NETWORK, ToolEffect.SESSION}),
     )
 

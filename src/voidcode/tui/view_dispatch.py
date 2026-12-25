@@ -5,16 +5,8 @@ from __future__ import annotations
 from voidcode.sdk.views import (
     ChoicesViewData,
     ConfirmationViewData,
-    DiffViewData,
-    FieldsViewData,
     FormViewData,
-    JsonViewData,
-    MarkdownViewData,
-    MediaViewData,
-    NoticeViewData,
     PluginViewDescriptor,
-    StatusViewData,
-    TableViewData,
     UiViewData,
     parse_view_data,
 )
@@ -23,16 +15,7 @@ from .styles import Styles
 from .ui_layout import render_ui_view
 from .view_forms import InteractiveForm
 from .view_overlays import InteractiveChoices, InteractiveConfirmation
-from .view_renderers import (
-    render_diff,
-    render_fields,
-    render_json,
-    render_markdown,
-    render_media,
-    render_notice,
-    render_status,
-    render_table,
-)
+from .view_renderers import render_static_view
 
 
 class UnsupportedViewError(ValueError):
@@ -46,22 +29,8 @@ def render_plugin_view(descriptor: PluginViewDescriptor, width: int, styles: Sty
     """
     data = parse_view_data(descriptor.view_type, descriptor.data)
 
-    if isinstance(data, NoticeViewData):
-        return render_notice(data, width, styles)
-    if isinstance(data, MarkdownViewData):
-        return render_markdown(data, width, styles)
-    if isinstance(data, FieldsViewData):
-        return render_fields(data, width, styles)
-    if isinstance(data, DiffViewData):
-        return render_diff(data, width, styles)
-    if isinstance(data, StatusViewData):
-        return render_status(data, width, styles)
-    if isinstance(data, TableViewData):
-        return render_table(data, width, styles)
-    if isinstance(data, JsonViewData):
-        return render_json(data, width, styles)
-    if isinstance(data, MediaViewData):
-        return render_media(data, width, styles)
+    if (rows := render_static_view(data, width, styles)) is not None:
+        return rows
     if isinstance(data, UiViewData):
         return render_ui_view(data, width, styles)
     if isinstance(data, ChoicesViewData):

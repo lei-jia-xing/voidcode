@@ -205,6 +205,72 @@ def write_approval_client(request: pytest.FixtureRequest, tmp_path: Path) -> Ite
             yield client
 
 
+def test_session_references_are_safe_on_both_client_arms(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+    _, client, workspace, state = arm_client
+    first = client.create_session("common-aaaaaaaa")
+    second = client.create_session("common-bbbbbbbb")
+    wildcard = client.create_session("literal%value")
+    client.create_session("literalXvalue")
+    assert client.resolve_session("common-a").session_id == first.session_id
+    assert client.resolve_session("literal%").session_id == wildcard.session_id
+    with pytest.raises(
+        CoreClientError,
+        match=r"ambiguous session prefix.*common-aaaaaaaa.*common-bbbbbbbb|ambiguous session prefix.*common-bbbbbbbb.*common-aaaaaaaa",
+    ):
+        client.resolve_session("common-")
+    assert client.resolve_session("latest").session_id == "literalXvalue"
+    client.set_session_archived("literalXvalue", archived=True)
+    assert client.resolve_session("latest", include_archived=False).session_id == wildcard.session_id
+    assert client.resolve_session("literalXvalue", include_archived=False).archived_at is not None
+    client.set_session_archived(second.session_id, archived=True)
+    assert client.resolve_session("common-", include_archived=False).session_id == first.session_id
+    with pytest.raises(CoreClientError, match="ambiguous session prefix"):
+        client.resolve_session("common-", include_archived=True)
+    assert client.resolve_session("common-b", include_archived=True).session_id == second.session_id
+    with pytest.raises(CoreClientError, match="unknown session"):
+        client.resolve_session("unavailable")
+    with SqliteStore(state / "voidcode.db") as store:
+        revision = store.workspace_current(str(workspace))
+        assert revision is not None
+        foreign = str(workspace.parent / "foreign")
+        store.record_workspace_revision(foreign, revision)
+        store.create_session("common-foreign", foreign, revision)
+    with pytest.raises(CoreClientError, match="belongs to another workspace"):
+        client.resolve_session("common-foreign")
+    with pytest.raises(CoreClientError, match="unknown session"):
+        client.resolve_session("common-f")
+    local_longer = client.create_session("common-foreign-extra")
+    with pytest.raises(CoreClientError, match="belongs to another workspace"):
+        client.resolve_session("common-foreign")
+    assert client.resolve_session("common-foreign-e").session_id == local_longer.session_id
+
+
+def test_delegated_child_parent_roundtrips_both_client_arms(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+    _, client, workspace, state = arm_client
+    root = client.create_session("lineage-root")
+    with SqliteStore(state / "voidcode.db") as store:
+        revision = store.workspace_current(str(workspace))
+        assert revision is not None
+        store.create_child_session(
+            "lineage-child",
+            str(workspace),
+            revision,
+            parent_session_id=root.session_id,
+            root_session_id=root.session_id,
+            depth=1,
+            birth={"root_id": "captured-action", "root_action_budget": None},
+        )
+    rows = {row.session_id: row for row in client.list_sessions()}
+    child = rows["lineage-child"]
+    assert child.parent_session_id == root.session_id
+    assert child.forked_from_session_id is None
+    assert client.get_session(child.session_id) == child
+    assert client.resolve_session("lineage-c") == child
+    assert rows[root.session_id].parent_session_id is None
+    assert "parent_session_id" not in rows[root.session_id].as_payload()
+    assert type(child).from_payload(child.as_payload()) == child
+
+
 def test_reversible_archive_on_both_client_arms(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
     _, client, _, _ = arm_client
     session = client.create_session("branch")
@@ -599,3 +665,28 @@ def test_cancelled_tool_records_decode_through_sse_and_keep_execution_flags(even
     assert result.execution.execution_stopped == stopped.execution_stopped
     assert result.execution.cancellation_signalled is True
     assert result.execution.side_effect_state == ("settled" if stopped.execution_stopped else "unknown")
+
+
+def test_latest_selects_root_and_explicit_child_references_still_resolve(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+    _, client, workspace, state = arm_client
+    older = client.create_session("older-root")
+    recent = client.create_session("recent-root")
+    with SqliteStore(state / "voidcode.db") as store:
+        revision = store.workspace_current(str(workspace))
+        assert revision is not None
+        store.create_child_session(
+            "delegated-child",
+            str(workspace),
+            revision,
+            parent_session_id=recent.session_id,
+            root_session_id=recent.session_id,
+            depth=1,
+            birth={"root_id": "synthetic-root", "root_action_budget": None},
+        )
+    assert client.list_sessions()[0].session_id == "delegated-child"
+    assert client.resolve_session("latest", include_archived=False).session_id == recent.session_id
+    assert client.resolve_session("delegated-child").session_id == "delegated-child"
+    assert client.resolve_session("delegated-").session_id == "delegated-child"
+    client.set_session_archived(recent.session_id, archived=True)
+    assert client.resolve_session("latest", include_archived=False).session_id == older.session_id
+    assert client.resolve_session("latest", include_archived=True).session_id == recent.session_id

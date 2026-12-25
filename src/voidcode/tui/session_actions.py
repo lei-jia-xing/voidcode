@@ -44,6 +44,7 @@ from .formatting import (
 from .output_reuse import CopyableSnippet, InteractiveCopyPicker, parse_export_args
 from .term_text import escape_terminal_controls
 from .trace_view import build_trace_view
+from .tui_state import SessionDraft
 from .views import (
     InteractiveChoices,
     InteractiveConfirmation,
@@ -97,6 +98,10 @@ def _order_session_tree(sessions: Sequence[SessionRow]) -> tuple[tuple[SessionRo
     return tuple(ordered)
 
 
+def _child_origin(row: SessionRow) -> str:
+    return f" (child of {row.parent_session_id[:8]})" if row.parent_session_id is not None else ""
+
+
 def _session_option_label(row: SessionRow, depth: int, *, current_session_id: str) -> str:
     prefix = "" if depth == 0 else f"{'  ' * (depth - 1)}└ "
     origin = ""
@@ -105,6 +110,7 @@ def _session_option_label(row: SessionRow, depth: int, *, current_session_id: st
             origin = f" (from {row.forked_from_session_id[:8]}@seq{row.forked_through_sequence})"
         else:
             origin = f" (from {row.forked_from_session_id[:8]})"
+    origin += _child_origin(row)
     current = " [current]" if row.session_id == current_session_id else ""
     archived = " [archived]" if row.archived_at is not None else ""
     return f"{prefix}{row.session_id[:8]}{origin} · turn {row.turn} · {row.summary or row.status}{archived}{current}"
@@ -117,22 +123,24 @@ class SessionCoordinator:
         self._app = app
         self._switch_request = 0
 
-    def request_switch(self, target: str) -> None:
+    def request_switch(self, target: str, *, resolve_ref: bool = False) -> None:
         app = self._app
         session_id, generation = app.state.session_id, app._generation
         self._switch_request += 1
         request = self._switch_request
-        if target == session_id:
+        if target == session_id and not resolve_ref:
             return
 
         def check() -> None:
             try:
-                app.client.get_session(target)
+                row = app.client.resolve_session(target, include_archived=False) if resolve_ref else app.client.get_session(target)
+                resolved = row.session_id
                 error = None
             except Exception as exc:
+                resolved = target
                 error = str(exc)
             app.event_queue.put(
-                events.SessionTargetCheckedEvent(target=target, request=request, error=error, session_id=session_id, generation=generation)
+                events.SessionTargetCheckedEvent(target=resolved, request=request, error=error, session_id=session_id, generation=generation)
             )
 
         app._work.submit("CoreSessionTarget", check)
@@ -143,7 +151,7 @@ class SessionCoordinator:
         app = self._app
         if frame.error is not None:
             rows.append(app.styles.fg("error", f"Cannot switch sessions: {_safe(frame.error)}. Use /session to choose an available session."))
-        else:
+        elif frame.target != app.state.session_id:
             app._switch_session(frame.target)
 
     def switch_session(self, session_id: str) -> None:
@@ -157,6 +165,13 @@ class SessionCoordinator:
         if isinstance(app.state.overlays.active, InteractiveArtifactViewer):
             app.terminal.commit_rows([app.styles.fg("warning", f"Artifact viewer closed on session switch: {app.state.overlays.active.source.uri}")])
         app._artifact_ack_deadline = None
+        current_session = app.state.session_id
+        if current_session:
+            draft = SessionDraft(app.composer.session_draft(), app.state.pending_images.items, app.state.attachment_path)
+            if draft.composer is not None or draft.images or draft.attachment_path is not None:
+                app.state.session_drafts[current_session] = draft
+            else:
+                app.state.session_drafts.pop(current_session, None)
         app._follower.new_epoch()
         app._completion.reset_session()
         while True:
@@ -166,8 +181,13 @@ class SessionCoordinator:
                 break
         app._streams.close_live_input()
         restored_history = app._session_controller.reset_for_switch(session_id, current_history=app.composer.history)
-        app.composer.reset_local_recovery()
         app.composer.load_history(restored_history)
+        restored = app.state.session_drafts.pop(session_id, None)
+        app.composer.restore_session_draft(restored.composer if restored is not None else None)
+        if restored is not None:
+            for image in restored.images:
+                app.state.pending_images.add(image)
+            app.state.attachment_path = restored.attachment_path
         app._maybe_welcome()
         app._start_event_stream()
 
@@ -199,7 +219,7 @@ class SessionCoordinator:
             ),
         )
 
-    def change_session_archive(self, target: str, *, archived: bool) -> None:
+    def change_session_archive(self, target: str | None, *, archived: bool) -> None:
         app = self._app
         session_id, generation, client = app.state.session_id, app._generation, app.client
         app._work.submit(
@@ -209,7 +229,7 @@ class SessionCoordinator:
             ),
         )
 
-    def show_prune_plan(self, target: str) -> None:
+    def show_prune_plan(self, target: str | None) -> None:
         app = self._app
         session_id, generation, client = app.state.session_id, app._generation, app.client
 
@@ -474,7 +494,7 @@ class SessionCoordinator:
                 ChoiceOption(
                     id=hit.session.session_id,
                     label=(
-                        f"{hit.session.session_id[:8]} · turn {hit.session.turn} · "
+                        f"{hit.session.session_id[:8]}{_child_origin(hit.session)} · turn {hit.session.turn} · "
                         f"[{hit.match_role}@seq{hit.match_sequence}] {hit.snippet[:90]}"
                         + (" [current]" if hit.session.session_id == app.state.session_id else "")
                     ),

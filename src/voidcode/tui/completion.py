@@ -6,6 +6,7 @@ import queue
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from voidcode.capabilities.files.path_queries import PathCompletionRequest, PathCompletionResult
 from voidcode.sdk._client_protocol import SessionClient
@@ -170,11 +171,15 @@ class CompletionController:
             quoted = quoted_path_at(draft, start, cursor)
             end = quoted.end if quoted is not None else max(cursor, len(draft.rstrip()))
             query = quoted.query if quoted is not None else path_argument.query.removeprefix("@")
+            if self._skip_literal_absolute_path(start, query):
+                return
             self._queue_path_argument(query, (start, end), catalog_revision=catalog.revision, session_id=session_id, generation=generation)
             return
         path_token = self._path_completion_token()
         if path_token is not None:
             start, end, query = path_token
+            if self._skip_literal_absolute_path(start, query):
+                return
             if self._composer.value[start : start + 1] == "@" and query.endswith(":") and query[:-1] in RESOURCE_COMPLETION_SCHEMES:
                 scheme = query[:-1]
                 root_uri = f"{scheme}://"
@@ -450,6 +455,14 @@ class CompletionController:
         )
         return None
 
+    def _skip_literal_absolute_path(self, start: int, query: str) -> bool:
+        """Do not rebase literal client paths onto the server workspace."""
+        if self._composer.value[start : start + 1] == "@" or not (Path(query).is_absolute() or query.startswith("~")):
+            return False
+        self._clear_popup()
+        self._composer.completion_notice = "Workspace paths only · type full path"
+        return True
+
     def _queue_path_argument(
         self,
         query: str,
@@ -520,6 +533,7 @@ class CompletionController:
         descriptions: dict[str, str] = {}
         replacements: dict[str, CompletionReplacement] = {}
         groups: set[str] = set()
+        path_candidates: set[str] = set()
         for entry in result.entries:
             if isinstance(entry, events.SessionCompletionEntry):
                 descriptions[entry.session_id] = entry.detail
@@ -537,6 +551,7 @@ class CompletionController:
             if replacement is None:
                 continue
             descriptions[entry.path] = entry.kind
+            path_candidates.add(entry.path)
             replacements[entry.path] = replacement
         if (
             active.shell_token is None
@@ -551,8 +566,18 @@ class CompletionController:
                 groups.add(root_uri)
         self._composer.completion_descriptions = descriptions
         self._composer.completion_groups = groups
-        self._composer.set_completion(tuple(replacements), target_range=active.target_range)
+        self._composer.set_completion(tuple(replacements), target_range=active.target_range, path_candidates=path_candidates)
         self._replacements = replacements
+        if isinstance(result, PathCompletionResult) and isinstance(active.request, PathCompletionRequest):
+            at_reference = active.draft[active.target_range[0] : active.target_range[0] + 1] == "@"
+            if result.truncated:
+                self._composer.completion_notice = f"{len(result.entries)} paths returned · refine search"
+            elif not replacements:
+                self._composer.completion_notice = (
+                    "No paths · @**/name searches deeper" if at_reference and active.request.depth == 1 else "No matching existing paths"
+                )
+            elif at_reference and not active.request.query and active.request.depth == 1:
+                self._composer.completion_notice = "@**/name searches nested files"
 
     def _clear_popup(self) -> None:
         self._composer.set_completion(())
