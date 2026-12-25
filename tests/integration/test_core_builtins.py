@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import shutil
+import tomllib
 from pathlib import Path
 
 import pytest
 
 from tests.fixtures.core_factory import bundled_plugin_config
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
+from voidcode.cli import main
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import EventDraft, SessionStatus, StagedBudgetUpdate
 from voidcode.sdk.services import PluginBudget
@@ -106,11 +110,26 @@ def test_core_help_stays_read_only_direct_receipt(tmp_path: Path) -> None:
         assert core.store.events(session_id) == before
 
 
-def test_zero_plugin_example_disables_every_bundled_plugin() -> None:
-    import tomllib
-
+def test_zero_plugin_example_disables_every_bundled_plugin_and_loads(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     example = Path(__file__).resolve().parents[2] / "examples/zero-plugins/voidcode.toml"
-    if example.is_file():
-        config = tomllib.loads(example.read_text(encoding="utf-8"))
-        assert set(config["plugins"]) == set(BUNDLED_PLUGIN_IDS)
-        assert all(entry == {"enabled": False} for entry in config["plugins"].values())
+    config = tomllib.loads(example.read_text(encoding="utf-8"))
+    assert set(config["plugins"]) == set(BUNDLED_PLUGIN_IDS)
+    assert all(entry == {"enabled": False} for entry in config["plugins"].values())
+
+    # Run the actual documented CLI against a byte-identical copy of the
+    # example, rather than synthesizing another no-plugin configuration.
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    shutil.copyfile(example, workspace / "voidcode.toml")
+    args = ["--workspace", str(workspace), "--state-dir", str(tmp_path / "state"), "--json"]
+    assert main([*args, "rpc", "catalog"]) == 0
+    catalog = json.loads(capsys.readouterr().out)
+    assert {cmd["name"] for cmd in catalog["commands"]} == {"resume", "help", "reload"}
+    assert all(cmd["owner"] == "core" for cmd in catalog["commands"])
+
+    assert main([*args, "session", "new", "--session", "demo"]) == 0
+    created = json.loads(capsys.readouterr().out)
+    assert created["session_id"] == "demo" and created["status"] == "idle"
+    assert main([*args, "session", "list"]) == 0
+    sessions = json.loads(capsys.readouterr().out)
+    assert [row["session_id"] for row in sessions["sessions"]] == ["demo"]
