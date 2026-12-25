@@ -15,35 +15,39 @@ class TuiControl:
     """A client-owned control, not an admitted plugin command."""
 
     name: str
-    usage: str
+    argument_hint: str
     summary: str
     slash_visible: bool = True
+
+    @property
+    def usage(self) -> str:
+        return f"{self.name} {self.argument_hint}" if self.argument_hint else self.name
 
 
 _TUI_CONTROLS = (
     TuiControl(
         "session",
-        "session [id|--include-archived|search <query>|archive [id]|unarchive [id]|prune-plan [id]]",
+        "[id|--include-archived|search <query>|archive [id]|unarchive [id]|prune-plan [id]]",
         "Browse, search, switch, or manage archived sessions.",
     ),
-    TuiControl("new", "new", "Create a new session."),
-    TuiControl("rewind", "rewind [turn|last]", "Fork back to before a prior user message."),
-    TuiControl("model", "model [provider/model]", "Browse or switch the model."),
-    TuiControl("login", "login [provider [--api-key|--no-browser]]", "Sign in or store a provider API key."),
-    TuiControl("effort", "effort [level|off]", "Show or set the reasoning effort."),
-    TuiControl("permissions", "permissions", "Inspect active capabilities and revoke session approval rules."),
-    TuiControl("theme", "theme [name]", "Browse or switch the TUI color theme."),
-    TuiControl("hotkeys", "hotkeys", "Browse active keyboard shortcuts and chords."),
-    TuiControl("palette", "palette", "Open fuzzy command palette (M-x / Telescope)."),
-    TuiControl("edit", "edit [path]", "Edit composer draft or file in $VISUAL/$EDITOR."),
-    TuiControl("views", "views [owner.name]", "Inspect all admitted plugin views for this session."),
-    TuiControl("trace", "trace", "Inspect span timing, TTFT, token speed, cost, and truncation metrics."),
-    TuiControl("usage", "usage", "Show session token usage, cache rate, cost, and speed (see /trace for spans)."),
-    TuiControl("thinking", "thinking [on|off|toggle]", "Browse committed reasoning blocks or toggle inline expansion."),
-    TuiControl("output", "output <number>", "Show the full output of one numbered transcript result."),
-    TuiControl("copy", "copy", "Browse and copy code blocks, diffs, or replies to clipboard."),
-    TuiControl("export", "export [md|markdown|jsonl] [path]", "Export session transcript to Markdown or JSONL."),
-    TuiControl("quit", "quit", "Exit the TUI."),
+    TuiControl("new", "", "Create a new session."),
+    TuiControl("rewind", "[turn|last]", "Fork back to before a prior user message."),
+    TuiControl("model", "[provider/model]", "Browse or switch the model."),
+    TuiControl("login", "[provider [--api-key|--no-browser]]", "Sign in or store a provider API key."),
+    TuiControl("effort", "[level|off]", "Show or set the reasoning effort."),
+    TuiControl("permissions", "", "Inspect active capabilities and revoke session approval rules."),
+    TuiControl("theme", "[name]", "Browse or switch the TUI color theme."),
+    TuiControl("hotkeys", "", "Browse active keyboard shortcuts and chords."),
+    TuiControl("palette", "", "Open fuzzy command palette (M-x / Telescope)."),
+    TuiControl("edit", "[path]", "Edit composer draft or file in $VISUAL/$EDITOR."),
+    TuiControl("views", "[owner.name]", "Inspect all admitted plugin views for this session."),
+    TuiControl("trace", "", "Inspect span timing, TTFT, token speed, cost, and truncation metrics."),
+    TuiControl("usage", "", "Show session token usage, cache rate, cost, and speed (see /trace for spans)."),
+    TuiControl("thinking", "[on|off|toggle]", "Browse committed reasoning blocks or toggle inline expansion."),
+    TuiControl("output", "<number>", "Show the full output of one numbered transcript result."),
+    TuiControl("copy", "", "Browse and copy code blocks, diffs, or replies to clipboard."),
+    TuiControl("export", "[md|markdown|jsonl] [path]", "Export session transcript to Markdown or JSONL."),
+    TuiControl("quit", "", "Exit the TUI."),
 )
 
 _LOCAL_PATHS = {(control.name,): control for control in _TUI_CONTROLS}
@@ -177,6 +181,20 @@ class InputCatalog:
                 return SlashMatch(self._targets[path], tail)
         return None
 
+    def help_target(self, topic: str) -> _Target | None:
+        """Exact advertised slash path; never dispatch an ancestor or guess a canonical ID."""
+        return self._targets.get(tuple(topic.removeprefix("/").split()))
+
+    def _complete_help_topic(self, tail: str) -> ArgumentSuggestions | None:
+        prefix = tail.removeprefix("/")
+        leading = "/" if tail.startswith("/") else ""
+        suggestions = [
+            SlashSuggestion(f"{leading}{' '.join(path)}", self._details[path], False)
+            for path in sorted(self._details)
+            if " ".join(path).startswith(prefix)
+        ]
+        return ArgumentSuggestions(suggestions, tail) if suggestions else None
+
     def complete(self, prefix: str) -> list[SlashSuggestion]:
         words = tuple(prefix.split())
         parent, partial = (words[:-1], words[-1]) if words and not prefix[-1].isspace() else (words, "")
@@ -238,6 +256,8 @@ class InputCatalog:
         elif isinstance(target, CommandDescriptor):
             if tail.lstrip().startswith("{"):
                 return _json_object_key_completion(tail, target.argument_schema)
+            if target.owner == "core" and target.name == "help":
+                return self._complete_help_topic(tail)
             if not preceding and isinstance(target.entry, SlashEntry) and target.entry.argument is not None:
                 raw_options = _schema_argument_choices(target.argument_schema, target.entry.argument)
             else:
