@@ -194,7 +194,7 @@ def _hook(lifecycle, context, services):
 
 
 def create_plugin(config):
-    return Plugin(session_start=_hook)
+    return Plugin(run_start=_hook)
 """
 
 

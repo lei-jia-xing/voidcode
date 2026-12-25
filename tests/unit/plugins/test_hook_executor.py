@@ -211,7 +211,7 @@ def test_cancel_short_circuits_pre_tool_loop(tmp_path: Path) -> None:
 
 def test_cancel_is_ignored_on_advisory_lifecycle_surface(tmp_path: Path) -> None:
     cancel = _emit({"action": "cancel", "diagnostic": "advisory", "guidance": "take it into account"})
-    hooks = parse_hooks_config({"session_start": (cancel, MARKER_WRITER)})
+    hooks = parse_hooks_config({"run_start": (cancel, MARKER_WRITER)})
     outcome = run_hooks(hooks, RunLifecycle("start", "sess-1", "run-1"), _context(tmp_path))
 
     assert not outcome.cancelled
@@ -222,11 +222,11 @@ def test_cancel_is_ignored_on_advisory_lifecycle_surface(tmp_path: Path) -> None
     assert (tmp_path / "marker.txt").exists()
 
 
-@pytest.mark.parametrize("surface", ["session_start", "session_end"])
-def test_lifecycle_surfaces_keep_running_after_cancel(tmp_path: Path, surface: Literal["session_start", "session_end"]) -> None:
+@pytest.mark.parametrize("surface", ["run_start", "run_end"])
+def test_lifecycle_surfaces_keep_running_after_cancel(tmp_path: Path, surface: Literal["run_start", "run_end"]) -> None:
     commands = (_emit({"action": "cancel"}), MARKER_WRITER)
-    hooks = parse_hooks_config({"session_start": commands}) if surface == "session_start" else parse_hooks_config({"session_end": commands})
-    phase = "start" if surface == "session_start" else "end"
+    hooks = parse_hooks_config({"run_start": commands}) if surface == "run_start" else parse_hooks_config({"run_end": commands})
+    phase = "start" if surface == "run_start" else "end"
     outcome = run_hooks(hooks, RunLifecycle(phase, "sess-1", "run-1"), _context(tmp_path))
 
     assert not outcome.cancelled
@@ -244,13 +244,13 @@ def test_lifecycle_hook_environment_and_payload(tmp_path: Path) -> None:
         "[os.environ['VOIDCODE_HOOK_SURFACE'], os.environ['VOIDCODE_SESSION_ID'],"
         " os.environ['VOIDCODE_HOOK_PAYLOAD_JSON']])}))",
     )
-    hooks = parse_hooks_config({"session_start": (hook,)})
+    hooks = parse_hooks_config({"run_start": (hook,)})
     outcome = run_hooks(hooks, RunLifecycle("start", "sess-1", "run-1"), _context(tmp_path))
 
     value = outcome.events[0].guidance
     assert value is not None
     surface, session, payload = value.split("|")
-    assert (surface, session) == ("session_start", "sess-1")
+    assert (surface, session) == ("run_start", "sess-1")
     assert json.loads(payload) == {"phase": "start", "run_id": "run-1", "logical_turn": ""}
 
 

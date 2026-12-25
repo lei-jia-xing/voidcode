@@ -55,6 +55,7 @@ from hashlib import sha256
 
 from voidcode.plugins.mcp.remote_tools import mcp_remote_tool
 from voidcode.plugins.mcp.types import McpToolCallResult, McpToolDescriptor
+from voidcode.sdk.hooks import PostToolHook
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.tools import tool
 from voidcode.sdk.plugin import Plugin
@@ -136,11 +137,7 @@ def _post(outcome, context, services):
 
 def create_plugin(config=None):
     _ = config
-    return Plugin(
-        tools=(_remote_tool(), _shapes),
-        post_tool=_post,
-        post_tool_match=("*",),
-    )
+    return Plugin(tools=(_remote_tool(), _shapes), post_tool=PostToolHook(_post, match=("*",)))
 '''
 
 
@@ -327,10 +324,11 @@ def test_tool_outcome_changes_forwards_tool_and_runtime_changes(tmp_path: Path) 
     plugin_dir.mkdir()
     (plugin_dir / "__init__.py").write_text(
         "from voidcode.sdk.plugin import Plugin\n"
+        "from voidcode.sdk.hooks import PostToolHook\n"
         "def post_tool(outcome, context, services):\n"
         "    return ','.join(f'{c.operation}:{c.path}' for c in outcome.changes) or None\n"
         "def create_plugin(config=None):\n"
-        "    return Plugin(post_tool=post_tool, post_tool_match=('edit',), post_tool_mutating=False)\n",
+        "    return Plugin(post_tool=PostToolHook(post_tool, match=('edit',), mutating=False))\n",
         encoding="utf-8",
     )
     workspace = tmp_path / "ws"

@@ -304,9 +304,9 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
     assert set(tools_by_name) == {"lsp", "lsp_apply"}
     assert tools_by_name["lsp"].definition.effects == frozenset({ToolEffect.READ})
     assert tools_by_name["lsp_apply"].definition.effects == frozenset({ToolEffect.WRITE})
-    assert plugin.post_tool_mutating is False
-    assert plugin.post_tool_match == ("edit", "range_edit", "write", "ast_grep_replace", "lsp_apply")
     assert plugin.post_tool is not None
+    assert plugin.post_tool.mutating is False
+    assert plugin.post_tool.match == ("edit", "range_edit", "write", "ast_grep_replace", "lsp_apply")
 
     # Mock manager returning cached diagnostics for hook verification
     class _HookManager(DisabledLspManager):

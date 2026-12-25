@@ -19,11 +19,12 @@ OBSERVER = """
 from __future__ import annotations
 
 from collections.abc import Mapping
+from voidcode.sdk.hooks import FactObserver
 from voidcode.sdk.plugin import Plugin
 
 
 def create_plugin(config: Mapping[str, object]) -> Plugin:
-    return Plugin(observer=lambda fact, context, services: None, observed_facts={facts!r})
+    return Plugin(observer=FactObserver(lambda fact, context, services: None, kinds={facts!r}))
 """
 
 STATER = """

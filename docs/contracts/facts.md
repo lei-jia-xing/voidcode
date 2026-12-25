@@ -84,7 +84,7 @@ while True:
 
 `limit` is a source-event limit in `1..200`, not a number of matching facts or a byte budget. A page may contain no public facts and still have `has_more=True`; always advance to `next_sequence`. One source event produces at most one fact; batch resource observations are nested inside that fact, so paging cannot skip siblings. Facts contain semantic metadata, not raw arguments or output bodies.
 
-Observers subscribe using `Plugin.observed_facts`. Their eligibility is frozen on source events, and their state/events plus per-owner receipt commit together. Newly staged projection facts are delivered after the callback's proposal commits. Child facts appended while a parent tool is running are delivered at the next governed commit after that callback returns. Startup replay settles undelivered facts; a committed receipt prevents repeat delivery. External effects inside observers are not made exactly-once by a SQLite receipt.
+Observers subscribe using `Plugin(observer=FactObserver(handler, kinds=(...)))`. Their eligibility is frozen on source events, and their state/events plus per-owner receipt commit together. Newly staged projection facts are delivered after the callback's proposal commits. Child facts appended while a parent tool is running are delivered at the next governed commit after that callback returns. Startup replay settles undelivered facts; a committed receipt prevents repeat delivery. External effects inside observers are not made exactly-once by a SQLite receipt.
 
 A provider intent is in flight, not observed usage. New orphan dispatch settlements append an interruption event, so a cursor that passed the intent still sees unknown usage later.
 

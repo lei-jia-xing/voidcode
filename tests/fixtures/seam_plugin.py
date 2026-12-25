@@ -46,6 +46,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
+from voidcode.sdk.hooks import PostToolHook, PreToolHook, ToolPolicy
 from voidcode.sdk import JsonArguments, command, tool
 from voidcode.sdk.commands import CommandResult
 from voidcode.sdk.hooks import ToolPolicyAllow, ToolPolicyAsk, ToolPolicyDeny
@@ -361,11 +362,8 @@ def create_plugin(config):
     return Plugin(
         tools=(_session_probe, _session_write),
         commands=(_invoke_command,),
-        pre_tool=_pre_tool if hooks else None,
-        pre_tool_match=(PROBE_TOOL, WRITE_TOOL) if hooks else ("*",),
-        post_tool=_post_tool if hooks else None,
-        post_tool_match=(PROBE_TOOL, WRITE_TOOL) if hooks else ("*",),
-        tool_policy=_tool_policy if policy else None,
-        tool_policy_match=(WRITE_TOOL,) if policy else ("*",),
+        pre_tool=PreToolHook(_pre_tool, match=(PROBE_TOOL, WRITE_TOOL)) if hooks else None,
+        post_tool=PostToolHook(_post_tool, match=(PROBE_TOOL, WRITE_TOOL)) if hooks else None,
+        tool_policy=ToolPolicy(_tool_policy, match=(WRITE_TOOL,)) if policy else None,
     )
 '''

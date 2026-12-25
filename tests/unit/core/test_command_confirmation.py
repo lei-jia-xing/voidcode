@@ -48,6 +48,7 @@ def create_plugin(config):
 
 _OBSERVER = """
 from typing import get_args
+from voidcode.sdk.hooks import FactObserver
 from voidcode.sdk.hooks import ObservedFactKind
 from voidcode.sdk.plugin import Plugin
 
@@ -55,7 +56,7 @@ def observe(fact, context, services):
     services.stage_event("seen", {"kind": type(fact).__name__, "sequence": fact.event_sequence})
 
 def create_plugin(config):
-    return Plugin(observer=observe, observed_facts=get_args(ObservedFactKind))
+    return Plugin(observer=FactObserver(observe, kinds=get_args(ObservedFactKind)))
 """
 
 

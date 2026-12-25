@@ -105,7 +105,8 @@ def test_catalog_enumeration_includes_subscription_introspection(tmp_path: Path)
     observers = {entry["owner"]: entry["kinds"] for entry in catalog["observers"]}
     assert observers[PLUGIN_ID] == ["invocation_finished"]
     hooks = {entry["owner"]: entry["hooks"] for entry in catalog["hooks"]}
-    assert {"session_start", "session_end"} <= set(hooks[PLUGIN_ID])
+    assert {"run_start", "run_end"} <= set(hooks[PLUGIN_ID])
+    assert not {"session_start", "session_end"} & set(hooks[PLUGIN_ID])
     assert "pre_tool" not in hooks[PLUGIN_ID]
     config = catalog["config"]
     assert config["model"] == "endpoint/exact-model"

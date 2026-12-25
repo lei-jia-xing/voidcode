@@ -71,10 +71,10 @@ def run_hooks(hooks: RuntimeHooksConfig, invocation: ToolIntent | ToolOutcome | 
     if not hooks.enabled or context.origin_readonly or os.environ.get(RECURSION_ENV_VAR) == "1":
         return HookExecutionOutcome()
     if isinstance(invocation, RunLifecycle):
-        commands = hooks.on_session_start if invocation.phase == "start" else hooks.on_session_end
+        commands = hooks.on_run_start if invocation.phase == "start" else hooks.on_run_end
         if not commands:
             return HookExecutionOutcome()
-        surface = f"session_{invocation.phase}"
+        surface = f"run_{invocation.phase}"
         error_label = f"lifecycle hook failed for {surface}"
         payload: dict[str, object] = {"phase": invocation.phase, "run_id": invocation.run_id, "logical_turn": invocation.logical_turn}
         if invocation.phase == "end":

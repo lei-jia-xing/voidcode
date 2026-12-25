@@ -5,7 +5,7 @@ from pathlib import Path
 
 from voidcode.capabilities.files.paths import to_display_path
 from voidcode.capabilities.workspace_queries import DOCUMENT_STATES, DocumentState, DocumentStateRequest
-from voidcode.sdk.hooks import ContextContribution, ToolOutcome
+from voidcode.sdk.hooks import ContextContribution, PostToolHook, ToolOutcome
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import Plugin, PluginQuery, PluginQueryCaller
 from voidcode.sdk.services import PluginServices
@@ -111,8 +111,12 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         commands=(create_lsp_inventory_command(manager),),
         queries=(_document_version_query(manager),),
         context=_lsp_context(manager),
-        post_tool=_lsp_post_tool_hook(manager, ledger) if enabled else None,
-        post_tool_match=("edit", "range_edit", "write", "ast_grep_replace", "lsp_apply") if enabled else ("*",),
-        post_tool_mutating=False,
+        post_tool=PostToolHook(
+            _lsp_post_tool_hook(manager, ledger),
+            match=("edit", "range_edit", "write", "ast_grep_replace", "lsp_apply"),
+            mutating=False,
+        )
+        if enabled
+        else None,
         close=manager.shutdown,
     )

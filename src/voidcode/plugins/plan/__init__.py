@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 
+from voidcode.sdk.hooks import FactObserver
 from voidcode.sdk.plugin import Plugin, StateSchema, strict_plugin_config
 
 from .plan_plugin import (
@@ -29,8 +30,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         views=(PlanStatusView(), PlanDraftView()),
         queries=(active_plan_query(),),
         context=plan_context,
-        observed_facts=("run_finished",),
-        observer=plan_fact_observer,
+        observer=FactObserver(plan_fact_observer, kinds=("run_finished",)),
         state=StateSchema(version=SCHEMA_VERSION, schema=PLAN_STATE_SCHEMA),
         prepare_deactivate=prepare_plan_deactivation,
         prepare_fork=prepare_plan_fork,

@@ -48,6 +48,7 @@ def make_stateful_plugin(
     code = f"""
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.hooks import FactObserver
 from voidcode.sdk.commands import command, CommandResult, ConfirmationRequest, PrefixEntry, SlashEntry
 from voidcode.sdk.views import PluginViewDescriptor
 from voidcode.sdk.tools import TextOutput, ToolCall, tool, ToolEffect, ToolSuccess
@@ -270,7 +271,7 @@ def create_plugin(config):
         providers.append(LoopbackProvider())
 
     ctx_cb = plugin_context if {include_context} else None
-    obs_cb = plugin_observer if {include_observer} else None
+    obs_cb = FactObserver(plugin_observer, kinds=("usage", "invocation_finished")) if {include_observer} else None
 
     return Plugin(
         commands=tuple(commands),
@@ -279,7 +280,6 @@ def create_plugin(config):
         tools=(write_tool,) if {include_provider} else (),
         context=ctx_cb,
         observer=obs_cb,
-        observed_facts=("usage", "invocation_finished") if {include_observer} else (),
     )
 """
     (root / "__init__.py").write_text(code, encoding="utf-8")

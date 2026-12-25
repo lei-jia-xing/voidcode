@@ -31,6 +31,7 @@ def test_info_runtime_and_info_session_introspect_live_state(tmp_path: Path) -> 
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "__init__.py").write_text(
         """
+from voidcode.sdk.hooks import FactObserver, PreToolHook
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.commands import command
 from voidcode.sdk.commands import CommandInvocation, CommandResult
@@ -77,10 +78,8 @@ def create_plugin(config):
         commands=(_overlay_cmd,),
         views=(_SampleView(),),
         queries=(PluginQuery(name="probe.ping", handler=_query),),
-        pre_tool=_pre_hook,
-        pre_tool_match=("mcp_*", "*edit*"),
-        observer=_observer,
-        observed_facts=("invocation_finished",),
+        pre_tool=PreToolHook(_pre_hook, match=("mcp_*", "*edit*")),
+        observer=FactObserver(_observer, kinds=("invocation_finished",)),
     )
 """.lstrip(),
         encoding="utf-8",

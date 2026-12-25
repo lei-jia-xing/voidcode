@@ -306,51 +306,53 @@ class PluginCatalog(PluginState):
             _check_arity(plugin_instance.before_turn, 2, f"Plugin {plugin_id} before_turn callback")
             self._before_turn_callbacks[plugin_id] = plugin_instance.before_turn
         if plugin_instance.observer is not None:
-            _check_arity(plugin_instance.observer, 3, f"Plugin {plugin_id} observer callback")
-            self._observers.append(ObserverEntry(plugin_instance.observer, plugin_instance.observed_facts, plugin_id))
+            _check_arity(plugin_instance.observer.handler, 3, f"Plugin {plugin_id} observer callback")
+            self._observers.append(ObserverEntry(plugin_instance.observer.handler, plugin_instance.observer.kinds, plugin_id))
         if plugin_instance.foreground_composition is not None:
             _check_arity(plugin_instance.foreground_composition, 1, f"Plugin {plugin_id} foreground_composition callback")
         if plugin_instance.post_tool is not None:
-            _check_arity(plugin_instance.post_tool, 3, f"Plugin {plugin_id} post_tool callback")
-            post_effects = frozenset(plugin_instance.post_tool_effects) if plugin_instance.post_tool_effects is not None else None
+            _check_arity(plugin_instance.post_tool.handler, 3, f"Plugin {plugin_id} post_tool callback")
+            post_effects = frozenset(plugin_instance.post_tool.effects) if plugin_instance.post_tool.effects is not None else None
             self._post_tool_hooks.append(
                 PostToolHookEntry(
-                    callback=plugin_instance.post_tool,
-                    match=plugin_instance.post_tool_match,
-                    mutating=plugin_instance.post_tool_mutating,
+                    callback=plugin_instance.post_tool.handler,
+                    match=plugin_instance.post_tool.match,
+                    mutating=plugin_instance.post_tool.mutating,
                     owner=plugin_id,
                     effects=post_effects,
                 )
             )
-        for kind, callback in (
-            ("session_start", plugin_instance.session_start),
-            ("session_end", plugin_instance.session_end),
+        # The journal kind participates in historical per-run deduplication.
+        # SDK names describe runs; preserve the durable ledger keys.
+        for kind, sdk_name, callback in (
+            ("session_start", "run_start", plugin_instance.run_start),
+            ("session_end", "run_end", plugin_instance.run_end),
         ):
             if callback is not None:
-                _check_arity(callback, 3, f"Plugin {plugin_id} {kind} callback")
+                _check_arity(callback, 3, f"Plugin {plugin_id} {sdk_name} callback")
                 self._lifecycle_hooks[(plugin_id, kind)] = callback
         if plugin_instance.pre_tool is not None:
-            _check_arity(plugin_instance.pre_tool, 3, f"Plugin {plugin_id} pre_tool callback")
-            pre_effects = frozenset(plugin_instance.pre_tool_effects) if plugin_instance.pre_tool_effects is not None else None
+            _check_arity(plugin_instance.pre_tool.handler, 3, f"Plugin {plugin_id} pre_tool callback")
+            pre_effects = frozenset(plugin_instance.pre_tool.effects) if plugin_instance.pre_tool.effects is not None else None
             self._pre_tool_hooks.append(
                 PreToolHookEntry(
-                    callback=plugin_instance.pre_tool,
-                    match=plugin_instance.pre_tool_match,
-                    mutating=plugin_instance.pre_tool_mutating,
+                    callback=plugin_instance.pre_tool.handler,
+                    match=plugin_instance.pre_tool.match,
+                    mutating=plugin_instance.pre_tool.mutating,
                     owner=plugin_id,
                     effects=pre_effects,
                 )
             )
         if plugin_instance.tool_policy is not None:
-            _check_arity(plugin_instance.tool_policy, 3, f"Plugin {plugin_id} tool_policy callback")
+            _check_arity(plugin_instance.tool_policy.handler, 3, f"Plugin {plugin_id} tool_policy callback")
             if self._tool_policy is not None:
                 raise ValueError(
                     f"Plugin {plugin_id} registers a duplicate tool policy; {self._tool_policy.owner} already owns the generation's tool policy"
                 )
-            policy_effects = frozenset(plugin_instance.tool_policy_effects) if plugin_instance.tool_policy_effects is not None else None
+            policy_effects = frozenset(plugin_instance.tool_policy.effects) if plugin_instance.tool_policy.effects is not None else None
             self._tool_policy = ToolPolicyEntry(
-                callback=plugin_instance.tool_policy,
-                match=plugin_instance.tool_policy_match,
+                callback=plugin_instance.tool_policy.handler,
+                match=plugin_instance.tool_policy.match,
                 effects=policy_effects,
                 owner=plugin_id,
             )
