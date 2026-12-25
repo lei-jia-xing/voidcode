@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.plan import create_plugin
 from voidcode.plugins.plan.plan_plugin import (
@@ -153,6 +155,28 @@ def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_p
 
     missing = PlanUseCommand().invoke(CommandInvocation(context, "plan.use", {"target": "99"}), services)
     assert missing.status == "error"
+
+
+@pytest.mark.parametrize("draft", [None, "", " \n"])
+def test_plan_without_reviewable_draft_keeps_read_only(tmp_path: Path, draft: str | None) -> None:
+    services = FakeServices(owner="plan", local_root=tmp_path / "local")
+    context = _context(tmp_path)
+    PlanCommand().invoke(CommandInvocation(context, "plan", {"focus": "check docs"}), services)
+    if draft is not None:
+        plans = services.session_local_dir(create=True) / "plans"
+        plans.mkdir()
+        (plans / "01-check-docs.md").write_text(draft)
+    review = PlanCommand().invoke(CommandInvocation(context, "plan"), services)
+    assert review.presentation is not None
+    panel = MarkdownViewData.from_payload(review.presentation.data)
+    assert not panel.actions and "/plan off" in panel.content
+    before = (services.read_state("session"), services.overlay_state(), tuple(services.staged_events))
+    denied = PlanApproveCommand().invoke(CommandInvocation(context, "plan.approve"), services)
+    assert denied.status == "error" and "01-check-docs.md" in str(denied.error)
+    assert (services.read_state("session"), services.overlay_state(), tuple(services.staged_events)) == before
+    assert services.overlay == "read-only"
+    assert PlanOffCommand().invoke(CommandInvocation(context, "plan.off"), services).status == "ok"
+    assert services.overlay is None and plan_context(context, services) is None
 
 
 def test_plan_unicode_focus_preserves_non_ascii_slug(tmp_path: Path) -> None:

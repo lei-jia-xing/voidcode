@@ -71,6 +71,34 @@ def test_todo_add_actions_and_restart_replay_in_real_terminal(tmp_path: Path, wi
         reopened.close()
 
 
+def test_plan_review_rejects_missing_draft_and_accidental_enter_in_real_terminal(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state = tmp_path / "state"
+    plugins = {name: {"enabled": name == "plan"} for name in bundled_sources()}
+    (workspace / "voidcode.toml").write_text(dumps_toml({"plugins": plugins}))
+    with open_core(workspace, state_dir=state) as core:
+        session = core.create_session().session_id
+    with TuiPty(workspace, state, width=120, session_id=session) as terminal:
+        terminal.until("no model")
+        terminal.send(b"/plan check docs\r")
+        terminal.until("Plan mode enabled")
+        terminal.send(b"/plan approve\r")
+        terminal.until("No non-empty plan to approve")
+        terminal.until("PLAN: read-only")
+        plans = state / "local" / session / "plans"
+        plans.mkdir(parents=True, exist_ok=True)
+        (plans / "01-check-docs.md").write_text("# Reviewable plan\nVerify documentation.\n")
+        terminal.send(b"/plan\r")
+        terminal.until("Approve & Execute")
+        terminal.send(b"/plan list\r")
+        terminal.until("Esc to type")
+        terminal.until("PLAN: read-only")
+        terminal.send(b"\t\r")
+        terminal.until("Plan approved.")
+        terminal.quit()
+
+
 def test_model_picker_filters_cancels_and_switches_in_real_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for row in PROVIDER_TABLE:
         for variable in row.env_vars:
@@ -147,6 +175,9 @@ def test_goal_tab_explains_subcommands_and_enter_opens_panel_in_real_terminal(tm
         terminal.send(b"\r")
         terminal.until("Keep the existing goal")
         terminal.until("Edit goal")
+        terminal.send(b"mistyped command\r")
+        terminal.until("Esc to type")
+        terminal.send(b"\t")
         composer_row = "▎ ❯"
         terminal.send(b"\r")
         terminal.until("Edit Goal")
