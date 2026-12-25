@@ -39,7 +39,7 @@ class ComposerKeys:
         if now - self._last_interrupt < DOUBLE_INTERRUPT_SECONDS:
             self._last_interrupt = now
             return ComposerOutcome(ComposerAction.INTERRUPT)
-        self.clear()
+        self.clear_for_recall()
         self._last_interrupt = now
         return ComposerOutcome()
 
@@ -230,9 +230,7 @@ class ComposerKeys:
             return ComposerOutcome()
         start, _ = self._bounds()
         if self._cursor > start:
-            self._text = self._text[:start] + self._text[self._cursor :]
-            self._cursor = start
-            self._edited()
+            self._delete_true_range(start, self._cursor)
         return ComposerOutcome()
 
     def _key_ctrl_k(self: Composer, _key: Key) -> ComposerOutcome:
@@ -249,6 +247,13 @@ class ComposerKeys:
             return ComposerOutcome()
         _, end = self._bounds()
         if self._cursor < end:
-            self._text = self._text[: self._cursor] + self._text[end:]
-            self._edited()
+            self._delete_true_range(self._cursor, end)
+        return ComposerOutcome()
+
+    def _key_undo(self: Composer, _key: Key) -> ComposerOutcome:
+        self._step_edit(redo=False)
+        return ComposerOutcome()
+
+    def _key_redo(self: Composer, _key: Key) -> ComposerOutcome:
+        self._step_edit(redo=True)
         return ComposerOutcome()

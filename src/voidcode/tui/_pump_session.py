@@ -92,19 +92,16 @@ def _handle_followups_load_failed(app: CoreTuiApp, frame: FollowupsLoadFailedEve
         app.status_line = "Warning: could not load queued follow-ups"
 
 
-def _handle_followup_withdrawn(app: CoreTuiApp, frame: FollowupWithdrawnEvent, rows: list[str]) -> None:
+def _handle_followup_withdrawn(app: CoreTuiApp, frame: FollowupWithdrawnEvent, _rows: list[str]) -> None:
     app.state.working.followup_withdrawing = False
     receipt = frame.receipt
     app.state.working.queued_followups = tuple(item for item in app.state.working.queued_followups if item.continuation_id != receipt.continuation_id)
-    if not app.composer.value.strip():
+    if not app.composer.value and not len(app.state.pending_images) and app.state.attachment_path is None:
         app.composer.set_text(receipt.prompt)
-        if receipt.image_count > 0:
-            app.status_line = "Recalled prompt text (attached images cannot be re-edited in composer)"
-        else:
-            app.status_line = "Queued follow-up recalled to composer"
+        app.status_line = "Queued follow-up recalled to composer"
         return
-    rows.append(app.styles.fg("warning", f"[Queued follow-up recalled while composer held a draft]: {safe(receipt.prompt)}"))
-    app.status_line = "Recalled follow-up shown in transcript (composer already has a draft)"
+    app._record_user_prompt_history(receipt.prompt)
+    app.status_line = "Current draft kept · recalled follow-up is in Up-arrow prompt history"
 
 
 def _handle_followup_withdraw_failed(app: CoreTuiApp, frame: FollowupWithdrawFailedEvent, rows: list[str]) -> None:

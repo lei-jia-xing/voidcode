@@ -33,6 +33,7 @@ from .formatting import (
 from .formatting import (
     model_segment as _model_segment,
 )
+from .formatting import queue_edit_limit
 from .formatting import (
     safe as _safe,
 )
@@ -360,12 +361,15 @@ class CommandCoordinator:
         if not app.state.working.queued_followups:
             app.status_line = "No queued follow-ups to edit"
             return
-        if app.composer.value.strip():
+        if app.composer.value or len(app.state.pending_images) or app.state.attachment_path is not None:
             app.status_line = "Clear or submit the current draft before recalling a queued follow-up"
             return
         if app.state.working.followup_withdrawing:
             return
         target = app.state.working.queued_followups[-1]
+        if limit := queue_edit_limit(target):
+            app.status_line = f"Cannot recall this follow-up without losing its {limit}; left queued for delivery"
+            return
         expected_revision = app.catalog_revision or target.revision_id
         if not expected_revision:
             app.status_line = "Capability revision unknown; retrying catalog"

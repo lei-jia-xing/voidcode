@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from .composer_text import _PasteBlock
@@ -12,8 +13,72 @@ if TYPE_CHECKING:
     from .composer import Composer
 
 
+@dataclass(frozen=True, slots=True)
+class DraftSnapshot:
+    """One local edit boundary; paste spans cannot alias live mutable blocks."""
+
+    text: str
+    cursor: int
+    blocks: tuple[tuple[int, int, bool], ...]
+
+
+class EditHistory:
+    """Bound retained text as well as depth, keeping the most recent edit recoverable."""
+
+    def __init__(self) -> None:
+        self.undo: list[DraftSnapshot] = []
+        self.redo: list[DraftSnapshot] = []
+        self.typing = False
+
+    @staticmethod
+    def push(stack: list[DraftSnapshot], draft: DraftSnapshot) -> None:
+        stack.append(draft)
+        while len(stack) > 1 and (len(stack) > 32 or sum(len(item.text) for item in stack) > 1024 * 1024):
+            del stack[0]
+
+
 class ComposerHistory:
     """Bounded history, draft snapshot, and paste-block restoration."""
+
+    def _snapshot(self: Composer) -> DraftSnapshot:
+        return DraftSnapshot(self._text, self._cursor, self.paste_blocks)
+
+    def _restore_draft(self: Composer, draft: DraftSnapshot) -> None:
+        self._text = draft.text
+        self._cursor = draft.cursor
+        self._paste_blocks = [_PasteBlock(*block) for block in draft.blocks]
+        self._scroll = 0
+        self._edited()
+
+    def _before_edit(self: Composer, *, typing: bool = False) -> None:
+        edits = self._edits
+        if not (typing and edits.typing):
+            edits.push(edits.undo, self._snapshot())
+        edits.typing = typing
+        edits.redo.clear()
+
+    def _step_edit(self: Composer, *, redo: bool) -> None:
+        edits = self._edits
+        source, target = (edits.redo, edits.undo) if redo else (edits.undo, edits.redo)
+        if source:
+            edits.push(target, self._snapshot())
+            self._restore_draft(source.pop())
+
+    def reset_local_recovery(self: Composer) -> None:
+        self._edits = EditHistory()
+        self._cleared_draft = None
+        self._history_draft = None
+
+    @property
+    def can_recall_cleared(self: Composer) -> bool:
+        return not self._text and self._cleared_draft is not None
+
+    def clear_for_recall(self: Composer) -> None:
+        """Clear without treating unsent text as a submitted history entry."""
+        if self._text:
+            draft = self._snapshot()
+            self.clear()
+            self._cleared_draft = draft
 
     @property
     def history(self: Composer) -> tuple[str, ...]:
@@ -37,16 +102,20 @@ class ComposerHistory:
             del self._history[0]
 
     def _history_up(self: Composer) -> None:
+        if not self._text and self._cleared_draft is not None:
+            self._restore_draft(self._cleared_draft)
+            self._cleared_draft = None
+            return
         if not self._history:
             return
         if self._history_index is None:
-            self._draft = self._text
-            self._draft_blocks = [_PasteBlock(block.start, block.end, block.collapsed) for block in self._paste_blocks]
+            self._history_draft = self._snapshot()
             self._history_index = len(self._history) - 1
         elif self._history_index > 0:
             self._history_index -= 1
         else:
             return
+        self._edits = EditHistory()
         self._text = self._history[self._history_index]
         self._cursor = 0
         self._paste_blocks = []
@@ -54,12 +123,15 @@ class ComposerHistory:
     def _history_down(self: Composer) -> None:
         if self._history_index is None:
             return
+        self._edits = EditHistory()
         if self._history_index < len(self._history) - 1:
             self._history_index += 1
             self._text = self._history[self._history_index]
             self._paste_blocks = []
         else:
             self._history_index = None
-            self._text = self._draft
-            self._paste_blocks = [_PasteBlock(block.start, block.end, block.collapsed) for block in self._draft_blocks]
+            if self._history_draft is not None:
+                self._restore_draft(self._history_draft)
+                self._history_draft = None
+                return
         self._cursor = len(self._text)

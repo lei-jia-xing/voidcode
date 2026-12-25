@@ -126,6 +126,7 @@ class SessionCoordinator:
                 break
         app._streams.close_live_input()
         restored_history = app._session_controller.reset_for_switch(session_id, current_history=app.composer.history)
+        app.composer.reset_local_recovery()
         app.composer.load_history(restored_history)
         app._maybe_welcome()
         app._start_event_stream()

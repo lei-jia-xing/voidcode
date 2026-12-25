@@ -10,9 +10,11 @@ from typing import Any
 import pytest
 
 from tests.fixtures.tui_stubs import StubClient, StubTerminal
+from voidcode.config import parse_config
 from voidcode.sdk._client_protocol import ClientCapabilities
 from voidcode.sdk._client_run_models import (
     FollowupWithdrawReceipt,
+    QueuedFollowup,
     RunResult,
     RunSpec,
 )
@@ -233,7 +235,7 @@ def test_clipboard_image_success_attaches_and_announces(monkeypatch: pytest.Monk
     assert "Attached clipboard image" in app.status_line
 
 
-def test_queued_followup_carries_images_and_withdrawal_names_the_limit() -> None:
+def test_queued_followup_carries_images_and_edit_refuses_before_withdrawal() -> None:
     queued_terminal = _Terminal()
     queued_client = _Client(run_result=RunResult(session_id="s1", run_id="r1", revision_id="rev-1", status="queued"))
     app = CoreTuiApp(queued_client, session_id="s1", terminal=queued_terminal)
@@ -249,18 +251,57 @@ def test_queued_followup_carries_images_and_withdrawal_names_the_limit() -> None
     assert len(queued_client.runs[0].images) == 1
     assert app.state.pending_images.items == ()
 
-    receipt = FollowupWithdrawReceipt(
-        session_id="s1",
-        continuation_id="cid-1",
-        revision_id="rev-1",
-        prompt="follow up with this",
-        image_count=1,
-    )
+    queued = QueuedFollowup("cid-1", "follow up with this", "rev-1", 0, image_count=1)
+    app.state.working.queued_followups = (queued,)
+    app._render_frame()
+    assert "Alt+Up edit" not in _frame_text(queued_terminal)
+    assert "images; left queued" in _frame_text(queued_terminal)
+    app._handle_input_bytes(b"\x1b[1;3A")
+    assert "left queued" in app.status_line
+    assert app._work.pending == 0
+    assert app.state.working.queued_followups == (queued,)
+    assert not app.composer.value
+
+
+def test_withdraw_receipt_keeps_new_draft_and_recalled_text_editable() -> None:
+    app, _, client = _app()
+    app._handle_input_bytes(b"newer draft")
+    receipt = FollowupWithdrawReceipt("s1", "cid-1", "rev-1", "earlier follow-up")
     app.event_queue.put(events.FollowupWithdrawnEvent(receipt=receipt))
     app._drain_events()
-    assert app.composer.value == "follow up with this"
-    assert "attached images cannot be re-edited" in app.status_line
-    assert app.state.pending_images.items == ()
+    assert app.composer.value == "newer draft"
+    assert "Up-arrow" in app.status_line
+    app._handle_input_bytes(b"\x1b[A")
+    assert app.composer.value == receipt.prompt
+    app._handle_input_bytes(b"\x1b[B")
+    assert app.composer.value == "newer draft"
+    assert not client.runs
+
+
+@pytest.mark.parametrize("remapped", [False, True])
+def test_effective_keys_for_pending_images_and_queued_followups(remapped: bool) -> None:
+    keys: dict[str, str | bool] = {"alt+up": False, "alt+r": False}
+    if remapped:
+        keys.update({"alt+j": "followup.withdraw", "alt+m": "image.remove_last"})
+    config = parse_config({"tui": {"keys": keys}})
+    terminal = _Terminal()
+    app = CoreTuiApp(_Client(), session_id="s1", terminal=terminal, tui_config=config.tui)
+    app.state.working.queued_followups = (QueuedFollowup("cid", "later", "rev-1", 0),)
+    image = PendingImage(ImageAttachment("image/png", base64.b64encode(_PNG).decode("ascii")), "chart.png", len(_PNG))
+    assert app._accept_pending_image(image)
+    app._announce_pending_images("Attached chart.png")
+    app._render_frame()
+    frame = _frame_text(terminal)
+    for display in (frame, app.status_line):
+        assert "Alt+R" not in display
+        assert ("Alt+M remove" in display) == remapped
+    assert "Alt+Up" not in frame
+    assert ("Alt+J edit" in frame) == remapped
+    app._handle_input_bytes(b"\x1br")
+    assert len(app.state.pending_images) == 1
+    if remapped:
+        app._handle_input_bytes(b"\x1bm")
+        assert not len(app.state.pending_images)
 
 
 def test_failed_queued_followup_restores_prompt_and_images() -> None:
@@ -400,3 +441,15 @@ def test_clipboard_reader_windows_powershell_png_file_drop_and_plain_text_safety
     )
     with pytest.raises(ClipboardImageUnavailable, match="3 file entries"):
         read_clipboard_image()
+
+
+def test_step_limited_queue_item_is_not_recalled_as_an_uncapped_draft() -> None:
+    app, terminal, _ = _app()
+    item = QueuedFollowup("cid", "limited", "rev-1", 0, max_steps=7)
+    app.state.working.queued_followups = (item,)
+    app._render_frame()
+    assert "Alt+Up edit" not in _frame_text(terminal)
+    app._handle_input_bytes(b"\x1b[1;3A")
+    assert "step limit" in app.status_line
+    assert app._work.pending == 0
+    assert app.state.working.queued_followups == (item,)
