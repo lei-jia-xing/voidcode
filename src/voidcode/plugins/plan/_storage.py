@@ -223,6 +223,10 @@ def actions_payload(actions: tuple[ViewAction, ...]) -> list[dict[str, object]]:
     ]
 
 
+def draft_required_message(plan_uri: str) -> str:
+    return f"No non-empty plan to approve at `{plan_uri}`. Ask the assistant to write the draft, or use /plan off to leave without approving."
+
+
 def render_plan_markdown(
     state: PlanState,
     *,
@@ -238,8 +242,8 @@ def render_plan_markdown(
         lines.append(f"- **Focus**: {state.focus}")
     if draft_text:
         lines.append(f"\n{draft_text}")
-    elif not state.focus:
-        lines.append(f"\nNo plan written to `{state.plan_uri}` yet. Ask the assistant to explore and write `{state.plan_uri}`.")
+    else:
+        lines.append(f"\n{draft_required_message(state.plan_uri)}")
     if state.approval_note:
         lines.append(f"\n### Approval Note\n{state.approval_note}")
     if other_plans:
@@ -262,8 +266,9 @@ def review_presentation(
     actions: tuple[ViewAction, ...]
     if active:
         actions = (
-            ViewAction(label="Approve & Execute", action="plan.approve"),
-            ViewAction(label="Exit Plan Mode", action="plan.off"),
+            (ViewAction(label="Approve & Execute", action="plan.approve"), ViewAction(label="Exit Plan Mode", action="plan.off"))
+            if draft_text is not None
+            else ()
         )
         title = f"Plan Review · {model or 'read-only'}"
     else:

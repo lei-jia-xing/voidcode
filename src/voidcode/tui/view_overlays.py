@@ -15,6 +15,7 @@ from voidcode.sdk._approval_patterns import suggest_scoped_policy_pattern
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.json_values import json_wire_value
 from voidcode.sdk.tools import ApprovalDiffPreview, extract_diff_preview
+from voidcode.sdk.ui import UiViewData
 from voidcode.sdk.views import (
     ChoiceOption,
     ChoicesViewData,
@@ -147,10 +148,10 @@ def move_list_index(
     return None
 
 
-class InteractiveMarkdown:
-    """A scrollable detail with explicit actions; never mounted from history replay."""
+class ActionPanel[T: MarkdownViewData | UiViewData]:
+    """Shared keyboard focus for read-only panels with selectable actions."""
 
-    def __init__(self, data: MarkdownViewData, *, revision_id: str = "", title: str) -> None:
+    def __init__(self, data: T, *, revision_id: str = "", title: str = "View") -> None:
         self.view = data
         self.revision_id = revision_id
         self.title = title
@@ -160,7 +161,13 @@ class InteractiveMarkdown:
 
     @property
     def action(self) -> str:
-        return self.view.actions[self.selected_index].action
+        return self.view.actions[self.selected_index].action if self.view.actions and self.selected_index >= 0 else ""
+
+    @property
+    def hint(self) -> str:
+        if self.selected_index < 0:
+            return "Esc to type · Tab to select an action"
+        return "↑/↓ scroll · Tab action · Enter · Esc" if self.view.actions else "↑/↓ scroll · Esc close"
 
     def handle_key(self, key: Key) -> OverlayCancelled | OverlayActionSelected | None:
         if key.name == "esc":
@@ -169,11 +176,20 @@ class InteractiveMarkdown:
         if scrolled is not None:
             self.scroll = scrolled
         elif self.view.actions and key.name in ("tab", "right", "shift+tab", "left"):
-            self.selected_index = (self.selected_index + (-1 if key.name in ("shift+tab", "left") else 1)) % len(self.view.actions)
-        elif self.view.actions and key.name == "enter":
+            backwards = key.name in ("shift+tab", "left")
+            start = 0 if backwards and self.selected_index < 0 else self.selected_index
+            self.selected_index = (start + (-1 if backwards else 1)) % len(self.view.actions)
+        elif self.view.actions and key.name == "enter" and self.selected_index >= 0:
             action = self.view.actions[self.selected_index]
             return OverlayActionSelected(action=action.action, arguments=action.arguments, prepare_input=action.prepare_input, kind=action.kind)
+        if key.text and self.view.actions:
+            # Enter after mistyped or pasted text must not activate the highlighted action.
+            self.selected_index = -1
         return None
+
+
+class InteractiveMarkdown(ActionPanel[MarkdownViewData]):
+    """A scrollable detail with explicit actions; never mounted from history replay."""
 
     def render_rows(
         self,
@@ -190,8 +206,7 @@ class InteractiveMarkdown:
         body_rows = max(1, max_rows - action_rows - 4)
         self._max_scroll = max(0, len(body) - body_rows)
         self.scroll = min(self.scroll, self._max_scroll)
-        hint = "↑/↓ scroll · Tab action · Enter · Esc" if has_actions else "↑/↓ scroll · Esc close"
-        text = Text(clamp_row(hint, max(1, width - 4)) + "\n", style=resolved.style("dim"))
+        text = Text(clamp_row(self.hint, max(1, width - 4)) + "\n", style=resolved.style("dim"))
         text.append_text(Text.from_ansi("\n".join(body[self.scroll : self.scroll + body_rows])))
         indicator = f"Lines {self.scroll + 1}–{min(self.scroll + body_rows, len(body))}/{len(body)}"
         text.append("\n" + clamp_row(indicator, max(1, width - 4)), style=resolved.style("dim"))

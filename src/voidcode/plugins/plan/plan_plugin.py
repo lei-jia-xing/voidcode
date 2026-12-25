@@ -53,6 +53,7 @@ from ._storage import (
 from ._storage import (
     allocate_plan_uri as _allocate_plan_uri,
 )
+from ._storage import draft_required_message
 from ._storage import (
     list_plan_entries as _list_plan_entries,
 )
@@ -339,6 +340,8 @@ class PlanApproveCommand(PydanticCommand[_PlanApproveArgs]):
         if not active and state.phase != "drafting":
             return CommandResult(status="error", error="Plan mode is not active and no pending plan draft exists to approve.")
         draft_text = _read_plan_file(services, state.plan_uri)
+        if draft_text is None:
+            return CommandResult(status="error", error=draft_required_message(state.plan_uri))
         approved_state = replace(
             state,
             phase="approved",
@@ -352,7 +355,7 @@ class PlanApproveCommand(PydanticCommand[_PlanApproveArgs]):
             "plan_approved",
             {
                 "plan_uri": approved_state.plan_uri,
-                "has_plan_file": draft_text is not None,
+                "has_plan_file": True,
                 "cleared_overlay": cleared,
             },
         )
@@ -371,7 +374,7 @@ class PlanApproveCommand(PydanticCommand[_PlanApproveArgs]):
                 "changed": cleared,
                 "read_only": still_ro,
                 "plan_uri": approved_state.plan_uri,
-                "has_plan_file": draft_text is not None,
+                "has_plan_file": True,
             },
         )
 
@@ -506,7 +509,7 @@ class PlanDraftView:
                 view_type="fields",
                 data={"rows": rows},
                 live=True,
-                live_action=ViewAction(label="/plan to review · /plan approve", action="plan"),
+                live_action=ViewAction(label="/plan to review", action="plan"),
                 placement="live",
             )
         if overlay is None and state.phase == "approved":

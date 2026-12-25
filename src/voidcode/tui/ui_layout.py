@@ -43,11 +43,9 @@ from voidcode.sdk.views import (
     ViewData,
 )
 
-from .keys import Key
 from .styles import SPINNER_FRAMES, Styles, resolve_component
 from .term import clamp_row, escape_terminal_controls, render_lines, visible_width
-from .view_outcomes import OverlayActionSelected, OverlayCancelled
-from .view_overlays import frame_overlay_panel, scroll_offset_for_key
+from .view_overlays import ActionPanel, frame_overlay_panel
 from .view_renderers import render_diff, render_grid_table, render_kv_rows, render_markdown
 
 __all__ = [
@@ -465,38 +463,8 @@ def render_ui_view(
     )
 
 
-class InteractiveUiOverlay:
+class InteractiveUiOverlay(ActionPanel[UiViewData]):
     """Scrollable interactive overlay over a declarative ``UiViewData`` tree."""
-
-    def __init__(self, data: UiViewData, *, revision_id: str = "", title: str = "View") -> None:
-        self.view = data
-        self.revision_id = revision_id
-        self.title = title
-        self.selected_index = 0
-        self.scroll = 0
-        self._max_scroll = 0
-
-    @property
-    def action(self) -> str:
-        return self.view.actions[self.selected_index].action
-
-    def handle_key(self, key: Key) -> OverlayCancelled | OverlayActionSelected | None:
-        if key.name == "esc":
-            return OverlayCancelled()
-        scrolled = scroll_offset_for_key(key.name, self.scroll, self._max_scroll)
-        if scrolled is not None:
-            self.scroll = scrolled
-        elif self.view.actions and key.name in ("tab", "right", "shift+tab", "left"):
-            self.selected_index = (self.selected_index + (-1 if key.name in ("shift+tab", "left") else 1)) % len(self.view.actions)
-        elif self.view.actions and key.name == "enter":
-            selected = self.view.actions[self.selected_index]
-            return OverlayActionSelected(
-                action=selected.action,
-                arguments=selected.arguments,
-                prepare_input=selected.prepare_input,
-                kind=selected.kind,
-            )
-        return None
 
     def render_rows(
         self,
@@ -520,8 +488,7 @@ class InteractiveUiOverlay:
             body_rows = max(1, max_rows - action_rows - (base_chrome + 1))
         self._max_scroll = max(0, len(body) - body_rows)
         self.scroll = min(self.scroll, self._max_scroll)
-        hint_line = "↑/↓ scroll · Tab action · Enter · Esc" if self.view.actions else "↑/↓ scroll · Esc"
-        text = Text(clamp_row(hint_line, inner_w) + "\n", style=resolved.style("dim"))
+        text = Text(clamp_row(self.hint, inner_w) + "\n", style=resolved.style("dim"))
         visible_body = body[self.scroll : self.scroll + body_rows]
         if visible_body:
             text.append_text(Text.from_ansi("\n".join(visible_body)))
