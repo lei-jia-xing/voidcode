@@ -10,7 +10,7 @@ from enum import Enum
 from voidcode.sdk.services import PluginServices, StateConflict
 
 from .models import TodoPhase
-from .operations import RESETTING_OPS, _TodoArgs, apply
+from .operations import RESETTING_OPS, TodoOp, _TodoArgs, apply
 from .state import TodoState, _store, todo_event_payload
 
 
@@ -62,11 +62,15 @@ def _commit_state(
         return TodoMutationConflict(TodoMutationConflictReason.CAS_EXHAUSTED)
 
 
-def apply_and_store(args: _TodoArgs, services: PluginServices, *, expected_revision: int | None = None) -> TodoMutationResult:
+def apply_and_store(
+    args: _TodoArgs, services: PluginServices, *, expected_revision: int | None = None, edited_task_text: str | None = None
+) -> TodoMutationResult:
     """One mutation path for model tools and interactive user commands."""
 
     def mutate(state: TodoState) -> TodoState:
         phases = deepcopy(list(state.phases))
+        if edited_task_text is not None and args.op not in (TodoOp.EDIT, TodoOp.RM):
+            apply(_TodoArgs(op=TodoOp.EDIT, task_id=args.task_id, content=edited_task_text), phases)
         apply(args, phases)
         updated = tuple(phases)
         return state if updated == state.phases else replace(state, revision=state.revision + 1, phases=updated)

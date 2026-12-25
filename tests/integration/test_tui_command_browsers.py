@@ -42,7 +42,19 @@ def test_todo_add_actions_and_restart_replay_in_real_terminal(tmp_path: Path, wi
         terminal.until("❯ Add tasks")
         terminal.send(b"\r")
         terminal.until("Tasks (one per line)")
-        terminal.send(b"\t\x1b[200~PTY first\nPTY second\x1b[201~\x13")
+        long_text = "word " * 85 + "tyop"
+        terminal.send(b"\t\x1b[200~" + long_text.encode() + b"\nPTY second\x1b[201~\x13")
+        terminal.until("Edit: PTY second")
+        store = SqliteStore(state / "voidcode.db")
+        try:
+            session = store.sessions(workspace=str(workspace))[0].session_id
+            snapshot, _ = store.plugin_state("todo", "session", session)
+            old_id = snapshot["phases"][0]["tasks"][0]["id"]
+        finally:
+            store.close()
+        terminal.send(b"\t\r")
+        terminal.until("Task text")
+        terminal.send(b"\x7f" * 4 + b"typo\x13")
         terminal.until("Edit: PTY second")
         terminal.quit()
     finally:
@@ -52,19 +64,20 @@ def test_todo_add_actions_and_restart_replay_in_real_terminal(tmp_path: Path, wi
         session_id = store.sessions(workspace=str(workspace))[0].session_id
         data, _version = store.plugin_state("todo", "session", session_id)
         state_data = as_mapping(data, what="todo session state")
-        assert state_data["revision"] == 1
+        assert state_data["revision"] == 2
         phase = as_mapping(as_sequence(state_data["phases"], what="phases")[0], what="phase")
         tasks = [as_mapping(task, what="task") for task in as_sequence(phase["tasks"], what="tasks")]
-        assert [task["content"] for task in tasks] == ["PTY first", "PTY second"]
+        assert [task["content"] for task in tasks] == ["word " * 85 + "typo", "PTY second"]
         assert [task["status"] for task in tasks] == ["in_progress", "pending"]
         stored_ids = [str(task["id"]) for task in tasks]
+        assert stored_ids[0] == old_id
         assert len(stored_ids) == len(set(stored_ids)) == 2
         assert all(len(task_id) == 32 for task_id in stored_ids)
     finally:
         store.close()
     reopened = TuiPty(workspace, state, width=width, height=height, palette=palette, session_id=session_id)
     try:
-        reopened.until("PTY first")
+        reopened.until("PTY second")
         reopened.until("no model")
         plain = _ANSI_RE.sub("", reopened.output.decode("utf-8", errors="replace"))
         assert "Tab action" not in plain, "History replay reopened an interactive detail"
