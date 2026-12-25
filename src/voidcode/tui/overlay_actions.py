@@ -199,7 +199,7 @@ class OverlayCoordinator:
             app.status_line = ""
 
     def handle_approval_key(self, key: Key) -> None:
-        """Native approval gate: scroll the preview, a=allow, d/Esc=deny; both hit /resume."""
+        """Native approval gate: inspect, select explicitly, then confirm; Esc denies."""
         approval = self._app.state.overlays.approval
         assert approval is not None
         outcome = approval.handle_key(key)
