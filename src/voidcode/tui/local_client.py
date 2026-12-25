@@ -289,6 +289,10 @@ class CoreLocalClient(SessionClient):
 
         return self._call(_rewind)
 
+    def resolve_session(self, reference: str, *, include_archived: bool = True) -> SessionRow:
+        self._validated(reference)
+        return self._call(lambda: self._core.resolve_session(reference, include_archived=include_archived))
+
     def get_session(self, session_id: str) -> SessionRow:
         self._validated(session_id)
         return self._call(lambda: self._core.session_row(session_id))

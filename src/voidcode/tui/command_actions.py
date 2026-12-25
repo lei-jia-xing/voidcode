@@ -192,9 +192,9 @@ class CommandCoordinator:
         if name == "session":
             verb, _, target = arg_str.partition(" ")
             if verb in ("archive", "unarchive"):
-                sessions.change_session_archive(target.strip() or app.state.session_id, archived=verb == "archive")
+                sessions.change_session_archive(target.strip() or None, archived=verb == "archive")
             elif verb == "prune-plan":
-                sessions.show_prune_plan(target.strip() or app.state.session_id)
+                sessions.show_prune_plan(target.strip() or None)
             elif verb == "search":
                 query = target.strip()
                 if not query:
@@ -210,7 +210,7 @@ class CommandCoordinator:
             elif arg_str == "--include-archived":
                 app._show_sessions(include_archived=True)
             elif arg_str:
-                sessions.request_switch(arg_str)
+                sessions.request_switch(arg_str, resolve_ref=True)
             else:
                 app._show_sessions()
         elif name == "new":

@@ -118,22 +118,24 @@ class SessionCoordinator:
         self._app = app
         self._switch_request = 0
 
-    def request_switch(self, target: str) -> None:
+    def request_switch(self, target: str, *, resolve_ref: bool = False) -> None:
         app = self._app
         session_id, generation = app.state.session_id, app._generation
         self._switch_request += 1
         request = self._switch_request
-        if target == session_id:
+        if target == session_id and not resolve_ref:
             return
 
         def check() -> None:
             try:
-                app.client.get_session(target)
+                row = app.client.resolve_session(target, include_archived=False) if resolve_ref else app.client.get_session(target)
+                resolved = row.session_id
                 error = None
             except Exception as exc:
+                resolved = target
                 error = str(exc)
             app.event_queue.put(
-                events.SessionTargetCheckedEvent(target=target, request=request, error=error, session_id=session_id, generation=generation)
+                events.SessionTargetCheckedEvent(target=resolved, request=request, error=error, session_id=session_id, generation=generation)
             )
 
         app._work.submit("CoreSessionTarget", check)
@@ -144,7 +146,7 @@ class SessionCoordinator:
         app = self._app
         if frame.error is not None:
             rows.append(app.styles.fg("error", f"Cannot switch sessions: {_safe(frame.error)}. Use /session to choose an available session."))
-        else:
+        elif frame.target != app.state.session_id:
             app._switch_session(frame.target)
 
     def switch_session(self, session_id: str) -> None:
@@ -212,7 +214,7 @@ class SessionCoordinator:
             ),
         )
 
-    def change_session_archive(self, target: str, *, archived: bool) -> None:
+    def change_session_archive(self, target: str | None, *, archived: bool) -> None:
         app = self._app
         session_id, generation, client = app.state.session_id, app._generation, app.client
         app._work.submit(
@@ -222,7 +224,7 @@ class SessionCoordinator:
             ),
         )
 
-    def show_prune_plan(self, target: str) -> None:
+    def show_prune_plan(self, target: str | None) -> None:
         app = self._app
         session_id, generation, client = app.state.session_id, app._generation, app.client
 

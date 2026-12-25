@@ -328,6 +328,9 @@ class CoreRpcClient(SessionClient):
             params["branch_summary"] = branch_summary
         return RewindReceipt.from_payload(self._call("session.rewind", params))
 
+    def resolve_session(self, reference: str, *, include_archived: bool = True) -> SessionRow:
+        return SessionRow.from_payload(self._call("session.resolve", {"reference": reference, "include_archived": include_archived}))
+
     def get_session(self, session_id: str) -> SessionRow:
         return SessionRow.from_payload(self._call("session.get", {"session_id": session_id}))
 

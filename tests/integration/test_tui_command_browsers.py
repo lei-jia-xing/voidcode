@@ -357,3 +357,53 @@ def test_session_typo_preserves_turn_and_home_export_in_real_terminal(tmp_path: 
                 assert path.read_bytes() == original
             terminal.quit()
         assert len(provider.requests) == 1
+
+
+def test_session_references_and_archive_match_visible_ids_in_real_terminal(tmp_path: Path) -> None:
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    workspace.mkdir()
+    ids = ("origin-aaaaaaaa", "refonly-bbbbbbbb", "collisio-cccccccc", "collisio-dddddddd")
+    replies = [openai_response(message={"role": "assistant", "content": f"reply-{sid}"}, finish="stop") for sid in ids]
+    with loopback_server(replies) as provider:
+        config = {
+            "model": {"model": "endpoint/exact-model"},
+            "providers": {"endpoint": {"api_key": "test-key", "base_url": f"http://127.0.0.1:{provider.server_port}/v1"}},
+            "plugins": bundled_plugin_config("providers"),
+        }
+        (workspace / "voidcode.toml").write_text(dumps_toml(config))
+        with open_core(workspace, state_dir=state) as core:
+            for sid in ids:
+                core.create_session(sid)
+                assert core.run(f"prompt-{sid}", session_id=sid).status == "completed"
+        with TuiPty(workspace, state, width=132, session_id=ids[0]) as terminal:
+            terminal.until(f"reply-{ids[0]}")
+            terminal.send(b"/session\r")
+            terminal.until("refonly-")
+            terminal.send(b"\x1b")
+            terminal.until_gone("Active Sessions")
+            terminal.send(b"/session refonly-\r")
+            terminal.until(f"reply-{ids[1]}")
+            terminal.send(b"/session collisio\r")
+            terminal.until("ambiguous session prefix")
+            terminal.send(b"/session\r")
+            terminal.until_screen(
+                lambda screen: any("refonly-" in row and "[current]" in row for row in screen.visible().splitlines()), "unchanged current session"
+            )
+            terminal.send(b"\x1b")
+            terminal.until_gone("Active Sessions")
+            terminal.send(b"/session latest\r")
+            terminal.until(f"reply-{ids[3]}")
+            terminal.send(b"/session archive refonly-\r")
+            terminal.until(f"Archived session branch {ids[1]}")
+            terminal.send(b"/session --include-archived\r")
+            terminal.until_screen(
+                lambda screen: any("refonly-" in row and "[archived]" in row for row in screen.visible().splitlines()), "archived short ID"
+            )
+            terminal.send(b"\x1b")
+            terminal.until_gone("Sessions")
+            terminal.send(b"/session prune-plan refonly-\r")
+            terminal.until(f"Prune plan for {ids[1]}")
+            terminal.send(b"/session unarchive refonly-\r")
+            terminal.until(f"Restored session branch {ids[1]}")
+            terminal.quit()
+        assert len(provider.requests) == len(ids)

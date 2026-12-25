@@ -146,6 +146,9 @@ METHODS: dict[str, RpcMethod] = {
         _rpc_session_rewind,
     ),
     "session.get": RpcMethod(m.SessionParams, SessionRow, lambda c, p: c.session_row(p.session_id).as_payload()),
+    "session.resolve": RpcMethod(
+        m.SessionReferenceParams, SessionRow, lambda c, p: c.resolve_session(p.reference, include_archived=p.include_archived).as_payload()
+    ),
     "session.show": RpcMethod(m.ShowParams, m.ShowBody, lambda c, p: show_session(c, p.session_id, events=p.events)),
     "session.run": RpcMethod(
         m.RunRequest,
