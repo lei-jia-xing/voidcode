@@ -27,7 +27,7 @@ from .composer_text import (
 )
 from .keys import Key
 from .styles import Styles, resolve_component
-from .term import cell_len, clamp_row, escape_terminal_controls, grapheme_spans
+from .term import cell_len, clamp_row, escape_terminal_controls
 from .view_outcomes import AskAnswered, AskCancelled, AskValue, FormValue, OverlayActionSelected, OverlayCancelled
 from .view_overlays import frame_overlay_panel
 from .view_renderers import _styles_arg
@@ -64,6 +64,48 @@ def _form_value_rows(value: str, cursor: int, width: int) -> tuple[list[str], in
         rows.extend(line_rows)
         offset += len(line) + 1
     return rows, caret_row
+
+
+def _edit_text_draft(value: str, cursor: int, key: Key, *, multiline: bool) -> tuple[str, int, bool]:
+    """Shared command/ask editor: movement preserves absence, edits snap to graphemes."""
+    match key.name:
+        case "left":
+            return value, _previous_boundary(value, cursor), False
+        case "right":
+            return value, _next_boundary(value, cursor), False
+        case "home":
+            return value, _bounds_in(value, cursor)[0], False
+        case "end":
+            return value, _bounds_in(value, cursor)[1], False
+        case "ctrl+home":
+            return value, 0, False
+        case "ctrl+end":
+            return value, len(value), False
+        case "up":
+            return value, _cursor_up_in(value, cursor), False
+        case "down":
+            return value, _cursor_down_in(value, cursor), False
+        case "backspace":
+            start = _previous_boundary(value, cursor)
+            if start == cursor:
+                return value, cursor, False
+            new_value = value[:start] + value[cursor:]
+            cursor = start
+        case "delete":
+            end = _next_boundary(value, cursor)
+            if end == cursor:
+                return value, cursor, False
+            new_value = value[:cursor] + value[end:]
+        case _:
+            if key.name == "enter" and multiline:
+                inserted = "\n"
+            elif key.text and not key.name.startswith(("ctrl+", "alt+")):
+                inserted = key.text
+            else:
+                return value, cursor, False
+            new_value = value[:cursor] + inserted + value[cursor:]
+            cursor += len(inserted)
+    return new_value, len(new_value) if cursor == len(new_value) else (_snap_right(new_value, cursor) if cursor else 0), True
 
 
 class InteractiveForm:
@@ -119,56 +161,11 @@ class InteractiveForm:
     def _edit_text(self, key: Key, field: FormField, raw: FormValue) -> None:
         name = field.name
         value = "" if raw is None else str(raw)
-        cursor = self._cursor(name, value)
-        match key.name:
-            case "left":
-                self._cursors[name] = _previous_boundary(value, cursor)
-                return
-            case "right":
-                self._cursors[name] = _next_boundary(value, cursor)
-                return
-            case "home":
-                self._cursors[name] = _bounds_in(value, cursor)[0]
-                return
-            case "end":
-                self._cursors[name] = _bounds_in(value, cursor)[1]
-                return
-            case "ctrl+home":
-                self._cursors[name] = 0
-                return
-            case "ctrl+end":
-                self._cursors[name] = len(value)
-                return
-            case "up":
-                self._cursors[name] = _cursor_up_in(value, cursor)
-                return
-            case "down":
-                self._cursors[name] = _cursor_down_in(value, cursor)
-                return
-            case "backspace":
-                start = _previous_boundary(value, cursor)
-                if start == cursor:
-                    return
-                new_value = value[:start] + value[cursor:]
-                cursor = start
-            case "delete":
-                end = _next_boundary(value, cursor)
-                if end == cursor:
-                    return
-                new_value = value[:cursor] + value[end:]
-            case _:
-                if key.name == "enter" and field.field_type == "multiline":
-                    inserted = "\n"
-                elif key.text and not key.name.startswith(("ctrl+", "alt+")):
-                    inserted = key.text
-                else:
-                    return
-                new_value = value[:cursor] + inserted + value[cursor:]
-                cursor += len(inserted)
-        self.values[name] = new_value
-        self._cursors[name] = len(new_value) if cursor == len(new_value) else (_snap_right(new_value, cursor) if cursor else 0)
-        # Movement alone never makes an absent/nullable field present.
-        self.dirty_fields.add(name)
+        new_value, cursor, changed = _edit_text_draft(value, self._cursor(name, value), key, multiline=field.field_type == "multiline")
+        self._cursors[name] = cursor
+        if changed:
+            self.values[name] = new_value
+            self.dirty_fields.add(name)
 
     def handle_key(self, key: Key) -> OverlayCancelled | OverlayActionSelected | None:
         self.validation_error = None
@@ -382,6 +379,7 @@ class InteractiveAsk:
         self.scroll_offset = 0
         self.values: dict[str, AskValue] = {}
         self.multiselect_focused_opt: dict[str, int] = {}
+        self._cursors: dict[str, int] = {}
         self.validation_error: str | None = None
 
         for q in self.questions:
@@ -401,11 +399,13 @@ class InteractiveAsk:
 
     def handle_key(self, key: Key) -> AskAnswered | AskCancelled | None:
         self.validation_error = None
-        if key.name in ("tab", "down"):
+        current_question = self.questions[self.active_index] if self.questions else None
+        multiline = isinstance(current_question, FormField) and current_question.options is None and current_question.field_type == "multiline"
+        if key.name == "tab" or (key.name == "down" and not multiline):
             if self.questions:
                 self.active_index = (self.active_index + 1) % len(self.questions)
             return None
-        if key.name in ("shift+tab", "up"):
+        if key.name == "shift+tab" or (key.name == "up" and not multiline):
             if self.questions:
                 self.active_index = (self.active_index - 1) % len(self.questions)
             return None
@@ -466,26 +466,18 @@ class InteractiveAsk:
                 self.values[name] = not bool(self.values.get(name, False))
             return None
 
-        if key.name == "enter":
-            if ftype == "multiline":
-                self.values[name] = str(val) + "\n"
-                return None
+        if key.name == "enter" and ftype != "multiline":
             if self.active_index == len(self.questions) - 1:
                 return self._submit()
             self.active_index += 1
             return None
 
-        if key.name == "backspace":
-            sval = "" if val is None else str(val)
-            if sval:
-                spans = grapheme_spans(sval)
-                self.values[name] = sval[: spans[-1][0]] if spans else ""
-            return None
-
-        if key.text and not key.name.startswith("ctrl+") and not key.name.startswith("alt+"):
-            self.values[name] = ("" if val is None else str(val)) + key.text
-            return None
-
+        value = "" if val is None else str(val)
+        cursor = min(self._cursors.get(name, len(value)), len(value))
+        new_value, cursor, changed = _edit_text_draft(value, cursor, key, multiline=multiline)
+        self._cursors[name] = cursor
+        if changed:
+            self.values[name] = new_value
         return None
 
     def _submit(self) -> AskAnswered | None:
@@ -517,110 +509,128 @@ class InteractiveAsk:
         max_rows: int | None = None,
     ) -> list[str]:
         resolved = _styles_arg(styles)
-        cursor_glyph = resolved.symbol("nav.cursor") or "❯"
-        text = Text()
-        text.append(f"{escape_terminal_controls(self.title)}\n", style=resolved.style("accent", bold=True))
-        text.append(f"Request: {escape_terminal_controls(self.request_id[:12])}\n", style=resolved.style("dim"))
-        if self.request.context:
-            for block in self.request.context:
-                summary = block.data.get("text") or block.data.get("message") or block.data.get("title") or block.view_type
-                text.append(f"  [{block.view_type}] {escape_terminal_controls(str(summary))}\n", style=resolved.style("dim"))
+        rail_width = cell_len(resolved.symbol("rail") or "▎") + int(width >= 3)
+        body_width = max(1, width - (4 if panel_box is not None else rail_width))
+        body: list[Text] = []
+        focus_row = 0
+        focus_end = 0
+
+        def append(value: str, slot: str = "text", *, bold: bool = False) -> None:
+            for line in value.split("\n"):
+                for row in _wrap_display_line(line, body_width)[0]:
+                    body.append(Text(clamp_row(row, body_width), style=resolved.style(slot, bold=bold)))
+
+        for block in self.request.context:
+            summary = block.data.get("text") or block.data.get("message") or block.data.get("title") or block.view_type
+            append(f"[{block.view_type}] {summary}", "dim")
         if self.request.media:
-            text.append(f"  ({len(self.request.media)} media attachment(s))\n", style=resolved.style("dim"))
-        text.append("\n")
+            append(f"({len(self.request.media)} media attachment(s))", "dim")
+        for i, q in enumerate(self.questions):
+            active = i == self.active_index
+            if active:
+                focus_row = len(body)
+                focus_end = focus_row
+            append(f"{'> ' if active else '  '}{q.label}{'*' if q.required else ''}:", "accent" if active else "dim", bold=active)
+            if isinstance(q, AskMultiSelect) or (q.options is not None):
+                if isinstance(q, AskMultiSelect):
+                    chosen = self._selections(q.name)
+                    focused = self.multiselect_focused_opt.get(q.name, 0)
+                else:
+                    raw = self.values.get(q.name)
+                    chosen = [raw] if isinstance(raw, str) else []
+                    focused = next((j for j, option in enumerate(q.options or ()) if option.id == raw), -1)
+                if q.options:
+                    for j, option in enumerate(q.options):
+                        option_active = active and j == focused
+                        if option_active:
+                            focus_row = len(body)
+                        marker = "[x]" if option.id in chosen else "[ ]"
+                        suffix = " (recommended)" if option.recommended else ""
+                        append(
+                            f"{'> ' if option_active else '  '}{marker} {option.label}{suffix}",
+                            "warning" if option_active else "dim",
+                            bold=option_active,
+                        )
+                        if option_active:
+                            focus_end = len(body) - 1
+                else:
+                    append("(no options)", "dim")
+                if isinstance(q, AskMultiSelect) and q.context:
+                    append(q.context, "dim")
+            elif q.field_type == "boolean":
+                raw = self.values.get(q.name)
+                if active:
+                    focus_end = len(body)
+                append("[X] True" if raw is True else "[ ] False" if raw is False else "[ ] (unset)", "warning" if active else "dim")
+            else:
+                raw = self.values.get(q.name)
+                value = "" if raw is None else str(raw)
+                if active:
+                    cursor = min(self._cursors.get(q.name, len(value)), len(value))
+                    rows, caret_row = _form_value_rows(value, cursor, body_width)
+                    focus_row = len(body) + caret_row
+                    focus_end = focus_row
+                    body.extend(Text(clamp_row(row, body_width), style=resolved.style("warning")) for row in rows)
+                else:
+                    append(value, "dim")
 
-        total_questions = len(self.questions)
-        if max_rows is not None and total_questions > 0:
-            border_rows = 2 if panel_box is not None else 1
-            header_lines = 2 + len(self.request.context) + (1 if self.request.media else 0) + 1
-            footer_lines = (2 if self.validation_error else 0) + 2
-            question_heights = [(2 + (1 if q.context else 0)) if isinstance(q, AskMultiSelect) else 1 for q in self.questions]
-            available = max(1, max_rows - border_rows - header_lines - footer_lines)
-            if sum(question_heights) > available:
-                budget = max(1, available - 2)
-                if self.active_index < self.scroll_offset:
-                    self.scroll_offset = self.active_index
-                self.scroll_offset = min(self.scroll_offset, max(0, total_questions - 1))
-
-                def _window_end(start: int) -> int:
-                    used = 0
-                    idx = start
-                    while idx < total_questions:
-                        h = question_heights[idx]
-                        if idx > start and used + h > budget:
-                            break
-                        used += h
-                        idx += 1
-                    return idx
-
-                end_index = _window_end(self.scroll_offset)
-                while self.active_index >= end_index and self.scroll_offset < self.active_index:
-                    self.scroll_offset += 1
-                    end_index = _window_end(self.scroll_offset)
+        # Reserve the footer *before* clipping questions. Its key hints describe
+        # the active control, not a second keymap or hidden overflow region.
+        current = self.questions[self.active_index] if self.questions else None
+        hints = ["Ctrl+S submit · Esc cancel"]
+        if len(self.questions) > 1:
+            hints.append("Tab/Shift+Tab question")
+        if isinstance(current, AskMultiSelect):
+            hints.append("←/→ focus · Space toggle")
+        elif current and current.options is not None:
+            hints.append("←/→ select")
+        elif current and current.field_type == "boolean":
+            hints.append("Space toggle")
+        elif current:
+            hints.append("←/→ Home/End edit")
+            if current.field_type == "multiline":
+                hints.append("↑/↓ line · Enter newline")
+        errors = _wrap_display_line(self.validation_error, body_width)[0] if self.validation_error else []
+        header = [self.title]
+        if current:
+            header.append(f"{self.active_index + 1}/{len(self.questions)} · {current.label}")
+        footer = [row for hint in hints for row in _wrap_display_line(hint, body_width)[0] if row]
+        # Very short regions always show the active input and submit/cancel.
+        if max_rows is not None:
+            available = max(1, max_rows - (2 if panel_box is not None else 1))
+            header = header[: max(0, available - 3)]
+            errors = errors[: max(0, available - len(header) - 3)]
+            footer = footer[: max(0, available - len(header) - len(errors) - 1)]
+            room = max(1, available - len(header) - len(errors) - len(footer))
+            if len(body) > room:
+                # A single compact scroll indicator leaves the selected option
+                # or caret row present even if a preceding option takes many lines.
+                visible_rows = max(1, room - int(room >= 2))
+                last_focus = min(focus_end, focus_row + visible_rows - 1)
+                offset = min(max(0, last_focus - visible_rows + 1), max(0, len(body) - visible_rows))
+                if self.scroll_offset <= focus_row <= last_focus < self.scroll_offset + visible_rows:
+                    offset = min(self.scroll_offset, max(0, len(body) - visible_rows))
+                self.scroll_offset = offset
+                window = body[offset : offset + visible_rows]
+                if room >= 2:
+                    more = f"↑ {offset} above · ↓ {len(body) - offset - len(window)} below"
+                    window.append(Text(clamp_row(more, body_width), style=resolved.style("dim")))
+                body = window
             else:
                 self.scroll_offset = 0
-                end_index = total_questions
-        else:
-            self.scroll_offset = 0
-            end_index = total_questions
 
-        if self.scroll_offset > 0:
-            text.append(f"  ↑ {self.scroll_offset} more above\n", style=resolved.style("dim"))
-        for i in range(self.scroll_offset, end_index):
-            q = self.questions[i]
-            is_active = i == self.active_index
-            prefix = f"{cursor_glyph} " if is_active else "  "
-            cursor_style = resolved.style("accent", bold=True) if is_active else resolved.style("dim")
-            label_style = resolved.style("text", bold=is_active)
-            text.append(prefix, style=cursor_style)
-            text.append(f"{escape_terminal_controls(q.label)}", style=label_style)
-            if q.required:
-                text.append(" *", style=resolved.style("error"))
-            text.append(": ")
-
-            if isinstance(q, AskMultiSelect):
-                chosen = set(self._selections(q.name))
-                f_idx = self.multiselect_focused_opt.get(q.name, 0)
-                text.append("\n")
-                for o_idx, opt in enumerate(q.options):
-                    is_opt_focused = is_active and (o_idx == f_idx)
-                    box = "[x]" if opt.id in chosen else "[ ]"
-                    opt_style = resolved.style("warning" if is_opt_focused else ("accent" if opt.id in chosen else "dim"))
-                    text.append(f"    {box} {escape_terminal_controls(opt.label)}", style=opt_style)
-                    if o_idx < len(q.options) - 1:
-                        text.append("  ")
-                text.append("\n")
-            elif q.options is not None:
-                val = self.values.get(q.name, "")
-                if q.options:
-                    selected_label = next((opt.label for opt in q.options if opt.id == val), str(val) or "(unset)")
-                    text.append(escape_terminal_controls(selected_label), style=resolved.style("warning" if is_active else "dim"))
-                    if is_active:
-                        opt_names = " · ".join(escape_terminal_controls(opt.label) for opt in q.options)
-                        text.append(f"  [{opt_names}]", style=resolved.style("dim"))
-                    text.append("\n")
-                else:
-                    text.append("(no options)\n", style=resolved.style("dim"))
-            elif q.field_type == "boolean":
-                val = self.values.get(q.name)
-                b_str = "[X] true" if val is True else "[ ] false" if val is False else "[ ] unset"
-                text.append(f"{b_str}\n", style=resolved.style("warning" if is_active else "dim"))
-            else:
-                val = self.values.get(q.name, "")
-                text.append(f"'{escape_terminal_controls(str(val))}'\n", style=resolved.style("warning" if is_active else "dim"))
-            if isinstance(q, AskMultiSelect) and q.context:
-                text.append(f"    {escape_terminal_controls(q.context)}\n", style=resolved.style("dim"))
-
-        if end_index < total_questions:
-            text.append(f"  ↓ {total_questions - end_index} more below\n", style=resolved.style("dim"))
-
-        if self.validation_error:
-            text.append(f"\n  Error: {escape_terminal_controls(self.validation_error)}\n", style=resolved.style("error", bold=True))
-
-        text.append(
-            "\n[Tab/↑/↓] next · [←/→] select · [Space] toggle · [Ctrl+S] submit · [Esc] cancel\n",
-            style=resolved.style("dim"),
-        )
+        text = Text(no_wrap=True, overflow="crop")
+        for line in header:
+            text.append(
+                clamp_row(escape_terminal_controls(line, preserve_newlines=False), body_width) + "\n", style=resolved.style("accent", bold=True)
+            )
+        for line in errors:
+            text.append(clamp_row(line, body_width) + "\n", style=resolved.style("error", bold=True))
+        for row in body:
+            text.append(row)
+            text.append("\n")
+        for line in footer:
+            text.append(clamp_row(line, body_width) + "\n", style=resolved.style("dim"))
         return frame_overlay_panel(
             text, title="Interactive Ask", width=width, styles=resolved, panel_box=panel_box, border_slot="accent", max_rows=max_rows
         )
