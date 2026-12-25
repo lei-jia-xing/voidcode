@@ -7,6 +7,7 @@ Welcome to the VoidCode documentation. Here you will find guides on architecture
 - [`architecture.md`](./architecture.md): Core + plugin architecture, layer rules, durability model, and state layout.
 - [`configuration.md`](./configuration.md): `voidcode.toml`, approval policy, providers, plugin trust, and legacy handling.
 - [`coding-standards.md`](./coding-standards.md): Engineering standards, type boundaries, and Conventional Commits conventions.
+- [Python SDK client quickstart](../examples/sdk-client/README.md): runnable embedded/remote client integration.
 - [`testing.md`](./testing.md): Test tiers, loopback providers, offline guards, and verification commands.
 
 ## Technical Contracts
