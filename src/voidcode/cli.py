@@ -69,13 +69,14 @@ def open_core(
     state_dir: Path | None = None,
     approval_mode: ApprovalMode | None = None,
     bare: bool = False,
+    initial_session_id: str | None = None,
 ) -> Core:
     """Keep core startup behind the CLI dispatch boundary."""
     from .bootstrap import open_core as bootstrap_core
 
-    if approval_mode is None and not bare:
+    if approval_mode is None and not bare and initial_session_id is None:
         return bootstrap_core(workspace, state_dir=state_dir)
-    return bootstrap_core(workspace, state_dir=state_dir, approval_mode=approval_mode, bare=bare)
+    return bootstrap_core(workspace, state_dir=state_dir, approval_mode=approval_mode, bare=bare, initial_session_id=initial_session_id)
 
 
 _ORIGINAL_OPEN_CORE = open_core
@@ -395,9 +396,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if ephemeral_dir.is_relative_to(workspace):
                     raise ValueError("ephemeral state directory (TMPDIR) must be outside the workspace writable by file tools")
                 effective_state_dir = ephemeral_dir
+            initial_session_id = args.session_id if args.command == "run" else None
             core = stack.enter_context(
-                open_core(workspace, state_dir=effective_state_dir, approval_mode=run_approval_mode, bare=run_bare)
-                if (run_approval_mode is not None or run_bare)
+                open_core(
+                    workspace,
+                    state_dir=effective_state_dir,
+                    approval_mode=run_approval_mode,
+                    bare=run_bare,
+                    initial_session_id=initial_session_id,
+                )
+                if (run_approval_mode is not None or run_bare or initial_session_id is not None)
                 else open_core(workspace, state_dir=effective_state_dir)
             )
             if args.command == "run" and not is_ephemeral and open_core is _ORIGINAL_OPEN_CORE and core.snapshot.admission is not None:
