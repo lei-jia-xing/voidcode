@@ -17,6 +17,7 @@ from voidcode.tui.composer import Composer, ComposerAction
 from voidcode.tui.events import CommandPresentationEvent
 from voidcode.tui.keys import Key
 from voidcode.tui.styles import Styles, symbol
+from voidcode.tui.term import visible_width
 from voidcode.tui.terminal_app import CoreTuiApp
 from voidcode.tui.views import OverlayActionSelected
 
@@ -915,3 +916,22 @@ def test_quoted_workspace_reference_and_edit_argument_keep_exact_path(tmp_path: 
     assert opened == ['space folder/leaf "quoted".txt']
     assert app._dispatch_slash_command("/edit space folder/leaf.txt")
     assert opened[-1] == "space folder/leaf.txt"
+
+
+def test_path_label_elision_is_display_only_and_does_not_affect_other_candidates() -> None:
+    composer = Composer(styles=Styles(None), width=30)
+    prefix = "long_directory_" * 3
+    first = prefix + "/A👩‍💻.py"
+    second = prefix + "/B你好.py"
+    unrelated = prefix + "/unrelated"
+    composer.set_completion((first, second, unrelated), path_candidates=(first, second))
+    rows = composer.completion_rows()
+    assert all(visible_width(row) <= 30 for row in rows)
+    assert "…" in rows[0] and "A👩‍💻.py" in rows[0]
+    assert "…" in rows[1] and "B你好.py" in rows[1]
+    assert "…" not in rows[2]
+    composer.handle_key(Key("down"))
+    composer.handle_key(Key("tab"))
+    assert composer.value == second
+    composer.set_completion((first,))
+    assert "…" not in composer.completion_rows()[0]  # stale path classification is cleared
