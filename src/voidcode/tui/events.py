@@ -528,6 +528,7 @@ class ModelChoicesLoadedEvent(TuiEvent):
     picker: InteractiveModelPicker
     models: tuple[str, ...] = ()
     error: str | None = None
+    warning: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

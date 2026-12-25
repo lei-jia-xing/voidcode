@@ -605,17 +605,18 @@ def load_model_choices(workspace: Path, *, picker: InteractiveModelPicker, sessi
                 live_errors.append(f"{provider}: {exc}")
                 continue
             models_list.extend(f"{provider}/{model}" for model in live_ids)
-        if not models_list and live_errors:
+        warning = f"{'; '.join(live_errors)}. Use /model <provider/model> for a custom model." if live_errors else None
+        if not models_list and warning:
             return ModelChoicesLoadedEvent(
                 picker=picker,
-                error=f"{'; '.join(live_errors)}. Use /model <provider/model> for a custom model.",
+                error=warning,
                 session_id=session_id,
                 generation=generation,
             )
         models = tuple(models_list)
     except (OSError, ValueError) as exc:
         return ModelChoicesLoadedEvent(picker=picker, error=str(exc), session_id=session_id, generation=generation)
-    return ModelChoicesLoadedEvent(picker=picker, models=models, session_id=session_id, generation=generation)
+    return ModelChoicesLoadedEvent(picker=picker, models=models, warning=warning, session_id=session_id, generation=generation)
 
 
 def _is_model_outside_local_catalog(workspace: Path, model_id: str) -> bool:
