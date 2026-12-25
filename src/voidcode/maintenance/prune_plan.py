@@ -6,6 +6,7 @@ import re
 from typing import TYPE_CHECKING
 
 from ..core.events import EventType
+from ..core.local_store import LOCAL_DIRECTORY, prepare_session_local_cleanup
 from ..core.storage._database import atomic_transaction, inspect_database
 from ..core.storage.session_queries import read_session
 from ..sdk.maintenance import PruneBlocker, PruneBlockerKind, PrunePlan
@@ -119,6 +120,11 @@ def read_prune_plan(connection: sqlite3.Connection, *, directory: Path, workspac
     blockers = tuple(PruneBlocker(PruneBlockerKind(kind), session, reference) for kind, session, reference in rows)
     blockers += _persisted_blockers(connection, session_id, blockers, members)
     blockers += _state_file_blockers(connection, directory, session_id, members)
+    try:
+        with prepare_session_local_cleanup(directory / LOCAL_DIRECTORY, members):
+            pass  # Check ownership and safe removal support, not file contents.
+    except (OSError, ValueError) as exc:
+        blockers += (PruneBlocker(PruneBlockerKind.UNSAFE_LOCAL_SCRATCH, None, None, LOCAL_DIRECTORY, str(exc)),)
     return PrunePlan(session_id, root.archived_at, len(members), event_count, event_payload_bytes, blockers)
 
 

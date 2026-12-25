@@ -228,8 +228,9 @@ def inspect_session_prune(client: SessionClient, target: str | None, *, session_
     notes = [NoticeEvent(text=summary, session_id=session_id, generation=generation)]
     for blocker in plan.known_blockers:
         origin = blocker.session_id or blocker.state_file or "workspace state"
-        detail = f" · {blocker.reference_id}" if blocker.reference_id is not None else ""
-        text = f"{blocker.kind.replace('_', ' ')} · {origin}{detail}"
+        reference = f" · {blocker.reference_id}" if blocker.reference_id is not None else ""
+        detail = f" · {blocker.detail}" if blocker.detail else ""
+        text = f"{blocker.kind.replace('_', ' ')} · {origin}{reference}{detail}"
         notes.append(NoticeEvent(text=text, tone="warning", session_id=session_id, generation=generation))
     if not plan.known_blockers:
         notes.append(NoticeEvent(text="Ready for the offline prune command.", session_id=session_id, generation=generation))
