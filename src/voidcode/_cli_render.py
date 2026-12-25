@@ -390,9 +390,23 @@ def render_run_result_human(
 
     stderr_lines.append(_dim(" · ".join(meta), color=err_color))
     if pending_approval is not None:
+        from .sdk.hooks import PolicyApprovalContext
+
         req_id = _as_str(pending_approval.get("request_id"), _as_str(pending_approval.get("approval_request_id"), ""))
         call = _as_mapping(pending_approval.get("call")) or {}
         tool_name = _as_str(call.get("tool_name"), _as_str(pending_approval.get("tool_name"), ""))
+        try:
+            policy = PolicyApprovalContext.from_payload(pending_approval)
+        except ValueError as exc:
+            stderr_lines.append(f"Invalid policy approval context: {_safe_terminal_line(str(exc))}. Inspect the JSON receipt before deciding.")
+            req_id = ""
+        else:
+            if policy is not None:
+                stderr_lines.append(f"Policy: {_safe_terminal_line(policy.owner)}")
+                stderr_lines.extend(_safe_terminal_line(line) for line in policy.ask.question.split("\n"))
+                if policy.ask.preview is not None:
+                    stderr_lines.append("Policy preview:")
+                    stderr_lines.extend(f"  {_safe_terminal_line(line)}" for line in policy.ask.preview.split("\n"))
         if req_id and state_retained:
             stderr_lines.append(
                 _style(
