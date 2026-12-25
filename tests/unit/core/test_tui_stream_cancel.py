@@ -302,3 +302,84 @@ def test_sdk_stream_stop_during_initial_read_is_prompt(remote, arm: str, monkeyp
     finally:
         release.set()
         client.close()
+
+
+@pytest.mark.parametrize("delay", ["before-send", "connect"])
+@pytest.mark.parametrize("stop_kind", ["handle", "timeout"])
+def test_rpc_retired_subscribe_worker_cannot_send_late(remote, monkeypatch: pytest.MonkeyPatch, delay: str, stop_kind: str) -> None:
+    base, _core, heads, _closed = remote
+    client = CoreRpcClient(base)
+    if delay == "before-send":
+        client.get_session("s1")  # Existing socket: delay only the subscribe worker.
+    entered = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+    server_subscribe = threading.Event()
+    original_call = client._call
+    original_connect = client._connect
+    original_subscribe = RpcConnection._subscribe
+
+    def delay_worker() -> None:
+        entered.set()
+        assert release.wait(10), "initial RPC worker never released"
+
+    def delayed_call(method: str, *args, **kwargs):
+        if method != "session.subscribe":
+            return original_call(method, *args, **kwargs)
+        try:
+            if delay == "before-send":
+                delay_worker()
+            return original_call(method, *args, **kwargs)
+        finally:
+            finished.set()
+
+    def delayed_connect():
+        if delay == "connect":
+            delay_worker()
+        return original_connect()
+
+    async def watch_subscribe(self, params):
+        server_subscribe.set()
+        return await original_subscribe(self, params)
+
+    monkeypatch.setattr(client, "_call", delayed_call)
+    monkeypatch.setattr(client, "_connect", delayed_connect)
+    monkeypatch.setattr(RpcConnection, "_subscribe", watch_subscribe)
+
+    async def exercise() -> None:
+        handle = StreamCancellation() if stop_kind == "handle" else None
+        timeout = asyncio.timeout(None)
+
+        async def consume() -> list[SessionFrame]:
+            async with timeout:
+                async with aclosing(client.events_stream("s1", follow=True, cancel=handle)) as stream:
+                    return [frame async for frame in stream]
+
+        task = asyncio.create_task(consume())
+        try:
+            assert await asyncio.to_thread(entered.wait, 5), "subscribe worker never entered"
+            if handle is not None:
+                handle.close()
+            else:
+                timeout.reschedule(asyncio.get_running_loop().time() + 0.05)
+            # The transport lock is still held in the connect variant. Neither
+            # explicit stop nor caller timeout may synchronously wait on it.
+            done, _ = await asyncio.wait((task,), timeout=2)
+            assert task in done, "stream stop blocked on initial socket connect"
+            if handle is None:
+                with pytest.raises(TimeoutError):
+                    task.result()
+            else:
+                assert task.result() == []
+        finally:
+            release.set()
+        assert await asyncio.to_thread(finished.wait, 5), "retired worker did not settle"
+        assert (await asyncio.to_thread(client.get_session, "s2")).session_id == "s2"
+        assert not server_subscribe.is_set(), "retired worker sent a late subscribe"
+        assert not heads["s1"].is_set()
+
+    try:
+        asyncio.run(exercise())
+    finally:
+        release.set()
+        client.close()
