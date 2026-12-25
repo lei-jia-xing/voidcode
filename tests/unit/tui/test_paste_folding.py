@@ -364,3 +364,20 @@ def test_copy_success_reports_bytes(monkeypatch: Any) -> None:
     assert "Copied" in app.status_line
     assert str(len(trace.encode("utf-8"))) in app.status_line
     assert app.composer.value == trace
+
+
+def test_external_replacement_restores_folded_paste_and_cursor_on_undo() -> None:
+    composer = _composer()
+    composer.handle_key(Key("paste", _cjk_text()))
+    composer.handle_key(Key("left"))
+    before = composer.value, composer.cursor, composer.paste_blocks
+    assert before[2]
+    assert not composer.replace_draft_as_edit(composer.value)
+    assert (composer.value, composer.cursor, composer.paste_blocks) == before
+    assert composer.replace_draft_as_edit("external replacement")
+    assert composer.paste_blocks == ()
+    composer.handle_key(Key("ctrl+_"))
+    assert (composer.value, composer.cursor, composer.paste_blocks) == before
+    composer.handle_key(Key("ctrl+y"))
+    assert composer.value == "external replacement"
+    assert composer.paste_blocks == ()

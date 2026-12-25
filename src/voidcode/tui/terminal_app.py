@@ -101,7 +101,8 @@ class CoreTuiApp:
         client: SessionClient,
         *,
         session_id: str | None = None,
-        new_session: bool = False,
+        continue_latest: bool = False,
+        initial_prompt: str | None = None,
         terminal: Terminal | None = None,
         border: TuiBorderName | None = None,
         footer: Literal["full", "compact", "off"] | None = None,
@@ -114,6 +115,8 @@ class CoreTuiApp:
         tui_config_dir: Path | None = None,
         themes_dir: Path | None = None,
     ) -> None:
+        if continue_latest and session_id:
+            raise ValueError("continue_latest cannot be combined with session_id")
         self.client = client
         self._tui_config = tui_config
         self._tui_config_dir = tui_config_dir
@@ -143,9 +146,8 @@ class CoreTuiApp:
         self.show_session = bool(show_session or (tui_config.show_session if tui_config is not None else False))
         self._workspace_dir = None if workspace_dir is None else str(workspace_dir)
         self.owns_terminal = terminal is None
-        if new_session and session_id:
-            raise ValueError("new_session cannot be combined with session_id")
-        self._new_session = new_session
+        self._continue_latest = continue_latest
+        self._initial_prompt_pending = initial_prompt is not None and bool(initial_prompt.strip())
         self.state = TuiState(session_id=session_id or "", running=False)
         self._stream_controller = StreamController(self.state)
         self._session_controller = SessionController(self.state, self._stream_controller)
@@ -164,6 +166,8 @@ class CoreTuiApp:
             gutter=self.chrome.gutter,
             padding=self.chrome.padding,
         )
+        if self._initial_prompt_pending and initial_prompt is not None:
+            self.composer.set_text(initial_prompt)
         self.key_decoder = KeyDecoder()
         self._escape_flush_at = 0.0
         self.event_queue: queue.Queue[events.TuiFrame] = queue.Queue()
@@ -620,8 +624,8 @@ class CoreTuiApp:
     def _tui_switch_model(self, field: Literal["model", "reasoning_effort"], value: str, *, expected_revision: str | None = None) -> None:
         self._commands.tui_switch_model(field, value, expected_revision=expected_revision)
 
-    def _dispatch_catalog_command(self, cmd_desc: CommandDescriptor, arg_str: str) -> None:
-        self._commands.dispatch_catalog_command(cmd_desc, arg_str)
+    def _dispatch_catalog_command(self, cmd_desc: CommandDescriptor, arg_str: str) -> bool:
+        return self._commands.dispatch_catalog_command(cmd_desc, arg_str)
 
     def _switch_session(self, session_id: str) -> None:
         self._sessions.switch_session(session_id)

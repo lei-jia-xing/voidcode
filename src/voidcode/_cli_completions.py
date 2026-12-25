@@ -65,7 +65,6 @@ def _collect_flag_value_kinds(
 def _render_bash(spec: CliCommand) -> str:
     global_opts = (*tuple(opt for opt in spec.options if opt.is_global), _HELP_OPTION)
     global_flags = [flag for opt in global_opts for flag in opt.flags]
-    global_words = " ".join(global_flags)
     value_flags = "|".join(_collect_all_value_flags(spec))
     choices_by_flag, dir_flags, file_flags = _collect_flag_value_kinds(spec)
 
@@ -134,7 +133,7 @@ def _render_bash(spec: CliCommand) -> str:
         '    local cmd="" sub="" i word\n'
         "    for (( i=1; i<COMP_CWORD; i++ )); do\n"
         '        word="${COMP_WORDS[i]}"\n'
-        '        if [[ "$word" == "--" ]]; then break; fi\n'
+        '        if [[ "$word" == "--" ]]; then return 0; fi\n'
         '        case "$word" in\n'
         f"{skip_block}"
         "            -*) continue ;;\n"
@@ -155,7 +154,7 @@ def _render_bash(spec: CliCommand) -> str:
         "        return 0\n"
         "    fi\n"
         '    case "$cmd" in\n' + "\n".join(path_cases) + "\n    esac\n"
-        f'    COMPREPLY=( $(compgen -W "{global_words}" -- "$cur") )\n'
+        f'    COMPREPLY=( $(compgen -W "{root_flag_words}" -- "$cur") )\n'
         "}\n"
         f"complete -F _voidcode_completions {spec.name}\n"
     )
@@ -208,7 +207,8 @@ def _render_zsh_node(
 
     if node.subcommands:
         sub_var = "commands" if not path else "subcommands"
-        arg_specs.append("        '1:command:->cmd'")
+        label = "command or prompt" if not path and node.positionals else "command"
+        arg_specs.append(f"        '1:{label}:->cmd'")
         arg_specs.append("        '*::arg:->args'")
         entries = "\n".join(f"        '{inv}:{_zsh_escape(sub.help or inv)}'" for sub in node.subcommands for inv in _all_invocations(sub))
         cases: list[str] = []

@@ -74,11 +74,16 @@ No `.env` file is required. See [API Environment Variables](./docs/configuration
 ### Run
 
 ```bash
-# One agent turn; prints the result as JSON
-voidcode run "Summarize this repository"
-
-# Interactive TUI with inline scrollback (in-process local server)
+# Start a fresh interactive session (optional initial instruction)
 voidcode
+voidcode "Summarize this repository"
+
+# Restore the latest active session or an explicit ID/prefix
+voidcode -c
+voidcode --session SESSION_ID
+
+# One headless agent turn; prints the result as JSON when piped
+voidcode run "Summarize this repository"
 
 # WebSocket/HTTP RPC server on loopback
 voidcode serve --port 8000
@@ -90,13 +95,15 @@ voidcode run --help
 
 In a source checkout without the console script installed, use `uv run python -m voidcode` with the same subcommands. Every command accepts `--workspace PATH` (default: current directory) and `--state-dir PATH`.
 
+An initial instruction runs once when the interactive session is ready. If setup is required, the text remains in the composer. An initial slash/prefix command is kept for explicit submission, rather than executed automatically. Reserved CLI commands remain explicit; use `voidcode -- run` to launch with the literal instruction `run`. Interactive launch requires a terminal; use `run` for scripts or piped prompts.
+
 ## Command Reference
 
 ### Core subcommands
 
 | Command | Purpose |
 |---|---|
-| `voidcode` | Start the inline TUI (in-process local server, or `--server`/`--token`, `--session`/`--new-session`). |
+| `voidcode [PROMPT]` | Start a fresh inline TUI session, optionally with an initial instruction. Use `-c` / `--continue` for the latest active session, or `-s` / `--session ID` to restore explicitly; `--server` / `--token` attaches to a remote core. |
 | `voidcode run "<prompt>"` | Execute an agent turn in a new or existing session (`-c`/`--continue`, `-s`/`--session`, `-i`/`--image`, `--stream-jsonl`, optional `--max-steps`, optional `--root-action-budget`). |
 | `voidcode resume <session_id>` | Continue a session, optionally resolving approval (`--approval-request-id`, `--decision allow\|deny`, `--reason`, `--grant-session-policy`, `--grant-policy-pattern`), replacing `--max-steps`, or `--extend-root-actions N`. |
 | `voidcode auth <login\|logout\|check\|status\|list>` | Manage machine-global provider credentials offline (API key or OAuth PKCE / device-code login, status, readiness check). |

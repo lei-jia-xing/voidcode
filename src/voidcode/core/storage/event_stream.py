@@ -209,7 +209,7 @@ class _EventStreamMixin(_ConnectionStore):
             return (cutoff_sequence - 1 if skipped > 0 else after_sequence), skipped
 
     def recent_user_prompts(self, session_id: str, *, until_sequence: int, limit: int = 100) -> tuple[str, ...]:
-        """Return up to ``limit`` newest non-empty user prompts at or before ``until_sequence`` in chronological order."""
+        """Return recent submitted and cancelled-but-unsent prompts in chronological order."""
         if until_sequence <= 0 or limit < 1:
             return ()
         with self._lock:
@@ -217,13 +217,14 @@ class _EventStreamMixin(_ConnectionStore):
             self.session(session_id)
             rows = self._connection.execute(
                 """
-                SELECT json_extract(payload_json, '$.content')
+                SELECT CASE event_type WHEN ? THEN json_extract(payload_json, '$.prompt')
+                       ELSE json_extract(payload_json, '$.content') END
                 FROM session_events
-                WHERE session_id = ? AND event_type = ? AND sequence <= ?
+                WHERE session_id = ? AND event_type IN (?, ?) AND sequence <= ?
                 ORDER BY sequence DESC
                 LIMIT ?
                 """,
-                (session_id, EventType.USER_MESSAGE, until_sequence, limit),
+                (EventType.FOLLOWUP_CANCELLED, session_id, EventType.USER_MESSAGE, EventType.FOLLOWUP_CANCELLED, until_sequence, limit),
             ).fetchall()
             return tuple(str(row[0]).strip() for row in reversed(rows) if isinstance(row[0], str) and row[0].strip())
 

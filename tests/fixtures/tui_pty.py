@@ -162,6 +162,7 @@ class TuiPty:
         session_id: str | None = None,
         server: str | None = None,
         token: str | None = None,
+        arguments: tuple[str, ...] = (),
     ) -> None:
         master, slave = os.openpty()
         self.master = master
@@ -178,6 +179,7 @@ class TuiPty:
             args = [sys.executable, "-m", "voidcode", "--workspace", str(workspace), "--state-dir", str(state)]
         if session_id:
             args.extend(["--session", session_id])
+        args.extend(arguments)
         try:
             self.process = subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True, cwd=workspace)
         finally:

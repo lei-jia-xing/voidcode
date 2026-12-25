@@ -8,7 +8,10 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Literal, TextIO
+from typing import TYPE_CHECKING, Literal, TextIO
+
+if TYPE_CHECKING:
+    from voidcode.sdk._ask_models import AskRequest
 
 type OutputPreference = Literal["auto", "text", "json"]
 type CliOutputMode = Literal["text", "json"]
@@ -240,6 +243,50 @@ def _tool_target_hint(arguments: object) -> str:
     return ""
 
 
+def _ask_text(text: str) -> str:
+    """Keep model-supplied question labels on one safe terminal line."""
+    return "".join(ch if ch.isprintable() else repr(ch)[1:-1] for ch in text)
+
+
+def _ask_request(envelope: Mapping[str, object]) -> AskRequest | None:
+    request = _as_mapping(envelope.get("request"))
+    if request is None:
+        return None
+    from voidcode.sdk._ask_models import AskRequest
+
+    try:
+        return AskRequest.from_payload(request)
+    except TypeError, ValueError:
+        return None
+
+
+def _ask_question_lines(request: AskRequest) -> list[str]:
+    from voidcode.sdk._ask_models import AskMultiSelect
+
+    lines = [f"Question: {_ask_text(request.title)}"]
+    if request.timeout_ms is not None:
+        lines.append(f"  Time limit: {request.timeout_ms} ms from request")
+    for question in request.questions:
+        key = _ask_text(json.dumps(question.name, ensure_ascii=False))
+        requirement = "required" if question.required else "optional"
+        if isinstance(question, AskMultiSelect):
+            kind = "list of choice ids"
+            if question.min_selections:
+                requirement += f", min {question.min_selections}"
+            if question.max_selections is not None:
+                requirement += f", max {question.max_selections}"
+        else:
+            kind = "choice id" if question.options is not None else question.field_type
+        lines.append(f"  {key} ({kind}; {requirement}): {_ask_text(question.label)}")
+        if isinstance(question, AskMultiSelect) and question.context:
+            lines.append(f"    {_ask_text(question.context)}")
+        for option in question.options or ():
+            option_id = _ask_text(json.dumps(option.id, ensure_ascii=False))
+            recommended = " (recommended)" if option.recommended else ""
+            lines.append(f"    {option_id}: {_ask_text(option.label)}{recommended}")
+    return lines
+
+
 def render_run_progress_event(event_type: str, payload: Mapping[str, object], *, color: bool) -> str | None:
     """Format one concise progress line for stderr during interactive CLI ``run``."""
     if event_type == "core.provider_retry":
@@ -278,8 +325,13 @@ def render_run_progress_event(event_type: str, payload: Mapping[str, object], *,
         request_id = _as_str(payload.get("request_id"), "")
         return _style(f"  ⏸ approval required: {tool_name} ({request_id})", "33", color=color)
     if event_type == "core.ask_requested":
-        request_id = _as_str(payload.get("request_id"), "")
-        return _style(f"  ? input requested ({request_id})", "33", color=color)
+        request = _ask_request(payload)
+        if request is None:
+            nested = _as_mapping(payload.get("request")) or {}
+            request_id = _as_str(nested.get("request_id"), "")
+            detail = f" ({_ask_text(request_id)})" if request_id else ""
+            return _style(f"  ? input requested{detail}", "33", color=color)
+        return _style(f"  ? input requested: {_ask_text(request.title)} ({_ask_text(request.request_id)})", "33", color=color)
     if event_type == "core.child_spawned":
         child_id = _as_str(payload.get("child_session_id"), "")[:10]
         return _dim(f"  ↳ spawned child {child_id}", color=color)
@@ -351,6 +403,8 @@ def render_run_result_human(
                 )
             )
     if pending_ask is not None:
+        if (ask := _ask_request(pending_ask)) is not None:
+            stderr_lines.extend(_ask_question_lines(ask))
         request = _as_mapping(pending_ask.get("request")) or {}
         req_id = _as_str(request.get("request_id"), "")
         if req_id and state_retained:

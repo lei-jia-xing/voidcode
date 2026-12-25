@@ -47,6 +47,7 @@ from ._pump_session import (  # noqa: F401
     _handle_artifact_open,
     _handle_artifact_page,
     _handle_artifact_transmitted,
+    _handle_cancelled_followup_recalled,
     _handle_clipboard_image,
     _handle_copy_snippets_failed,
     _handle_copy_snippets_loaded,
@@ -88,6 +89,7 @@ from .events import (
     ArtifactPageEvent,
     ArtifactTransmittedEvent,
     CancelDoneEvent,
+    CancelledFollowupRecallEvent,
     ClipboardImageEvent,
     CommandDoneEvent,
     CommandInputReadyEvent,
@@ -238,6 +240,8 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_followups_loaded(app, frame, rows_to_commit)
             case FollowupsLoadFailedEvent():
                 _handle_followups_load_failed(app, frame, rows_to_commit)
+            case CancelledFollowupRecallEvent():
+                _handle_cancelled_followup_recalled(app, frame, rows_to_commit)
             case FollowupWithdrawnEvent():
                 _handle_followup_withdrawn(app, frame, rows_to_commit)
             case FollowupWithdrawFailedEvent():

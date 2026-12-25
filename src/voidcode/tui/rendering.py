@@ -598,8 +598,10 @@ def render_frame(app: CoreTuiApp) -> None:
     panel_box = app.chrome.rich_box
     if app.pending_approval is not None:
         max_rows = max(1, app.terminal.height - len(footer_rows))
-        rows = app.pending_approval.render_rows(width, app.styles, max_rows=max_rows)
+        approval = app.pending_approval
+        rows = approval.render_rows(width, app.styles, max_rows=max_rows)
         app.terminal.paint_frame(TuiFrame(transcript_rows=(), chrome_rows=(*rows, *footer_rows), cursor=None))
+        approval.acknowledge_painted()
     elif isinstance(app.active_overlay, InteractiveArtifactViewer):
         _render_artifact_viewer(app, width, footer_rows)
     elif app.active_overlay is not None:

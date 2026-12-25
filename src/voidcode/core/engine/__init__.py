@@ -252,7 +252,8 @@ class Core(
         return self._governance.revoke_approval_policy(session_id, rule_id)
 
     def cancel_pending_continuations(self, session_id: str, reason: str) -> None:
-        self.store.cancel_pending_continuations(session_id, reason)
+        if self.store.cancel_pending_continuations(session_id, reason):
+            self.notify_commit()
 
     def artifact_page(self, digest: str, offset: int, limit: int) -> ArtifactPage:
         return self._projection.page(digest, offset, limit)
@@ -419,6 +420,11 @@ class Core(
         """Full-text search across this workspace's durable session history via SQLite FTS5."""
         self.ensure_open()
         return self.store.search_sessions(str(self.workspace), query, limit=limit, include_archived=include_archived)
+
+    def resolve_session(self, reference: str, *, include_archived: bool = True) -> SessionRow:
+        self.ensure_open()
+        target = self.store.resolve_session_reference(str(self.workspace), reference, include_archived=include_archived)
+        return self.session_row(target)
 
     def session_row(self, session_id: str) -> SessionRow:
         self.ensure_open()

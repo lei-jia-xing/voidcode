@@ -98,46 +98,11 @@ def _resolve_session_ref(
     include_archived: bool = True,
 ) -> str:
     """Resolve ``latest`` or an unambiguous session-ID prefix within ``workspace``."""
-    from .core.storage import DATABASE_FILENAME, inspect_database
+    from .core.storage import DATABASE_FILENAME
+    from .core.storage.session_queries import inspect_session_reference
 
-    cleaned = ref.strip()
-    if not cleaned:
-        raise ValueError("session identifier must not be empty")
     database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
-    if not database.is_file():
-        if cleaned == "latest":
-            raise ValueError("no session found in this workspace")
-        return cleaned
-
-    ws = str(workspace)
-    with inspect_database(database) as connection:
-        if cleaned == "latest":
-            sql = "SELECT session_id FROM sessions WHERE workspace = ?"
-            if not include_archived:
-                sql += " AND archived_at IS NULL"
-            sql += " ORDER BY updated_at DESC, rowid DESC LIMIT 1"
-            row = connection.execute(sql, (ws,)).fetchone()
-            if row is None:
-                raise ValueError("no active session found in this workspace")
-            return str(row[0])
-
-        exact = connection.execute("SELECT session_id FROM sessions WHERE session_id = ?", (cleaned,)).fetchone()
-        if exact is not None:
-            return str(exact[0])
-
-        escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        sql = "SELECT session_id FROM sessions WHERE workspace = ? AND session_id LIKE ? ESCAPE '\\'"
-        if not include_archived:
-            sql += " AND archived_at IS NULL"
-        sql += " ORDER BY updated_at DESC LIMIT 6"
-        matches = [str(row[0]) for row in connection.execute(sql, (ws, f"{escaped}%")).fetchall()]
-        if len(matches) == 1:
-            return matches[0]
-        if len(matches) > 1:
-            preview = ", ".join(m[:12] for m in matches[:5])
-            suffix = ", …" if len(matches) > 5 else ""
-            raise ValueError(f"ambiguous session prefix {cleaned!r}: matches {preview}{suffix}")
-    return cleaned
+    return inspect_session_reference(database, str(workspace), ref, include_archived=include_archived)
 
 
 def _show(
@@ -753,6 +718,28 @@ def _inspect_provider_credential(
         canonical = raw_id
         store_supported = False
 
+    # Resolve explicit workspace credentials before consulting or refreshing a
+    # stored login. Match live admission: an explicit key (including false)
+    # and nested auth prevent store/environment fallback.
+    loaded_cfg = load_config(workspace, allow_missing=True) if config is None else config
+    entry = loaded_cfg.providers.get(canonical)
+    if entry is not None:
+        explicit_key = "api_key" in entry.model_fields_set
+        if explicit_key and entry.api_key:
+            return 0, {"status": "ready", "provider": canonical, "type": "api_key", "source": "voidcode.toml"}
+        if "auth" in entry.extra:
+            auth = entry.extra.get("auth")
+            kind = "oauth" if isinstance(auth, Mapping) and auth.get("method") == "oauth" else "api_key"
+            return 0, {"status": "ready", "provider": canonical, "type": kind, "source": "voidcode.toml"}
+        if explicit_key:
+            return 1, {
+                "status": "not_ready",
+                "provider": canonical,
+                "type": None,
+                "source": "voidcode.toml (api_key=false)",
+                "error": "API key explicitly disabled; stored and environment credentials are ignored",
+            }
+
     stored = None
     if store_supported and stored_credentials is not None:
         stored = stored_credentials.get(canonical)
@@ -779,15 +766,6 @@ def _inspect_provider_credential(
         if isinstance(stored, OAuthCredential):
             payload["expires"] = stored.expires
         return 0, payload
-
-    loaded_cfg = load_config(workspace, allow_missing=True) if config is None else config
-    entry = loaded_cfg.providers.get(canonical)
-    if entry is not None and "api_key" in entry.model_fields_set and entry.api_key:
-        return 0, {"status": "ready", "provider": canonical, "type": "api_key", "source": "voidcode.toml"}
-    if entry is not None and "auth" in entry.extra:
-        auth = entry.extra.get("auth")
-        kind = "oauth" if isinstance(auth, Mapping) and auth.get("method") == "oauth" else "api_key"
-        return 0, {"status": "ready", "provider": canonical, "type": kind, "source": "voidcode.toml"}
 
     variables = provider_env_vars(canonical) + (f"{canonical.upper().replace('-', '_')}_API_KEY",)
     for variable in variables:

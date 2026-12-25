@@ -166,3 +166,33 @@ def test_state_gc_only_reclaims_expired_unreferenced_spools_without_live_writers
     finally:
         host.stop_background()
     assert [item.process_id for item in collect_state_garbage(state, spool_age_days=7, apply=True).process_spool] == ["busy"]
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_state_gc_refuses_unowned_local_root_before_any_deletion(tmp_path: Path, capsys: pytest.CaptureFixture[str], linked: bool) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state = tmp_path / "state"
+    artifacts = ArtifactStore(state / "artifacts")
+    digest = _artifact(artifacts, b"unused fixture")
+    with SqliteStore(state / DATABASE_FILENAME):
+        pass
+    outside = tmp_path / "outside-state"
+    (outside / "unmanaged").mkdir(parents=True)
+    sentinel = outside / "unmanaged" / "keep.txt"
+    sentinel.write_text("KEEP")
+    root = state / "local"
+    if linked:
+        try:
+            root.symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"directory symlinks unavailable: {exc}")
+    else:
+        root.write_text("NOT A DIRECTORY")
+    args = ["--workspace", str(workspace), "--state-dir", str(state), "--text", "state", "gc"]
+    for flags in ((), ("--confirm",)):
+        assert main([*args, *flags]) != 0
+        assert "local scratch root must be a regular directory" in capsys.readouterr().err
+        assert sentinel.read_text() == "KEEP"
+        assert (artifacts.root / digest).is_file()
+        assert root.exists()

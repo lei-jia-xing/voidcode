@@ -347,7 +347,9 @@ def test_resize_with_approval_overlay_keeps_gate_visible_and_decidable(tmp_path:
                 assert not overflow, f"gate rows exceed {width} cells: {overflow}"
                 assert not target.exists(), f"approval decided without a decision at {width}x{height}"
 
-            term.send(b"a")
+            term.send(b"\t")
+            term.until("Selected 1/5: allow once")
+            term.send(b"\r")
             term.until_gone("Tool approval required", timeout=15)
             term.until("APPROVAL-DONE-MARKER", timeout=30)
             term.settle(0.1)

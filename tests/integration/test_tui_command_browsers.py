@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -152,12 +153,75 @@ def test_model_picker_filters_cancels_and_switches_in_real_terminal(tmp_path: Pa
         terminal.send(b"/model\r")
         terminal.until("Choose a model")
         terminal.send(target.encode("utf-8"))
-        terminal.until(f"Filter: {target}")
+        # Filter text is editable even before the asynchronous catalog arrives.
+        terminal.until_screen(
+            lambda screen: f"Filter: {target}" in screen.visible() and "Choose an option" in screen.visible() and f"[1] {target}" in screen.visible(),
+            "loaded filtered model choice",
+        )
         terminal.send(b"\r")
         terminal.until("Model switched:")
         terminal.until(target)
         assert load_config(workspace).model.model == target
         terminal.quit()
+
+
+def test_model_picker_never_selects_a_result_before_catalog_arrives(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for row in PROVIDER_TABLE:
+        for variable in row.env_vars:
+            monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    current = f"openai/{static_catalog_model_ids('openai')[0]}"
+    target = f"deepseek/{static_catalog_model_ids('deepseek')[0]}"
+    release_listing = threading.Event()
+    with loopback_server([]) as server:
+
+        def delayed_listing(request: dict[str, object], _index: int) -> dict[str, object]:
+            assert request["method"] == "GET"
+            assert release_listing.wait(timeout=15)
+            return {"object": "list", "data": [{"id": "fixture-model", "object": "model", "created": 1, "owned_by": "fixture"}]}
+
+        server.before_reply = delayed_listing
+        path = workspace / "voidcode.toml"
+        original = dumps_toml(
+            {
+                "plugins": bundled_plugin_config("providers"),
+                "model": {"model": current},
+                "providers": {
+                    "openai": {"api_key": "test-key"},
+                    "endpoint": {"api_key": "test-key", "base_url": f"http://127.0.0.1:{server.server_port}/v1"},
+                },
+            }
+        )
+        path.write_text(original, encoding="utf-8")
+        try:
+            with TuiPty(workspace, tmp_path / "state", width=100) as terminal:
+                terminal.until(current)
+                terminal.send(b"/model\r")
+                terminal.until("Loading model catalog")
+                terminal.send(target.encode("utf-8"))
+                terminal.until(f"Filter: {target}")
+                assert "Loading model catalog" in terminal.screen.visible()
+                terminal.send(b"\r")
+                terminal.settle(0.1)
+                assert path.read_text(encoding="utf-8") == original
+
+                release_listing.set()
+                terminal.until_screen(
+                    lambda screen: (
+                        "Choose an option" in screen.visible() and f"[1] {target}" in screen.visible() and f"Filter: {target}" in screen.visible()
+                    ),
+                    "loaded filtered model choice",
+                )
+                assert path.read_text(encoding="utf-8") == original
+                terminal.send(b"\r")
+                terminal.until("Model switched:")
+                assert load_config(workspace).model.model == target
+                terminal.quit()
+        finally:
+            release_listing.set()
+        assert len(server.requests) == 1
 
 
 def test_goal_tab_explains_subcommands_and_enter_opens_panel_in_real_terminal(tmp_path: Path) -> None:
@@ -293,3 +357,53 @@ def test_session_typo_preserves_turn_and_home_export_in_real_terminal(tmp_path: 
                 assert path.read_bytes() == original
             terminal.quit()
         assert len(provider.requests) == 1
+
+
+def test_session_references_and_archive_match_visible_ids_in_real_terminal(tmp_path: Path) -> None:
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    workspace.mkdir()
+    ids = ("origin-aaaaaaaa", "refonly-bbbbbbbb", "collisio-cccccccc", "collisio-dddddddd")
+    replies = [openai_response(message={"role": "assistant", "content": f"reply-{sid}"}, finish="stop") for sid in ids]
+    with loopback_server(replies) as provider:
+        config = {
+            "model": {"model": "endpoint/exact-model"},
+            "providers": {"endpoint": {"api_key": "test-key", "base_url": f"http://127.0.0.1:{provider.server_port}/v1"}},
+            "plugins": bundled_plugin_config("providers"),
+        }
+        (workspace / "voidcode.toml").write_text(dumps_toml(config))
+        with open_core(workspace, state_dir=state) as core:
+            for sid in ids:
+                core.create_session(sid)
+                assert core.run(f"prompt-{sid}", session_id=sid).status == "completed"
+        with TuiPty(workspace, state, width=132, session_id=ids[0]) as terminal:
+            terminal.until(f"reply-{ids[0]}")
+            terminal.send(b"/session\r")
+            terminal.until("refonly-")
+            terminal.send(b"\x1b")
+            terminal.until_gone("Active Sessions")
+            terminal.send(b"/session refonly-\r")
+            terminal.until(f"reply-{ids[1]}")
+            terminal.send(b"/session collisio\r")
+            terminal.until("ambiguous session prefix")
+            terminal.send(b"/session\r")
+            terminal.until_screen(
+                lambda screen: any("refonly-" in row and "[current]" in row for row in screen.visible().splitlines()), "unchanged current session"
+            )
+            terminal.send(b"\x1b")
+            terminal.until_gone("Active Sessions")
+            terminal.send(b"/session latest\r")
+            terminal.until(f"reply-{ids[3]}")
+            terminal.send(b"/session archive refonly-\r")
+            terminal.until(f"Archived session branch {ids[1]}")
+            terminal.send(b"/session --include-archived\r")
+            terminal.until_screen(
+                lambda screen: any("refonly-" in row and "[archived]" in row for row in screen.visible().splitlines()), "archived short ID"
+            )
+            terminal.send(b"\x1b")
+            terminal.until_gone("Sessions")
+            terminal.send(b"/session prune-plan refonly-\r")
+            terminal.until(f"Prune plan for {ids[1]}")
+            terminal.send(b"/session unarchive refonly-\r")
+            terminal.until(f"Restored session branch {ids[1]}")
+            terminal.quit()
+        assert len(provider.requests) == len(ids)
