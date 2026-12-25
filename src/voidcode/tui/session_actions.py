@@ -57,6 +57,16 @@ if TYPE_CHECKING:
     from .terminal_app import CoreTuiApp
 
 
+def positive_rewind_index(value: str) -> int | None:
+    if not value.isdecimal():
+        return None
+    try:
+        index = int(value)
+    except ValueError:  # Python limits the number of digits accepted by int().
+        return None
+    return index if index > 0 else None
+
+
 def _order_session_tree(sessions: Sequence[SessionRow]) -> tuple[tuple[SessionRow, int], ...]:
     """Order sessions depth-first under their ``forked_from_session_id`` parent when present."""
     by_id = {row.session_id: row for row in sessions}
@@ -105,6 +115,36 @@ class SessionCoordinator:
 
     def __init__(self, app: CoreTuiApp) -> None:
         self._app = app
+        self._switch_request = 0
+
+    def request_switch(self, target: str) -> None:
+        app = self._app
+        session_id, generation = app.state.session_id, app._generation
+        self._switch_request += 1
+        request = self._switch_request
+        if target == session_id:
+            return
+
+        def check() -> None:
+            try:
+                app.client.get_session(target)
+                error = None
+            except Exception as exc:
+                error = str(exc)
+            app.event_queue.put(
+                events.SessionTargetCheckedEvent(target=target, request=request, error=error, session_id=session_id, generation=generation)
+            )
+
+        app._work.submit("CoreSessionTarget", check)
+
+    def finish_switch(self, frame: events.SessionTargetCheckedEvent, rows: list[str]) -> None:
+        if frame.request != self._switch_request:
+            return
+        app = self._app
+        if frame.error is not None:
+            rows.append(app.styles.fg("error", f"Cannot switch sessions: {_safe(frame.error)}. Use /session to choose an available session."))
+        else:
+            app._switch_session(frame.target)
 
     def switch_session(self, session_id: str) -> None:
         """Rebind the follower to another session.
@@ -492,10 +532,10 @@ class SessionCoordinator:
             return
         turn_index: int | None = None
         if trimmed:
-            if not trimmed.isdigit() or int(trimmed) < 1:
+            turn_index = positive_rewind_index(trimmed)
+            if turn_index is None:
                 app.terminal.commit_rows([app.styles.fg("warning", "Usage: /rewind [turn_index|last] [--summary]")])
                 return
-            turn_index = int(trimmed)
         session_id, generation = app.state.session_id, app._generation
         app.set_loading_status("Loading rewind points...")
         client = app.client

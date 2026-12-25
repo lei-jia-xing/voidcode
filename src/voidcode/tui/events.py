@@ -361,6 +361,13 @@ class FormLoadEvent(TuiEvent):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class SessionTargetCheckedEvent(TuiEvent):
+    target: str
+    request: int
+    error: str | None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class SessionsLoadedEvent(TuiEvent):
     sessions: tuple[SessionRow, ...]
     include_archived: bool = False
@@ -601,6 +608,7 @@ type TuiFrame = (
     | RunWaitingEvent
     | ConfirmationEvent
     | FormLoadEvent
+    | SessionTargetCheckedEvent
     | SessionsLoadedEvent
     | SessionsFailedEvent
     | PermissionsLoadedEvent

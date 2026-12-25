@@ -534,7 +534,7 @@ def write_transcript_export(
     """Write exported transcript atomically without overwriting existing files."""
     data = content.encode("utf-8")
     if target_path is not None:
-        raw_path = Path(target_path)
+        raw_path = Path(target_path).expanduser()
         dest = raw_path if raw_path.is_absolute() else (base_dir / raw_path)
         try:
             _write_exclusive(dest, data)

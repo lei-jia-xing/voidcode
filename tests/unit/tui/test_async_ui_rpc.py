@@ -152,6 +152,27 @@ def test_session_slash_controls_archive_browse_and_restore() -> None:
     assert any(opt == "search" for opt, _desc in app._commands.local_argument_choices()["session"])
 
 
+def test_superseded_session_lookup_cannot_rebind_or_lose_draft() -> None:
+    class Client(_BlockingClient):
+        def get_session(self, session_id: str) -> SessionRow:
+            self.started.set()
+            self.release.wait(5)
+            return _row(session_id)
+
+    client = Client()
+    app, _ = _app(client)
+    app.composer.load_history(("previous prompt",))
+    app.composer.set_text("unsent")
+    epoch = app._generation
+    assert app._dispatch_slash_command("/session other")
+    assert client.started.wait(5)
+    assert app._dispatch_slash_command("/session s1")
+    client.release.set()
+    _settle(app)
+    assert (app.state.session_id, app._generation) == ("s1", epoch)
+    assert (app.composer.value, app.composer.history) == ("unsent", ("previous prompt",))
+
+
 def test_create_session_returns_before_the_rpc_and_switches_afterward(monkeypatch) -> None:
     client = _BlockingClient()
     app, _ = _app(client)
