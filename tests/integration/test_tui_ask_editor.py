@@ -157,3 +157,51 @@ def test_model_ask_shows_request_relative_time_limit_without_sending_unsent_draf
     content = next(message["content"] for message in requests[-1]["messages"] if message.get("tool_call_id") == "ask-time")
     assert "UNSENT-DRAFT" not in content
     assert ("Fresh answer" if restore else "expired without an answer") in content
+
+
+def test_invalid_model_answer_refocuses_question_and_preserves_other_answers(tmp_path: Path) -> None:
+    args = {
+        "title": "Clarify test coverage",
+        "questions": [
+            {"kind": "field", "name": "count", "label": "How many tests?", "field_type": "integer"},
+            {"kind": "field", "name": "reason", "label": "Describe concern", "field_type": "multiline"},
+        ],
+    }
+    call = {"id": "ask-invalid", "type": "function", "function": {"name": "ask", "arguments": json.dumps(args)}}
+    replies = [
+        openai_response(message={"role": "assistant", "content": None, "tool_calls": [call]}, finish="tool_calls"),
+        openai_response(message={"role": "assistant", "content": "ANSWER-CORRECTED"}, finish="stop"),
+    ]
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state = tmp_path / "state"
+    with loopback_server(replies) as server:
+        config = {
+            "model": {"model": "endpoint/exact-model"},
+            "providers": {"endpoint": {"api_key": "local-only", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
+            "plugins": bundled_plugin_config("ask", "providers"),
+        }
+        (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
+        with TuiPty(workspace, state, width=40, height=18) as terminal:
+            terminal.until("exact-mode")
+            terminal.send(b"Clarify tests\r")
+            terminal.until("Interactive Ask")
+            terminal.send(b"NOT-NUMBER\tKeep existing behavior")
+            terminal.until("behavior▏")
+            terminal.send(b"\x13")
+            terminal.until("NOT-NUMBER▏")
+            terminal.until("integer.")
+            assert "How many tests?" in terminal.screen.visible()
+            assert "Submitting answers..." not in terminal.screen.visible()
+            assert "Ask answer failed" not in terminal.screen.document
+            assert len(server.requests) == 1
+            terminal.send(b"\x1b[H" + b"\x1b[3~" * len("NOT-NUMBER") + b"42\x13")
+            terminal.until("ANSWER-CORRECTED")
+            terminal.quit()
+    with SqliteStore(state / "voidcode.db") as store:
+        session = store.sessions(workspace=str(workspace))[0]
+        answers = [event.payload for event in store.events(session.session_id) if event.event_type == "core.ask_answered"]
+        assert len(answers) == 1 and answers[0]["values"] == {"count": 42, "reason": "Keep existing behavior"}
+    assert len(server.requests) == 2
+    answer = next(message for message in server.requests[-1]["messages"] if message.get("tool_call_id") == "ask-invalid")
+    assert json.loads(answer["content"])["text"].endswith("How many tests?: 42\nDescribe concern: Keep existing behavior")

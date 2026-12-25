@@ -300,3 +300,51 @@ def test_upgrade_pending_invoke_decrements_commands_in_flight(tmp_path: Path) ->
     _settle(app)
     assert app.state.working.commands_in_flight == 0
     assert "draining for an upgrade" in _plain(terminal.committed)
+
+
+def test_rejected_ask_rpc_clears_pending_status_without_discarding_answer() -> None:
+    from voidcode.sdk._ask_models import AskRequest
+    from voidcode.sdk.views import FormField
+    from voidcode.tui.events import DecisionDoneEvent
+    from voidcode.tui.views import InteractiveAsk
+
+    class RejectingClient(_BlockingClient):
+        def answer_ask(self, session_id: str, request_id: str, values: Mapping[str, object], *, expected_revision: str) -> None:
+            raise ValueError("the request was rejected")
+
+    app, terminal = _app(RejectingClient())
+    ask = InteractiveAsk(
+        AskRequest(
+            request_id="ask-1",
+            session_id="s1",
+            revision_id="rev-1",
+            owner="ask",
+            title="Questions",
+            questions=(FormField("count", "Count", "integer"),),
+            context=(),
+            media=(),
+            timeout_ms=None,
+        ),
+        revision_id="rev-1",
+    )
+    app.state.overlays.show(ask)
+    app._handle_input_bytes(b"42\x13")
+    _settle(app)
+    assert app.active_overlay is ask and ask.values == {"count": "42"}
+    assert not app.state.in_flight and app.status_line != "Submitting answers..."
+    assert "the request was rejected" in _plain(terminal.committed)
+
+    # An older failed decision must not clear a newer status on this session.
+    app.state.in_flight.add("ask-1")
+    app.status_line = "Newer status"
+    app.event_queue.put(
+        DecisionDoneEvent(
+            request_id="ask-1",
+            session_id="s1",
+            generation=app._generation,
+            submitted_status_line="Submitting answers...",
+        )
+    )
+    _settle(app)
+    assert app.status_line == "Newer status"
+    assert not app.state.in_flight
