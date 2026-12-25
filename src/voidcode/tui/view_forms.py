@@ -591,7 +591,14 @@ class InteractiveAsk:
             if current.field_type == "multiline":
                 hints.append("↑/↓ line · Enter newline")
         errors = _wrap_display_line(self.validation_error, body_width)[0] if self.validation_error else []
-        header = [self.title]
+        header: list[str] = []
+        if (timeout := self.request.timeout_ms) is not None:
+            seconds, milliseconds = divmod(timeout, 1000)
+            duration = f"{seconds}.{milliseconds:03d}".rstrip("0") if milliseconds else str(seconds)
+            # This is the configured request-relative budget, not time left on
+            # an unrelated client clock. A restored ask never resets the deadline.
+            header.append(f"Time limit: {duration}s from request")
+        header.append(self.title)
         if current:
             header.append(f"{self.active_index + 1}/{len(self.questions)} · {current.label}")
         footer = [row for hint in hints for row in _wrap_display_line(hint, body_width)[0] if row]

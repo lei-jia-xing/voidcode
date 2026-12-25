@@ -51,6 +51,7 @@ def test_model_ask_keeps_focused_choice_and_editable_answer_visible(tmp_path: Pa
             terminal.send(b"Which implementation?\r")
             terminal.until("Interactive Ask")
             assert "Ctrl+S submit" in terminal.screen.visible()
+            assert "Time limit:" not in terminal.screen.visible()
             terminal.send(b"\x1b[C" * 8)
             terminal.until(" > [ ] OPT-09")
             terminal.send(b" ")
@@ -93,3 +94,66 @@ def test_model_ask_keeps_focused_choice_and_editable_answer_visible(tmp_path: Pa
     answer_text = json.loads(answer["content"])["text"]
     assert 'Choose test groups: ["9"]' in answer_text
     assert f"Explain changes: {expected}" in answer_text
+
+
+@pytest.mark.parametrize("restore", [False, True], ids=["expires-unanswered", "restored-budget"])
+def test_model_ask_shows_request_relative_time_limit_without_sending_unsent_draft(tmp_path: Path, restore: bool) -> None:
+    args = {
+        "title": "Await migration choice",
+        "questions": [{"kind": "field", "name": "why", "label": "Explain migration constraints", "field_type": "multiline"}],
+        "timeout_ms": 15000 if restore else 5175,
+    }
+    limit = "Time limit: 15s from request" if restore else "Time limit: 5.175s from request"
+    call = {"id": "ask-time", "type": "function", "function": {"name": "ask", "arguments": json.dumps(args)}}
+    replies = [
+        openai_response(message={"role": "assistant", "content": None, "tool_calls": [call]}, finish="tool_calls"),
+        openai_response(message={"role": "assistant", "content": "ASK-SETTLED"}, finish="stop"),
+    ]
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state = tmp_path / "state"
+
+    def answer_event() -> tuple[str, list[dict[str, object]]]:
+        with SqliteStore(state / "voidcode.db") as store:
+            session = store.sessions(workspace=str(workspace))[0]
+            return session.session_id, [dict(event.payload) for event in store.events(session.session_id) if event.event_type == "core.ask_answered"]
+
+    with loopback_server(replies) as server:
+        config = {
+            "model": {"model": "endpoint/exact-model"},
+            "providers": {"endpoint": {"api_key": "local-only", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
+            "plugins": bundled_plugin_config("ask", "providers"),
+        }
+        (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
+        with TuiPty(workspace, state, width=40, height=18) as terminal:
+            terminal.until("exact-mode")
+            terminal.send(b"Clarify migration\r")
+            terminal.until(limit)
+            terminal.send(b"UNSENT-DRAFT")
+            terminal.until("UNSENT-DRAFT▏")
+            assert limit in terminal.screen.visible()
+            if restore:
+                terminal.process.kill()  # An abandoned TUI must not settle an unsubmitted request.
+                terminal.process.wait(timeout=5)
+            else:
+                terminal.until("ASK-SETTLED", timeout=15)
+                terminal.quit()
+        session_id, answers = answer_event()
+        if restore:
+            assert not answers and len(server.requests) == 1
+            with TuiPty(workspace, state, width=40, height=18, session_id=session_id) as terminal:
+                terminal.until(limit)
+                assert "UNSENT-DRAFT" not in terminal.screen.visible()
+                terminal.send(b"Fresh answer\x13")
+                terminal.until("ASK-SETTLED")
+                terminal.quit()
+            _, answers = answer_event()
+            assert len(answers) == 1 and answers[0]["status"] == "answered" and answers[0]["values"] == {"why": "Fresh answer"}
+        else:
+            assert len(answers) == 1 and answers[0]["status"] == "expired" and answers[0]["values"] == {}
+
+    requests = [request for request in server.requests if request.get("method") != "GET"]
+    assert len(requests) == 2
+    content = next(message["content"] for message in requests[-1]["messages"] if message.get("tool_call_id") == "ask-time")
+    assert "UNSENT-DRAFT" not in content
+    assert ("Fresh answer" if restore else "expired without an answer") in content
