@@ -167,6 +167,7 @@ def _collect(directory: Path, *, spool_age_days: int | None, apply: bool) -> Sta
         and not database.exists()
         and not local_root.exists()
         and not local_root.is_symlink()
+        and not local_root.is_junction()
     ):
         return StateGcPlan(applied=apply)
     try:
@@ -178,10 +179,10 @@ def _collect(directory: Path, *, spool_age_days: int | None, apply: bool) -> Sta
         connection.execute("BEGIN")
         live_sessions = {str(row[0]) for row in connection.execute("SELECT session_id FROM sessions").fetchall()}
         local_scratch = collect_orphaned_local_dirs(local_root, live_session_ids=live_sessions, apply=apply)
-        orphaned_sessions = {item.session_id for item in local_scratch}
-        # Preview projects the same reference graph as applied cleanup. The
-        # receipt includes every scratch directory used for this exclusion.
-        reachable = _reachable(directory, connection, files, excluded_local_sessions=orphaned_sessions)
+        # Only preview may pretend planned paths are gone. Apply must scan
+        # actually surviving paths, including a replacement at a deleted name.
+        projected_orphans = set() if apply else {item.session_id for item in local_scratch}
+        reachable = _reachable(directory, connection, files, excluded_local_sessions=projected_orphans)
         spool = (
             ()
             if spool_age_days is None
@@ -189,7 +190,7 @@ def _collect(directory: Path, *, spool_age_days: int | None, apply: bool) -> Sta
                 spool_root,
                 connection,
                 cutoff_ns=time.time_ns() - spool_age_days * _DAY_NS,
-                reference_files=_spool_reference_files(directory, files, reachable, excluded_local_sessions=orphaned_sessions),
+                reference_files=_spool_reference_files(directory, files, reachable, excluded_local_sessions=projected_orphans),
                 apply=apply,
             )
         )
@@ -197,8 +198,10 @@ def _collect(directory: Path, *, spool_age_days: int | None, apply: bool) -> Sta
             # A planned spool group can be the last reference to a CAS blob.
             # Project those exact paths as absent on preview too. Apply may
             # keep groups skipped by their writer leases.
-            excluded_spool = {item.process_id + suffix for item in spool for suffix in (*SPOOL_DATA_SUFFIXES, SPOOL_MARKER_SUFFIX)}
-            reachable = _reachable(directory, connection, files, excluded_local_sessions=orphaned_sessions, excluded_spool_files=excluded_spool)
+            projected_spool = (
+                set() if apply else {item.process_id + suffix for item in spool for suffix in (*SPOOL_DATA_SUFFIXES, SPOOL_MARKER_SUFFIX)}
+            )
+            reachable = _reachable(directory, connection, files, excluded_local_sessions=projected_orphans, excluded_spool_files=projected_spool)
     garbage: list[ArtifactGarbage] = []
     for digest in sorted(files.keys() - reachable):
         entries = files[digest]

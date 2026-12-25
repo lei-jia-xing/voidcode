@@ -5,6 +5,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -14,6 +15,7 @@ from voidcode.core.artifacts import ArtifactStore
 from voidcode.core.processes import ProcessHost, ProcessRegistry
 from voidcode.core.state_lock import StateDirectoryBusy, state_directory_lease
 from voidcode.core.storage.store import DATABASE_FILENAME, EventDraft, SessionStatus, SqliteStore, StagedStateUpdate
+from voidcode.maintenance import state_gc
 from voidcode.maintenance.pruning import prune_state_branch
 from voidcode.maintenance.state_gc import collect_state_garbage
 from voidcode.sdk.maintenance import StateGcPlan
@@ -292,3 +294,65 @@ def test_state_gc_projects_local_to_spool_to_cas_reference_chain(tmp_path: Path)
     result = collect_state_garbage(state, spool_age_days=7, apply=True)
     assert result.as_payload() == {**preview.as_payload(), "applied": True}
     assert not log.exists() and not orphan.exists() and not (artifacts.root / digest).exists()
+
+
+@pytest.mark.skipif(not local_store._local_gc_fd_supported(), reason="requires fd-safe recursive removal")
+def test_gc_apply_traces_recreated_local_scratch_reference(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    digest = _artifact(artifacts, b"new reference after a deletion")
+    with SqliteStore(tmp_path / DATABASE_FILENAME):
+        pass
+    orphan = tmp_path / "local" / "gone"
+    orphan.mkdir(parents=True)
+    (orphan / "old").write_text("OLD")
+    assert [item.sha256 for item in collect_state_garbage(tmp_path).artifacts] == [digest]
+    real_collect = state_gc.collect_orphaned_local_dirs
+
+    def recreate(*args: Any, **kwargs: Any) -> Any:
+        receipt = real_collect(*args, **kwargs)
+        if kwargs["apply"]:
+            orphan.mkdir()
+            (orphan / "new-ref").write_text(digest)
+        return receipt
+
+    monkeypatch.setattr(state_gc, "collect_orphaned_local_dirs", recreate)
+    result = collect_state_garbage(tmp_path, apply=True)
+    assert [item.session_id for item in result.local_scratch] == ["gone"]
+    assert result.artifacts == ()
+    assert (orphan / "new-ref").read_text() == digest
+    assert (artifacts.root / digest).is_file()
+
+
+def test_gc_apply_traces_recreated_spool_reference(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    artifacts = ArtifactStore(tmp_path / "artifacts")
+    digest = _artifact(artifacts, b"new spool reference after a deletion")
+    with SqliteStore(tmp_path / DATABASE_FILENAME):
+        pass
+    spool = tmp_path / "process-spool"
+    spool.mkdir()
+    log = spool / "expired.stdout.log"
+    marker = spool / "expired.spool"
+    log.write_text("OLD")
+    marker.touch()
+    cutoff = time.time() - 10 * 86_400
+    for path in (log, marker):
+        os.utime(path, (cutoff, cutoff))
+    preview = collect_state_garbage(tmp_path, spool_age_days=7)
+    assert [item.sha256 for item in preview.artifacts] == [digest]
+    assert [item.process_id for item in preview.process_spool] == ["expired"]
+    real_collect = state_gc.collect_expired_spool
+
+    def recreate(*args: Any, **kwargs: Any) -> Any:
+        receipt = real_collect(*args, **kwargs)
+        if kwargs["apply"]:
+            assert not log.exists() and not marker.exists()
+            log.write_text(digest)
+            marker.touch()
+        return receipt
+
+    monkeypatch.setattr(state_gc, "collect_expired_spool", recreate)
+    result = collect_state_garbage(tmp_path, spool_age_days=7, apply=True)
+    assert [item.process_id for item in result.process_spool] == ["expired"]
+    assert result.artifacts == ()
+    assert log.read_text() == digest
+    assert (artifacts.root / digest).is_file()
