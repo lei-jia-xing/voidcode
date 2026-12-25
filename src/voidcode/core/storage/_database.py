@@ -168,24 +168,25 @@ def inspect_existing_workspace(database: Path, workspace: str) -> tuple[str | No
     """
     if not database.exists():
         return (None, None, None)
-    probe = open_read_only(database)
-    try:
-        identity = probe.execute("PRAGMA user_version").fetchone()
-        schema = int(identity[0])
-        cursor = probe.execute("SELECT active_revision_id FROM workspace_state WHERE workspace = ?", (workspace,))
-        row = cursor.fetchone()
-        if row is None:
-            return (None, None, schema)
-        revision_id = str(row["active_revision_id"])
-        payload_row = probe.execute("SELECT payload_json FROM revisions WHERE revision_id = ?", (revision_id,)).fetchone()
-        if payload_row is None:
-            raise ForeignDatabaseError(f"database {database} points at missing revision {revision_id}")
-        payload = json.loads(str(payload_row["payload_json"]))
-        if not isinstance(payload, dict):
-            raise ForeignDatabaseError(f"database {database} stores a malformed revision payload")
-        return (revision_id, json_wire_object(payload), schema)
-    finally:
-        probe.close()
+    with closing(open_read_only(database)) as probe:
+        return read_workspace_revision(probe, workspace)
+
+
+def read_workspace_revision(probe: sqlite3.Connection, workspace: str) -> tuple[str | None, Mapping[str, object] | None, int]:
+    identity = probe.execute("PRAGMA user_version").fetchone()
+    schema = int(identity[0])
+    cursor = probe.execute("SELECT active_revision_id FROM workspace_state WHERE workspace = ?", (workspace,))
+    row = cursor.fetchone()
+    if row is None:
+        return (None, None, schema)
+    revision_id = str(row["active_revision_id"])
+    payload_row = probe.execute("SELECT payload_json FROM revisions WHERE revision_id = ?", (revision_id,)).fetchone()
+    if payload_row is None:
+        raise ForeignDatabaseError(f"database points at missing revision {revision_id}")
+    payload = json.loads(str(payload_row["payload_json"]))
+    if not isinstance(payload, dict):
+        raise ForeignDatabaseError("database stores a malformed revision payload")
+    return (revision_id, json_wire_object(payload), schema)
 
 
 @contextmanager

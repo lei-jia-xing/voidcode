@@ -9,8 +9,10 @@ from types import SimpleNamespace
 import pytest
 
 from tests.fixtures.cli import run_cli
+from tests.fixtures.core_factory import bundled_plugin_config
 from voidcode import cli
 from voidcode.auth_store import auth_path
+from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.storage import DATABASE_FILENAME
 from voidcode.core.storage.store import SqliteStore
@@ -104,24 +106,59 @@ def test_doctor_requires_the_matching_headless_shell_and_installed_grammars(work
     assert _checks(workspace, status=1)["browser.chromium"]["status"] == "error"
 
 
-def test_doctor_reads_live_wal_and_leaves_closed_state_and_credentials_untouched(workspace: Path) -> None:
+@pytest.mark.parametrize("recorded", ["admitted", "malformed"])
+def test_doctor_reads_live_wal_and_leaves_closed_state_and_credentials_untouched(workspace: Path, recorded: str) -> None:
     state = workspace.parent / "state"
     state.mkdir()
     auth = auth_path()
     auth.parent.mkdir(parents=True)
     auth.write_text('{"openai":{"type":"api_key","key":"never-print-this"}}')
-    (workspace / "voidcode.toml").write_text('schema_version = 1\n[model]\nmodel = "openai/test"\n')
+    (workspace / "voidcode.toml").write_text(
+        dumps_toml({"schema_version": 1, "model": {"model": "openai/gpt-4o"}, "plugins": bundled_plugin_config("providers")}),
+        encoding="utf-8",
+    )
+    if recorded == "admitted":
+        # Exercise the real config comparison, not merely a storage marker.
+        # The setup can open a core; doctor itself still may not.
+        with open_core(workspace, state_dir=state) as core:
+            rev = core.revision_id
+        settled_paths = set(state.rglob("*"))
+        exit_code, active_status = 0, "ok"
+    else:
+        rev = None
+        settled_paths = {state / DATABASE_FILENAME}
+        exit_code, active_status = 1, "error"
+
     with SqliteStore(state / DATABASE_FILENAME) as store:
-        rev = store.put_revision({})
-        store.record_workspace_revision(str(workspace), rev)
+        if rev is None:
+            rev = store.put_revision({})
+            store.record_workspace_revision(str(workspace), rev)
         store.create_session("one", str(workspace), rev)
         assert (state / f"{DATABASE_FILENAME}-wal").stat().st_size > 0
-        assert "1 session(s)" in _checks(workspace)["state"]["summary"]
+        checks = _checks(workspace, status=exit_code)
+        assert "1 session(s)" in checks["state"]["summary"]
+        assert checks["active_config"]["status"] == active_status
         store.create_session("two", str(workspace), rev)
-        assert "2 session(s)" in _checks(workspace)["state"]["summary"]
-    assert list(state.iterdir()) == [state / DATABASE_FILENAME]
-    before = {path: path.stat().st_mtime_ns for path in (auth, state / DATABASE_FILENAME)}
-    checks = _checks(workspace)
+        checks = _checks(workspace, status=exit_code)
+        assert "2 session(s)" in checks["state"]["summary"]
+        assert checks["active_config"]["status"] == active_status
+
+    assert set(state.rglob("*")) == settled_paths
+    assert not (state / f"{DATABASE_FILENAME}-wal").exists()
+    assert not (state / f"{DATABASE_FILENAME}-shm").exists()
+
+    def inventory() -> dict[Path, tuple[int, bytes | None]]:
+        # Compare exact directory inventory, mtimes and file bytes, including
+        # the private snapshot in the admitted case and fake stored credential.
+        return {
+            path: (path.stat().st_mtime_ns, path.read_bytes() if path.is_file() else None)
+            for root in (state, auth.parent)
+            for path in root.rglob("*")
+        }
+
+    before = inventory()
+    checks = _checks(workspace, status=exit_code)
     assert "2 session(s)" in checks["state"]["summary"] and "stored credential" in checks["credentials"]["summary"]
+    assert checks["active_config"]["status"] == active_status
     assert "never-print-this" not in json.dumps(checks)
-    assert {path: path.stat().st_mtime_ns for root in (state, auth.parent) for path in root.iterdir()} == before
+    assert inventory() == before

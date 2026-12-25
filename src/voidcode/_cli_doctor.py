@@ -130,7 +130,7 @@ def _check_credentials(workspace: Path, cfg: Config | None) -> dict[str, object]
         return _check_entry(
             "credentials",
             "ok",
-            f"provider {provider_id!r} ready via {source} ({stored_count} stored login(s))",
+            f"file provider {provider_id!r} credential available via {source} ({stored_count} stored login(s))",
         )
     if code == 2:
         return _check_entry(
@@ -165,34 +165,44 @@ def _check_sandbox(cfg: Config | None) -> dict[str, object]:
     )
 
 
-def _check_state(workspace: Path, state_dir: Path) -> dict[str, object]:
+def _check_state(workspace: Path, state_dir: Path) -> Iterator[dict[str, object]]:
+    from .config_status import compare_workspace_config
     from .core.storage import DATABASE_FILENAME, inspect_database
-    from .core.storage._database import SCHEMA_VERSION, DatabaseChangedError, StorageError
+    from .core.storage._database import SCHEMA_VERSION, DatabaseChangedError, StorageError, read_workspace_revision
 
     resolved_state = state_dir.resolve()
     if resolved_state.is_relative_to(workspace):
-        return _check_entry(
+        yield _check_entry(
             "state",
             "error",
             f"state directory ({resolved_state}) must be outside workspace ({workspace})",
             hint="Pass `--state-dir` outside the workspace directory.",
         )
+        return
     db_path = resolved_state / DATABASE_FILENAME
     if not db_path.exists():
-        return _check_entry("state", "ok", f"{resolved_state} (database not initialized yet)")
+        yield _check_entry("state", "ok", f"{resolved_state} (database not initialized yet)")
+        return
     try:
         with inspect_database(db_path) as conn:
             total_sessions = conn.execute("SELECT COUNT(*) FROM sessions WHERE workspace = ?", (str(workspace),)).fetchone()[0]
+            revision, payload, _ = read_workspace_revision(conn, str(workspace))
             size = db_path.stat().st_size
     except DatabaseChangedError as exc:
-        return _check_entry("state", "warn", str(exc), hint="Run doctor again for a consistent count.")
+        yield _check_entry("state", "warn", str(exc), hint="Run doctor again for a consistent count.")
+        return
     except (StorageError, sqlite3.Error, OSError) as exc:
-        return _check_entry("state", "error", f"{db_path}: {exc}")
-    return _check_entry(
+        yield _check_entry("state", "error", f"{db_path}: {exc}")
+        return
+    yield _check_entry(
         "state",
         "ok",
         f"{db_path} · schema v{SCHEMA_VERSION} · {total_sessions} session(s) · {size:,} bytes",
     )
+    if revision is not None and payload is not None:
+        active = compare_workspace_config(workspace, revision, payload)
+        status: DoctorStatus = "ok" if active.state == "current" else "error" if active.state == "unavailable" else "warn"
+        yield _check_entry("active_config", status, active.summary, hint=active.hint)
 
 
 def _check_plugins(workspace: Path, cfg: Config | None) -> dict[str, object]:
@@ -323,7 +333,7 @@ def inspect_doctor(workspace: Path, state_dir: Path, *, plugins: bool = False) -
     checks.append(cfg_check)
     checks.append(_check_credentials(resolved_ws, cfg))
     checks.append(_check_sandbox(cfg))
-    checks.append(_check_state(resolved_ws, state_dir))
+    checks.extend(_check_state(resolved_ws, state_dir))
     checks.append(_check_plugins(resolved_ws, cfg))
     if plugins and cfg is not None:
         checks.extend(_plugin_dependencies(resolved_ws, cfg))

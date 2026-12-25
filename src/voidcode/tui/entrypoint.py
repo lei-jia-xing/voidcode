@@ -66,7 +66,11 @@ def run_embedded_tui(
     import signal
     from types import FrameType
 
+    from voidcode._paths import state_directory
     from voidcode.bootstrap import open_session_client
+    from voidcode.config_status import compare_workspace_config
+    from voidcode.core.storage import DATABASE_FILENAME, inspect_database
+    from voidcode.core.storage._database import read_workspace_revision
 
     workspace_path = Path(str(workspace))
     state_path = None if state_dir is None else Path(str(state_dir))
@@ -85,6 +89,14 @@ def run_embedded_tui(
             tui_config=tui_config,
             tui_config_dir=workspace_path if tui_config_dir is None else tui_config_dir,
         )
+        database = (state_path or state_directory(workspace_path)) / DATABASE_FILENAME
+        if database.is_file():
+            with inspect_database(database) as conn:
+                revision, payload, _ = read_workspace_revision(conn, str(workspace_path.resolve()))
+            if revision is not None and payload is not None:
+                config_status = compare_workspace_config(workspace_path, revision, payload)
+                if config_status.hint:
+                    app.terminal.commit_rows([app.styles.fg("warning", f"{config_status.summary} {config_status.hint}")])
         active = app
 
         def _cancel(*_: object) -> None:
