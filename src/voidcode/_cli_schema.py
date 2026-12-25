@@ -239,7 +239,7 @@ CLI_SPEC = CliCommand(
                     ("--stream-jsonl",),
                     action="store_true",
                     value_kind="none",
-                    help="Stream each committed session event as one JSON line, followed by a terminal run_result object",
+                    help="Stream committed events and one terminal run_result JSON line, including setup failures (not with --text)",
                 ),
                 CliOption(
                     ("--approval-mode",),
