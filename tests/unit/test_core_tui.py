@@ -2418,6 +2418,7 @@ def test_tui_sessions_selector_mount_and_switch(monkeypatch: pytest.MonkeyPatch)
     assert app.active_overlay.selected_index == 1
     app._handle_overlay_key(Key("enter"))
     assert app.active_overlay is None
+    _settle_async(app)
     assert switched == ["s2-fghij"]
 
     # 5. Empty session list commits warning without overlay

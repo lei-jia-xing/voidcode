@@ -8,8 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server
 from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.fixtures.tui_pty import TuiPty
+from tests.provider_loopback import openai_response
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
@@ -211,3 +213,39 @@ def test_prefix_feedback_and_safe_shell_path_completion_in_real_terminal(tmp_pat
         assert stdout_artifact["bytes"] == len(b"FILE-COMPLETION-OK\n")
         assert core.read_artifact(str(stdout_artifact["sha256"])).data == b"FILE-COMPLETION-OK\n"
         assert not any(event.event_type == "core.user_message" for event in events)
+
+
+def test_session_typo_preserves_turn_and_home_export_in_real_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace, home, state = (tmp_path / name for name in ("workspace", "home", "state"))
+    workspace.mkdir()
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    reply = openai_response(message={"role": "assistant", "content": "original-session-reply"}, finish="stop")
+    with loopback_server([reply]) as provider:
+        config = {
+            "model": {"model": "endpoint/exact-model"},
+            "providers": {"endpoint": {"api_key": "test", "base_url": f"http://127.0.0.1:{provider.server_port}/v1"}},
+            "plugins": bundled_plugin_config("providers"),
+        }
+        (workspace / "voidcode.toml").write_text(dumps_toml(config))
+        with TuiPty(workspace, state, width=132) as terminal:
+            terminal.until("exact-model")
+            terminal.send(b"hello\r")
+            terminal.until("original-session-reply")
+            terminal.send(b"/session missing-session\r")
+            terminal.until("Use /session to choose")
+            terminal.send(b'/export md "~/session notes.md"\r')
+            terminal.until("Exported ")
+            dest = home / "session notes.md"
+            original = dest.read_bytes()
+            assert b"original-session-reply" in original
+            assert not (workspace / "~").exists()
+            terminal.send(b'/export md "~/session notes.md"\r')
+            terminal.until("already exists")
+            assert dest.read_bytes() == original
+            for arg, path in (("relative.md", workspace / "relative.md"), (str(tmp_path / "absolute.md"), tmp_path / "absolute.md")):
+                terminal.send(f'/export md "{arg}"\r'.encode())
+                terminal.until(str(path))
+                assert path.read_bytes() == original
+            terminal.quit()
+        assert len(provider.requests) == 1

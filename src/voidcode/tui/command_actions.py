@@ -188,7 +188,7 @@ class CommandCoordinator:
             elif arg_str == "--include-archived":
                 app._show_sessions(include_archived=True)
             elif arg_str:
-                app._switch_session(arg_str)
+                sessions.request_switch(arg_str)
             else:
                 app._show_sessions()
         elif name == "new":
