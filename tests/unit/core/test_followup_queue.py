@@ -266,3 +266,45 @@ def test_list_and_withdraw_pending_followup_atomic_and_stale_checks(tmp_path: Pa
             assert user_events[0].payload["content"] == "Turn 1"
         finally:
             core.close()
+
+
+def test_cancel_pending_followups_records_only_actual_cancelled_submissions(tmp_path: Path) -> None:
+    """Claimed and manually withdrawn follow-ups cannot become cancellation receipts."""
+    from voidcode.core.storage.store import SqliteStore
+
+    with SqliteStore(tmp_path / "voidcode.db") as store:
+        workspace = str(tmp_path)
+        revision = store.put_revision({})
+        store.record_workspace_revision(workspace, revision)
+        store.create_session("s", workspace, revision)
+        for cid in ("withdrawn", "claimed", "cancelled"):
+            store.enqueue_user_followup(cid, "s", "r", revision, {"prompt": cid, "root_action_budget": None}, root_id="root")
+        store.withdraw_pending_followup("s", "withdrawn", expected_revision=revision, revision_id=revision)
+        claimed = store.claim_pending_followup("s")
+        assert claimed is not None and claimed[0] == "claimed"
+        assert store.cancel_pending_continuations("s", "core") == 1
+        assert store.cancel_pending_continuations("s", "core") == 0
+        events = store.events("s")
+        receipts = [event for event in events if event.event_type == "core.followup_cancelled"]
+        assert len(receipts) == 1 and receipts[0].payload["prompt"] == "cancelled"
+        assert store.recent_user_prompts("s", until_sequence=events[-1].sequence) == ("cancelled",)
+
+
+def test_cancel_followup_receipt_joins_existing_store_transaction_on_signal_reentry(tmp_path: Path) -> None:
+    import pytest
+
+    from voidcode.core.storage.store import SqliteStore
+
+    with SqliteStore(tmp_path / "voidcode.db") as store:
+        workspace = str(tmp_path)
+        revision = store.put_revision({})
+        store.record_workspace_revision(workspace, revision)
+        store.create_session("s", workspace, revision)
+        store.enqueue_user_followup("cid", "s", "r", revision, {"prompt": "keep", "root_action_budget": None}, root_id="root")
+        with pytest.raises(RuntimeError, match="rollback"), store._lock, store._atomic():
+            assert store.cancel_pending_continuations("s", "core") == 1
+            raise RuntimeError("rollback")
+        assert store.continuation_status("cid") == "pending"
+        assert not any(event.event_type == "core.followup_cancelled" for event in store.events("s"))
+        assert store.cancel_pending_continuations("s", "core") == 1
+        assert sum(event.event_type == "core.followup_cancelled" for event in store.events("s")) == 1

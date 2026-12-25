@@ -252,7 +252,8 @@ class Core(
         return self._governance.revoke_approval_policy(session_id, rule_id)
 
     def cancel_pending_continuations(self, session_id: str, reason: str) -> None:
-        self.store.cancel_pending_continuations(session_id, reason)
+        if self.store.cancel_pending_continuations(session_id, reason):
+            self.notify_commit()
 
     def artifact_page(self, digest: str, offset: int, limit: int) -> ArtifactPage:
         return self._projection.page(digest, offset, limit)

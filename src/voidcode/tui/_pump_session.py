@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from . import catalog
@@ -17,6 +18,7 @@ from .events import (
     ArtifactOpenEvent,
     ArtifactPageEvent,
     ArtifactTransmittedEvent,
+    CancelledFollowupRecallEvent,
     ClipboardImageEvent,
     CopySnippetsFailedEvent,
     CopySnippetsLoadedEvent,
@@ -83,13 +85,36 @@ def _handle_followup_failed(app: CoreTuiApp, frame: FollowupFailedEvent, rows: l
 
 
 def _handle_followups_loaded(app: CoreTuiApp, frame: FollowupsLoadedEvent, _rows: list[str]) -> None:
-    app.state.working.queued_followups = frame.followups
+    cancelled_ids = {item.continuation_id for item in app.state.cancelled_followups.get(app.state.session_id, ())}
+    app.state.working.queued_followups = tuple(item for item in frame.followups if item.continuation_id not in cancelled_ids)
 
 
 def _handle_followups_load_failed(app: CoreTuiApp, frame: FollowupsLoadFailedEvent, rows: list[str]) -> None:
     rows.extend(prefixed_rows("Warning: queued follow-ups:", frame.error, app.styles, slot="warning"))
     if not app.status_line:
         app.status_line = "Warning: could not load queued follow-ups"
+
+
+def _handle_cancelled_followup_recalled(app: CoreTuiApp, frame: CancelledFollowupRecallEvent, rows: list[str]) -> None:
+    app.state.working.followup_withdrawing = False
+    if frame.error is not None:
+        message = f"Could not recall cancelled follow-up: {safe(frame.error)} · original receipt retained"
+        rows.append(app.styles.fg("warning", message))
+        app.status_line = message
+        return
+    if app.composer.has_recoverable_draft or len(app.state.pending_images) or app.state.attachment_path is not None:
+        app.status_line = "Current draft kept · cancelled follow-up still available to recall"
+        return
+    records = app.state.cancelled_followups.get(app.state.session_id, ())
+    if not any(item.continuation_id == frame.followup.continuation_id and not item.recalled for item in records):
+        return
+    app.composer.set_text(frame.followup.prompt)
+    for image in frame.images:
+        app.state.pending_images.add(image)
+    app.state.cancelled_followups[app.state.session_id] = tuple(
+        replace(item, recalled=True) if item.continuation_id == frame.followup.continuation_id else item for item in records
+    )
+    app.status_line = "Cancelled follow-up recalled" + (f" with {len(frame.images)} image(s)" if frame.images else "") + " · Enter to send"
 
 
 def _handle_followup_withdrawn(app: CoreTuiApp, frame: FollowupWithdrawnEvent, _rows: list[str]) -> None:
