@@ -17,22 +17,44 @@ from ..sdk.maintenance import LocalScratchGarbage
 LOCAL_DIRECTORY: Final = "local"
 
 
+def _owned_directory_info(path: Path, *, label: str) -> os.stat_result | None:
+    """Inspect a single directory entry without resolving links or junctions."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or path.is_junction():
+        raise OSError(f"{label} must be a regular directory: {path}")
+    return info
+
+
+def _ensure_owned_directory(path: Path, *, label: str, parents: bool = False) -> None:
+    """Create private scratch without chmod'ing a followed destination."""
+    if _owned_directory_info(path, label=label) is None:
+        path.mkdir(mode=0o700, parents=parents, exist_ok=True)
+    if _owned_directory_info(path, label=label) is None:
+        raise OSError(f"{label} is unavailable: {path}")
+
+
 def session_local_dir(local_root: Path, session_id: str, *, create: bool = False) -> Path:
-    """Resolve ``local_root/<session_id>`` with strict single-segment containment."""
+    """Return only the actual directory owned by this session under the selected state root."""
     sid = validated_session_id(session_id)
-    root = local_root.resolve()
-    target = (root / sid).resolve()
-    if target.parent != root:
-        raise ValueError(f"session local directory escapes root: {session_id!r}")
+    # The state location may itself be explicitly relocated, but neither the
+    # core-owned scratch root nor a session child may redirect elsewhere.
+    root = local_root.parent.resolve() / local_root.name
+    target = root / sid
+    _owned_directory_info(root, label="local scratch root")
+    _owned_directory_info(target, label="session scratch directory")
     if create:
-        root_existed = root.exists()
-        root.mkdir(parents=True, exist_ok=True)
-        if not root_existed:
-            os.chmod(root, 0o700)
-        target_existed = target.exists()
-        target.mkdir(parents=True, exist_ok=True)
-        if not target_existed:
-            os.chmod(target, 0o700)
+        _ensure_owned_directory(root, label="local scratch root", parents=True)
+        _ensure_owned_directory(target, label="session scratch directory")
+        # Recheck both before returning a newly created path. Directory
+        # identity may be changed by a non-cooperating filesystem process.
+        if (
+            _owned_directory_info(root, label="local scratch root") is None
+            or _owned_directory_info(target, label="session scratch directory") is None
+        ):
+            raise OSError(f"session scratch directory is unavailable: {target}")
     return target
 
 
@@ -45,14 +67,27 @@ def copy_session_local_dir(local_root: Path, source_session_id: str, target_sess
     if not entries:
         return
     target = session_local_dir(local_root, target_session_id, create=True)
+    # A fork owns a new scratch directory. Never merge with stale contents
+    # from another scratch lifetime (including a link to an outside file).
+    if any(target.iterdir()):
+        raise FileExistsError(f"fork target scratch directory must be empty: {target}")
     for item in entries:
         dest = target / item.name
-        if item.is_symlink():
+        if item.is_symlink() or item.is_junction():
             continue
         if item.is_dir():
-            shutil.copytree(item, dest, symlinks=False, ignore=lambda _dir, names: [n for n in names if (Path(_dir) / n).is_symlink()])
+            shutil.copytree(
+                item,
+                dest,
+                symlinks=False,
+                ignore=lambda _dir, names: [n for n in names if (Path(_dir) / n).is_symlink() or (Path(_dir) / n).is_junction()],
+            )
         elif item.is_file():
-            shutil.copy2(item, dest)
+            # Exclusive creation also refuses any leaf that appeared since
+            # the empty-directory check, including a dangling symlink.
+            with item.open("rb") as reader, dest.open("xb") as writer:
+                shutil.copyfileobj(reader, writer)
+            shutil.copystat(item, dest)
 
 
 def delete_session_local_dir(local_root: Path, session_id: str) -> None:
@@ -185,20 +220,14 @@ class LocalScratchCleanup:
 def _plan_local_cleanup(local_root: Path, *, selected: Callable[[str], bool], require_owned: bool) -> Generator[LocalScratchCleanup]:
     """Select only the requested directories, pinning the workspace state root."""
     empty = LocalScratchCleanup(local_root, None, None, None, ())
-    try:
-        parent_info = local_root.parent.lstat()
-    except FileNotFoundError:
+    parent_info = _owned_directory_info(local_root.parent, label="local scratch parent")
+    if parent_info is None:
         yield empty
         return
-    if not stat.S_ISDIR(parent_info.st_mode) or local_root.parent.is_junction():
-        raise OSError(f"local scratch parent must be a regular directory: {local_root.parent}")
-    try:
-        root_info = local_root.lstat()
-    except FileNotFoundError:
+    root_info = _owned_directory_info(local_root, label="local scratch root")
+    if root_info is None:
         yield empty
         return
-    if not stat.S_ISDIR(root_info.st_mode) or local_root.is_junction():
-        raise OSError(f"local scratch root must be a regular directory: {local_root}")
 
     def check_entry(name: str, info: os.stat_result, *, junction: bool = False) -> bool:
         if stat.S_ISDIR(info.st_mode) and not junction:

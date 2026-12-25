@@ -326,6 +326,127 @@ def test_gc_does_not_follow_replaced_state_parent(tmp_path: Path, monkeypatch: p
     assert (original / "local" / "orphan").is_dir()
 
 
+@pytest.mark.parametrize("linked_root", [False, True])
+def test_session_local_dir_rejects_links_before_read_create_or_copy(tmp_path: Path, linked_root: bool) -> None:
+    root = tmp_path / "local"
+    if linked_root:
+        target = tmp_path / "external"
+        (target / "s1").mkdir(parents=True)
+        sentinel = target / "s1" / "keep"
+        link = root
+    else:
+        target = root / "s2"
+        target.mkdir(parents=True)
+        sentinel = target / "keep"
+        link = root / "s1"
+    sentinel.write_text("KEEP")
+    _linked_directory(link, target)
+    for create in (False, True):
+        with pytest.raises(OSError, match="must be a regular directory"):
+            session_local_dir(root, "s1", create=create)
+    with pytest.raises(OSError, match="must be a regular directory"):
+        copy_session_local_dir(root, "s1", "new")
+    assert sentinel.read_text() == "KEEP"
+    assert not (root / "new").exists()
+
+
+@pytest.mark.parametrize("destination_kind", ["symlink", "dangling_symlink", "regular"])
+def test_fork_refuses_nonempty_scratch_destination(tmp_path: Path, destination_kind: str) -> None:
+    root = tmp_path / "local"
+    source = session_local_dir(root, "source", create=True)
+    (source / "plan.md").write_text("SOURCE")
+    (source / "other.md").write_text("OTHER")
+    target = session_local_dir(root, "target", create=True)
+    outside = tmp_path / "outside"
+    dest = target / "plan.md"
+    if destination_kind == "regular":
+        dest.write_text("KEEP")
+    else:
+        if destination_kind == "symlink":
+            outside.write_text("KEEP")
+        try:
+            dest.symlink_to(outside)
+        except OSError:
+            pytest.skip("file symlink unavailable")
+    with pytest.raises(FileExistsError, match="fork target scratch directory must be empty"):
+        copy_session_local_dir(root, "source", "target")
+    assert (source / "plan.md").read_text() == "SOURCE"
+    assert not (target / "other.md").exists()
+    if destination_kind == "regular":
+        assert dest.read_text() == "KEEP"
+    else:
+        assert dest.is_symlink()
+        if destination_kind == "symlink":
+            assert outside.read_text() == "KEEP"
+        else:
+            assert not outside.exists()
+
+
+def test_fork_leaf_created_after_empty_check_is_not_followed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "local"
+    source = session_local_dir(root, "source", create=True)
+    (source / "plan.md").write_text("SOURCE")
+    target = session_local_dir(root, "target", create=True)
+    outside = tmp_path / "outside"
+    outside.write_text("KEEP")
+    # Verify symlinks are supported before installing the race hook.
+    probe = target / "probe"
+    try:
+        probe.symlink_to(outside)
+    except OSError:
+        pytest.skip("file symlink unavailable")
+    probe.unlink()
+    real_open = Path.open
+
+    def install_link(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path == source / "plan.md":
+            (target / "plan.md").symlink_to(outside)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", install_link)
+    with pytest.raises(FileExistsError):
+        copy_session_local_dir(root, "source", "target")
+    assert outside.read_text() == "KEEP"
+
+
+def test_scratch_creation_rechecks_directory_after_mkdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "local"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep"
+    sentinel.write_text("KEEP")
+    original_mode = outside.stat().st_mode
+    real_mkdir = Path.mkdir
+
+    def replace_created(path: Path, *args: Any, **kwargs: Any) -> None:
+        real_mkdir(path, *args, **kwargs)
+        if path == root / "s1":
+            path.rmdir()
+            _linked_directory(path, outside)
+
+    monkeypatch.setattr(Path, "mkdir", replace_created)
+    with pytest.raises(OSError, match="session scratch directory must be a regular directory"):
+        session_local_dir(root, "s1", create=True)
+    assert sentinel.read_text() == "KEEP" and outside.stat().st_mode == original_mode
+
+
+def test_scratch_missing_read_and_nondirectory_refusal(tmp_path: Path) -> None:
+    root = tmp_path / "local"
+    assert session_local_dir(root, "missing") == root / "missing"
+    assert not root.exists()
+    root.write_text("NOT DIRECTORY")
+    with pytest.raises(OSError, match="local scratch root must be a regular directory"):
+        session_local_dir(root, "missing", create=True)
+    assert root.read_text() == "NOT DIRECTORY"
+    root.unlink()
+    root.mkdir()
+    (root / "missing").write_text("NOT DIRECTORY")
+    with pytest.raises(OSError, match="session scratch directory must be a regular directory"):
+        session_local_dir(root, "missing", create=False)
+    assert (root / "missing").read_text() == "NOT DIRECTORY"
+
+
 @pytest.mark.parametrize("missing_flag", ["O_DIRECTORY", "O_NOFOLLOW"])
 def test_gc_missing_platform_flag_refuses_destructive_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing_flag: str) -> None:
     root = tmp_path / "local"
