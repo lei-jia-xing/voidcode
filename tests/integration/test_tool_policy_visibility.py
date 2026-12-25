@@ -27,7 +27,7 @@ def _source(root: Path) -> Path:
     (root / "__init__.py").write_text(
         f"""
 from pydantic import Field
-from voidcode.sdk import Arguments, PydanticTool, TextOutput, ToolDefinition, ToolSuccess
+from voidcode.sdk import Arguments, TextOutput, ToolSuccess, tool
 from voidcode.sdk.hooks import ToolPolicyAsk, ToolPolicyAllow
 from voidcode.sdk.plugin import Plugin, strict_plugin_config
 from voidcode.sdk.tools import ToolEffect, Change
@@ -35,12 +35,10 @@ from voidcode.sdk.tools import ToolEffect, Change
 class NoteArgs(Arguments):
     content: str = Field(min_length=1)
 
-class Note(PydanticTool[NoteArgs]):
-    args_model = NoteArgs
-    definition = ToolDefinition(name="sdk_note", description="Write a reviewed synthetic note", effects=frozenset({{ToolEffect.WRITE}}))
-    def invoke_args(self, args, *, context, services):
-        (context.workspace / "sdk-note.txt").write_text(args.content)
-        return ToolSuccess("sdk_note", output=TextOutput("SDK-NOTE-WRITTEN"), changes=(Change("sdk-note.txt", "create"),))
+@tool(name="sdk_note", description="Write a reviewed synthetic note", args=NoteArgs, effects={{ToolEffect.WRITE}})
+def note(args, *, context, services):
+    (context.workspace / "sdk-note.txt").write_text(args.content)
+    return ToolSuccess("sdk_note", output=TextOutput("SDK-NOTE-WRITTEN"), changes=(Change("sdk-note.txt", "create"),))
 
 def policy(intent, context, services):
     if intent.phase == "resume":
@@ -49,7 +47,7 @@ def policy(intent, context, services):
 
 def create_plugin(config):
     strict_plugin_config(config, {_OWNER!r})
-    return Plugin(tools=(Note(),), tool_policy=policy, tool_policy_match=("sdk_note",))
+    return Plugin(tools=(note,), tool_policy=policy, tool_policy_match=("sdk_note",))
 """,
         encoding="utf-8",
     )

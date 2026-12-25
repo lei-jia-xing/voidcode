@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from typing import ClassVar
 
 from pydantic import Field
 
@@ -15,14 +14,13 @@ from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
     ApprovalPreviewSpec,
     Change,
-    PydanticTool,
     TextOutput,
-    ToolDefinition,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
     clip_utf8_bytes,
+    tool,
 )
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
@@ -198,122 +196,118 @@ _EDIT_MANUAL = (
 )
 
 
-class EditTool(PydanticTool[_EditArgs]):
-    args_model = _EditArgs
+@tool(
+    args=_EditArgs,
+    name="edit",
+    icon=Icon(glyph="✎"),
+    description="Replace exact text in a workspace or local:// file.",
+    manual=_EDIT_MANUAL,
+    effects=frozenset({ToolEffect.WRITE}),
+    path_argument_keys=("path",),
+    supports_local_uris=True,
+    approval_preview=ApprovalPreviewSpec(
+        path_key="path",
+        before_key="oldString",
+        after_key="newString",
+    ),
+)
+@expected_failures(tool_name="edit")
+def edit(
+    args: _EditArgs,
+    *,
+    context: ToolContext,
+    services: PluginServices,
+) -> ToolResult:
+    workspace = context.require_workspace()
+    path_value = args.path
+    enforce_content_bound(len(args.newString.encode("utf-8")), tool_name=edit.definition.name)
 
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="edit",
-        icon=Icon(glyph="✎"),
-        description="Replace exact text in a workspace or local:// file.",
-        manual=_EDIT_MANUAL,
-        effects=frozenset({ToolEffect.WRITE}),
-        path_argument_keys=("path",),
-        supports_local_uris=True,
-        approval_preview=ApprovalPreviewSpec(
-            path_key="path",
-            before_key="oldString",
-            after_key="newString",
+    try:
+        is_local = parse_local_relative(path_value) is not None
+        local_root = services.session_local_dir(create=False) if is_local else None
+        candidate, display_path, is_local = resolve_target_path(
+            workspace,
+            path_value,
+            local_root=local_root,
+            allow_outside_workspace=False,
+        )
+    except PathEscapesWorkspaceError:
+        return outside_workspace_failure(edit.definition.name, path_value)
+    except (OSError, ValueError) as exc:
+        return invalid_path_failure(edit.definition.name, path_value, detail=str(exc))
+    if literal_target_path(workspace, path_value, local_root=local_root).is_symlink():
+        raise_symlink_target(edit.definition.name, path_value)
+    if not candidate.exists():
+        raise_tool_diagnostic(
+            message=f"edit target does not exist: {path_value}",
+            error_kind="tool_input_mismatch",
+            reason="target_not_found",
+            retry_guidance="Retry with an existing workspace file path.",
+            details={"path": display_path},
+        )
+    if not candidate.is_file():
+        raise_tool_diagnostic(
+            message=f"edit target is not a file: {path_value}",
+            error_kind="tool_input_mismatch",
+            reason="not_a_regular_file",
+            retry_guidance="Retry with a regular file path.",
+            details={"path": display_path},
+        )
+
+    state = load_text_state(candidate, display_path, tool_name=edit.definition.name)
+    ending = uniform_line_ending(state.text, display_path=display_path, tool_name=edit.definition.name)
+
+    if context.abort_signal is not None and context.abort_signal.cancelled:
+        return ToolFailure(
+            edit.definition.name,
+            error="edit cancelled before committing file",
+            execution=CONFIRMED_CANCELLED_STOP,
+        )
+
+    next_content, match_count = _replace(
+        normalize_line_endings(state.text),
+        normalize_line_endings(args.oldString),
+        normalize_line_endings(args.newString),
+        replace_all=args.replaceAll,
+    )
+
+    final_text = encode_line_endings(next_content, ending)
+    final_bytes = final_text.encode("utf-8")
+    final_disk_hash = hashlib.sha256(final_bytes).hexdigest()
+    diff, additions, deletions = summarize_diff(
+        path=display_path,
+        before=state.text,
+        after=final_text,
+    )
+    # Prepare the complete result before the single commit.
+    if context.abort_signal is not None and context.abort_signal.cancelled:
+        return ToolFailure(
+            edit.definition.name,
+            error="edit cancelled before committing file",
+            execution=CONFIRMED_CANCELLED_STOP,
+        )
+    replace_file(candidate, final_bytes, expected_content=state.raw)
+
+    content = "Edit applied successfully."
+    if match_count > 1:
+        content += f" ({match_count} occurrences replaced)"
+    content += f"\nSHA-256 content hash: {final_disk_hash}"
+    if diff:
+        content += f"\n{clip_diff_text(diff)}"
+
+    return ToolSuccess(
+        edit.definition.name,
+        output=TextOutput(content, presentation=""),
+        changes=(Change(display_path, content_hash=final_disk_hash, scratch=is_local),),
+        body=EditResultBody(
+            path=display_path,
+            additions=additions,
+            deletions=deletions,
+            match_count=match_count,
+            diff=diff,
+            content_hash=final_disk_hash,
         ),
     )
 
-    @expected_failures
-    def invoke_args(
-        self,
-        args: _EditArgs,
-        *,
-        context: ToolContext,
-        services: PluginServices,
-    ) -> ToolResult:
-        workspace = context.require_workspace()
-        path_value = args.path
-        enforce_content_bound(len(args.newString.encode("utf-8")), tool_name=self.definition.name)
 
-        try:
-            is_local = parse_local_relative(path_value) is not None
-            local_root = services.session_local_dir(create=False) if is_local else None
-            candidate, display_path, is_local = resolve_target_path(
-                workspace,
-                path_value,
-                local_root=local_root,
-                allow_outside_workspace=False,
-            )
-        except PathEscapesWorkspaceError:
-            return outside_workspace_failure(self.definition.name, path_value)
-        except (OSError, ValueError) as exc:
-            return invalid_path_failure(self.definition.name, path_value, detail=str(exc))
-        if literal_target_path(workspace, path_value, local_root=local_root).is_symlink():
-            raise_symlink_target(self.definition.name, path_value)
-        if not candidate.exists():
-            raise_tool_diagnostic(
-                message=f"edit target does not exist: {path_value}",
-                error_kind="tool_input_mismatch",
-                reason="target_not_found",
-                retry_guidance="Retry with an existing workspace file path.",
-                details={"path": display_path},
-            )
-        if not candidate.is_file():
-            raise_tool_diagnostic(
-                message=f"edit target is not a file: {path_value}",
-                error_kind="tool_input_mismatch",
-                reason="not_a_regular_file",
-                retry_guidance="Retry with a regular file path.",
-                details={"path": display_path},
-            )
-
-        state = load_text_state(candidate, display_path, tool_name=self.definition.name)
-        ending = uniform_line_ending(state.text, display_path=display_path, tool_name=self.definition.name)
-
-        if context.abort_signal is not None and context.abort_signal.cancelled:
-            return ToolFailure(
-                self.definition.name,
-                error="edit cancelled before committing file",
-                execution=CONFIRMED_CANCELLED_STOP,
-            )
-
-        next_content, match_count = _replace(
-            normalize_line_endings(state.text),
-            normalize_line_endings(args.oldString),
-            normalize_line_endings(args.newString),
-            replace_all=args.replaceAll,
-        )
-
-        final_text = encode_line_endings(next_content, ending)
-        final_bytes = final_text.encode("utf-8")
-        final_disk_hash = hashlib.sha256(final_bytes).hexdigest()
-        diff, additions, deletions = summarize_diff(
-            path=display_path,
-            before=state.text,
-            after=final_text,
-        )
-        # Prepare the complete result before the single commit.
-        if context.abort_signal is not None and context.abort_signal.cancelled:
-            return ToolFailure(
-                self.definition.name,
-                error="edit cancelled before committing file",
-                execution=CONFIRMED_CANCELLED_STOP,
-            )
-        replace_file(candidate, final_bytes, expected_content=state.raw)
-
-        content = "Edit applied successfully."
-        if match_count > 1:
-            content += f" ({match_count} occurrences replaced)"
-        content += f"\nSHA-256 content hash: {final_disk_hash}"
-        if diff:
-            content += f"\n{clip_diff_text(diff)}"
-
-        return ToolSuccess(
-            self.definition.name,
-            output=TextOutput(content, presentation=""),
-            changes=(Change(display_path, content_hash=final_disk_hash, scratch=is_local),),
-            body=EditResultBody(
-                path=display_path,
-                additions=additions,
-                deletions=deletions,
-                match_count=match_count,
-                diff=diff,
-                content_hash=final_disk_hash,
-            ),
-        )
-
-
-__all__ = ["EditResultBody", "EditTool", "summarize_diff"]
+__all__ = ["EditResultBody", "edit", "summarize_diff"]

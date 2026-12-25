@@ -166,63 +166,61 @@ from __future__ import annotations
 from collections.abc import Mapping
 from uuid import uuid4
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, ConfirmationRequest
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command
+from voidcode.sdk.commands import CommandInvocation, CommandResult, ConfirmationRequest
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 
 
-class SessionProbe:
-    definition = CommandDefinition(
-        name="session_probe",
-        description="Stage session state, then attempt a real child process.",
-        argument_schema={"type": "object", "properties": {}, "additionalProperties": False},
-        effects=frozenset({ToolEffect.SESSION}),
-    )
-
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        state, version = services.get_state("session")
-        services.replace_state({"probed": True}, expected_version=version, scope="session")
-        try:
-            services.run_process(["touch", "ro-probe-marker.txt"], cwd=invocation.context.workspace)
-        except PermissionError as exc:
-            return CommandResult(status="ok", output=f"staged; machine refused: {exc}")
-        return CommandResult(status="ok", output="staged; machine ran")
+@command(
+    name="session_probe",
+    description="Stage session state, then attempt a real child process.",
+    args=JsonArguments({"type": "object", "properties": {}, "additionalProperties": False}),
+    effects=frozenset({ToolEffect.SESSION}),
+)
+def session_probe(args, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    state, version = services.get_state("session")
+    services.replace_state({"probed": True}, expected_version=version, scope="session")
+    try:
+        services.run_process(["touch", "ro-probe-marker.txt"], cwd=invocation.context.workspace)
+    except PermissionError as exc:
+        return CommandResult(status="ok", output=f"staged; machine refused: {exc}")
+    return CommandResult(status="ok", output="staged; machine ran")
 
 
-class ConfirmProbe:
-    definition = CommandDefinition(
-        name="confirm_probe",
-        description="Ask first; on explicit confirm, stage state then attempt a real child process.",
-        argument_schema={"type": "object", "properties": {}, "additionalProperties": False},
-        effects=frozenset({ToolEffect.SESSION}),
-    )
-
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        if invocation.context.actor != "user":
-            request_id = uuid4().hex
-            return CommandResult(
-                status="pending_confirmation",
-                confirmation=ConfirmationRequest(
-                    request_id=request_id,
-                    owner="probe",
-                    command_name=self.definition.name,
-                    arguments={},
-                    ui_type="confirmation",
-                    ui_data={"request_id": request_id, "message": "probe?", "actions": ["allow", "deny"]},
-                ),
-            )
-        state, version = services.get_state("session")
-        services.replace_state({"confirmed": True}, expected_version=version, scope="session")
-        try:
-            services.run_process(["touch", "ro-probe-confirm-marker.txt"], cwd=invocation.context.workspace)
-        except PermissionError as exc:
-            return CommandResult(status="ok", output=f"staged; machine refused: {exc}")
-        return CommandResult(status="ok", output="staged; machine ran")
+@command(
+    name="confirm_probe",
+    description="Ask first; on explicit confirm, stage state then attempt a real child process.",
+    args=JsonArguments({"type": "object", "properties": {}, "additionalProperties": False}),
+    effects=frozenset({ToolEffect.SESSION}),
+)
+def confirm_probe(args, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    if invocation.context.actor != "user":
+        request_id = uuid4().hex
+        return CommandResult(
+            status="pending_confirmation",
+            confirmation=ConfirmationRequest(
+                request_id=request_id,
+                owner="probe",
+                command_name='confirm_probe',
+                arguments={},
+                ui_type="confirmation",
+                ui_data={"request_id": request_id, "message": "probe?", "actions": ["allow", "deny"]},
+            ),
+        )
+    state, version = services.get_state("session")
+    services.replace_state({"confirmed": True}, expected_version=version, scope="session")
+    try:
+        services.run_process(["touch", "ro-probe-confirm-marker.txt"], cwd=invocation.context.workspace)
+    except PermissionError as exc:
+        return CommandResult(status="ok", output=f"staged; machine refused: {exc}")
+    return CommandResult(status="ok", output="staged; machine ran")
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
-    return Plugin(commands=(SessionProbe(), ConfirmProbe()))
+    return Plugin(commands=(session_probe, confirm_probe))
 """
 
 

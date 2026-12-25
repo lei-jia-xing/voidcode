@@ -12,16 +12,18 @@ import pytest
 from tests.fixtures.core_factory import loopback_server, open_core_for_test
 from tests.fixtures.fake_services import FakeServices
 from tests.provider_loopback import openai_response
+from voidcode.capabilities.files import find_queries
 from voidcode.capabilities.files.find_queries import FIND_GREP, FIND_READ
-from voidcode.capabilities.files.grep_tool import GrepTool
-from voidcode.capabilities.files.read_tool import ReadResultBody, ReadTool
+from voidcode.capabilities.files.grep_tool import grep as GREP_TOOL
+from voidcode.capabilities.files.read_tool import ReadResultBody
+from voidcode.capabilities.files.read_tool import read as READ_TOOL
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core
 from voidcode.plugins.files import create_plugin as create_files_plugin
 from voidcode.plugins.find import create_plugin
 from voidcode.plugins.find.judge import _STRUCTURED_QUERY_SUFFIX
 from voidcode.plugins.find.models import _MAX_MODEL_QUERY_PROMPT_BYTES, FindArgs, FindResultBody
-from voidcode.plugins.find.tool import FindTool
+from voidcode.plugins.find.tool import find as FIND_TOOL
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import PluginQueryCaller
 from voidcode.sdk.provider import ProviderAbortSignal, ProviderErrorKind, ProviderExecutionError
@@ -124,7 +126,7 @@ def _invoke_raw(
 ) -> ToolResult:
     services.workspace_root = root
     services.query = query or _files_query(root, services)
-    return FindTool().invoke(
+    return FIND_TOOL.invoke(
         ToolCall(tool_name="find", arguments=dict(arguments), tool_call_id="find-call"),
         context=_context(root),
         services=services,
@@ -154,7 +156,7 @@ def _scripted(verdicts: list[dict[str, object]]) -> StructuredModelResult:
 
 
 def _read_text(root: Path, path: str, *, offset: int, limit: int) -> str:
-    result = ReadTool().invoke(
+    result = READ_TOOL.invoke(
         ToolCall(tool_name="read", arguments={"path": path, "offset": offset, "limit": limit}),
         context=_context(root),
         services=FakeServices(),
@@ -193,8 +195,8 @@ def test_nested_tools_stay_read_only() -> None:
     # defensible only while both tools are READ-effect. If either ever gains a
     # non-read effect, the query composition must be re-examined — do not
     # "fix" this test by deleting it.
-    assert GrepTool.definition.effects == frozenset({ToolEffect.READ})
-    assert ReadTool.definition.effects == frozenset({ToolEffect.READ})
+    assert GREP_TOOL.definition.effects == frozenset({ToolEffect.READ})
+    assert READ_TOOL.definition.effects == frozenset({ToolEffect.READ})
 
 
 def test_plugin_factory_exposes_find_tool() -> None:
@@ -203,9 +205,9 @@ def test_plugin_factory_exposes_find_tool() -> None:
 
 
 def test_find_declares_network_effect_and_never_replays() -> None:
-    effects = FindTool.definition.effects
+    effects = FIND_TOOL.definition.effects
     assert effects == frozenset({ToolEffect.READ, ToolEffect.NETWORK})
-    assert FindTool.definition.effective_replay_policy == "never"
+    assert FIND_TOOL.definition.effective_replay_policy == "never"
     # Network is not an external mutation: approval/read-only behavior is unchanged.
     assert has_external_mutations(effects) is False
     assert denied_under_restriction(effects) is False
@@ -229,8 +231,8 @@ def test_files_query_unavailable_is_typed_and_does_not_read_directly(tmp_path: P
         _ = args, kwargs
         raise AssertionError("find must not instantiate files tools directly")
 
-    monkeypatch.setattr(GrepTool, "search_workspace_files", direct_read)
-    monkeypatch.setattr(ReadTool, "read_workspace_file", direct_read)
+    monkeypatch.setattr(find_queries, "search_workspace_files", direct_read)
+    monkeypatch.setattr(find_queries, "read_workspace_file", direct_read)
     result = _invoke_raw(root, services, {"query": "applies discount at checkout"}, query=unavailable)
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None
@@ -416,7 +418,7 @@ def test_cancelled_provider_turn_reports_confirmed_stop(tmp_path: Path) -> None:
     services.abort = abort
     services.workspace_root = root
     services.query = _files_query(root, services)
-    result = FindTool().invoke(
+    result = FIND_TOOL.invoke(
         ToolCall(tool_name="find", arguments={"query": "applies discount at checkout"}, tool_call_id="find-call"),
         context=_context(root, abort_signal=abort),
         services=services,
@@ -659,18 +661,18 @@ def test_prescreen_tolerates_one_keyword_diagnostic_and_continues(tmp_path: Path
     )
     from voidcode.sdk.tools import ToolDiagnostics
 
-    search = GrepTool.search_workspace_files
+    search = find_queries.search_workspace_files
 
-    def selective_search(self, args, *, context):
+    def selective_search(args, *, context):
         if args.pattern == "quirkblurb":
             return ToolFailure(
                 "grep",
                 "forced prescreen failure",
                 diagnostics=ToolDiagnostics(kind="tool_execution_error", details={"reason": "forced_prescreen_failure"}),
             )
-        return search(self, args, context=context)
+        return search(args, context=context)
 
-    monkeypatch.setattr(GrepTool, "search_workspace_files", selective_search)
+    monkeypatch.setattr(find_queries, "search_workspace_files", selective_search)
     body = _invoke(root, services, {"query": "quirkblurb discount"})
     assert body.status == "ok"
     assert [location.path for location in body.locations] == ["discounts.py"]
@@ -796,15 +798,15 @@ def test_literal_and_fallback_are_case_sensitive(tmp_path: Path) -> None:
 def test_fallback_reports_matches_that_could_not_be_read(tmp_path: Path, monkeypatch) -> None:
     root = _tree(tmp_path / "workspace")
 
-    def unreadable(self, args, *, context, artifacts):
-        _ = self, args, context, artifacts
+    def unreadable(args, *, context, artifacts):
+        _ = args, context, artifacts
         return ToolFailure(
             "read",
             "forced unreadable evidence",
             diagnostics=ToolDiagnostics(kind="tool_execution_error", details={"reason": "unreadable"}),
         )
 
-    monkeypatch.setattr(ReadTool, "read_workspace_file", unreadable)
+    monkeypatch.setattr(find_queries, "read_workspace_file", unreadable)
     body = _invoke(root, FakeServices(model_error=AssertionError("fallback must not call the model")), {"query": "the and or"})
     assert body.status == "no_hit"
     assert body.locations == ()

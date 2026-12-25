@@ -4,7 +4,7 @@ from pathlib import Path
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.lsp.contracts import ResolvedLspServerConfig
-from voidcode.plugins.lsp.inventory import LspInventoryCommand
+from voidcode.plugins.lsp.inventory import create_lsp_inventory_command
 from voidcode.plugins.lsp.lsp_manager import DisabledLspManager
 from voidcode.plugins.lsp.manager_state import LspConfigState, LspManagerState, LspServerState
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult
@@ -44,7 +44,7 @@ def _presentation(result: CommandResult) -> CommandPresentation:
 
 def test_lsp_selector_retains_failure_and_configuration(tmp_path: Path) -> None:
     manager = _InventoryManager()
-    command = LspInventoryCommand(manager)
+    command = create_lsp_inventory_command(manager)
     services = FakeServices()
     context = ToolContext(workspace=tmp_path, session_id="session", run_id="run", invocation_id="inv", revision_id="rev", actor="client")
     listed = command.invoke(CommandInvocation(context=context, name="lsp"), services)

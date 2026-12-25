@@ -4,9 +4,9 @@ from collections.abc import Mapping
 
 from voidcode.sdk.plugin import Plugin, strict_plugin_config
 
-from .user_shell_plugin import ShellCommand
+from .user_shell_plugin import shell_command
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     strict_plugin_config(config, "user_shell")
-    return Plugin(commands=(ShellCommand(),))
+    return Plugin(commands=(shell_command,))

@@ -15,7 +15,7 @@ from voidcode.plugins.subagents.state import (
     ChildRecord,
     DelegationState,
 )
-from voidcode.plugins.subagents.task_tool import TaskTool
+from voidcode.plugins.subagents.task_tool import task_tool
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.tools import ToolCall
 
@@ -83,7 +83,7 @@ def test_task_reads_one_real_fact_identically(tmp_path: Path) -> None:
         actor="model",
         logical_turn="turn-1",
     )
-    task_result = TaskTool().invoke(
+    task_result = task_tool.invoke(
         ToolCall(tool_name="task", arguments={"operation": "output", "task_id": child_id}, tool_call_id="call-1"),
         context=task_context,
         services=task_services,

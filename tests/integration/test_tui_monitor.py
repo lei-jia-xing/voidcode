@@ -47,31 +47,29 @@ def _write_config(workspace: Path, server: OpenAILoopbackServer, *, subagents: b
 
 
 _LIVEMON_FIXTURE = """
-from voidcode.sdk.commands import CommandDefinition, CommandResult
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command, CommandResult
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import ToolEffect
 
 _SCHEMA = {"type": "object", "properties": {"marker": {"type": "string"}}, "additionalProperties": False}
 
 
-class SpawnOne:
-    def __init__(self, command_id: str) -> None:
-        self.definition = CommandDefinition(
-            name=command_id,
-            description="Spawn one child of the invoking session for monitor smoke.",
-            argument_schema=_SCHEMA,
-            effects=frozenset({ToolEffect.SPAWN}),
-            busy_gate=False,
-        )
-
-    def invoke(self, invocation, services):
-        marker = str(invocation.arguments.get("marker", "LIVE"))
-        child = services.spawn_child(f"smoke work {marker}", label=f"{marker}-label")
-        return CommandResult(status="ok", output=child, data={"child": child})
+def spawn_one(args, *, invocation, services):
+    marker = str(invocation.arguments.get("marker", "LIVE"))
+    child = services.spawn_child(f"smoke work {marker}", label=f"{marker}-label")
+    return CommandResult(status="ok", output=child, data={"child": child})
 
 
 def create_plugin(config):
-    return Plugin(commands=(SpawnOne(str(config.get("command_id", "livemon.spawn_one"))),))
+    registered = command(
+        name=str(config.get("command_id", "livemon.spawn_one")),
+        description="Spawn one child of the invoking session for monitor smoke.",
+        args=JsonArguments(_SCHEMA),
+        effects=frozenset({ToolEffect.SPAWN}),
+        busy_gate=False,
+    )(spawn_one)
+    return Plugin(commands=(registered,))
 """
 
 

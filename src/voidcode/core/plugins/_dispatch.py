@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import jsonschema
 
-from voidcode.sdk.commands import CommandInput, CommandInvocation, CommandPresentation, CommandResult
+from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult
 from voidcode.sdk.invocation import ToolContext, ToolProgress
 from voidcode.sdk.json_values import json_wire_object, own_json_object
 from voidcode.sdk.plugin import PluginQueryCaller
@@ -390,7 +390,7 @@ class PluginDispatch(PluginLeases):
         if entry is None:
             raise ValueError(f"Command {name} has no interactive input")
         command, owner = entry
-        if not isinstance(command, CommandInput):
+        if command.prepare_input is None:
             raise ValueError(f"Command {name} has no interactive input")
         args = own_json_object(arguments or {})
         prep_validator = self._command_prep_validators.get(name)

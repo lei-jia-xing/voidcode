@@ -33,7 +33,7 @@ from .background_state import (
 from .background_state import (
     prepare_exec_deactivation as prepare_exec_deactivation,
 )
-from .background_tool import BackgroundProcessTool as BackgroundProcessTool
+from .background_tool import create_background_process_tool as create_background_process_tool
 
 __all__ = [
     "BackgroundProcessExternalBody",
@@ -44,5 +44,5 @@ __all__ = [
     "BackgroundProcessStartBody",
     "BackgroundProcessStopBody",
     "BackgroundProcessWaitBody",
-    "BackgroundProcessTool",
+    "create_background_process_tool",
 ]

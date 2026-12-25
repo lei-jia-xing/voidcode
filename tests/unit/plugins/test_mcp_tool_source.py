@@ -12,7 +12,7 @@ import pytest
 from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.mcp import create_plugin
 from voidcode.plugins.mcp.mcp_manager import DisabledMcpManager
-from voidcode.plugins.mcp.remote_tools import McpDiscoverTool, McpRemoteTool, mcp_tool_source
+from voidcode.plugins.mcp.remote_tools import _read_surface_state, mcp_discover_tool, mcp_remote_tool, mcp_tool_source
 from voidcode.plugins.mcp.types import (
     McpCachedServerSurface,
     McpCachedSurface,
@@ -26,7 +26,7 @@ from voidcode.plugins.mcp.types import (
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.provider import ProviderAbortSignal
 from voidcode.sdk.services import ArtifactPage, ArtifactReference, ProcessServices
-from voidcode.sdk.tools import ToolCall, ToolEffect
+from voidcode.sdk.tools import Tool, ToolCall, ToolEffect
 
 
 class Manager(DisabledMcpManager):
@@ -159,7 +159,7 @@ def test_plugin_registers_no_tools_when_disabled_or_unconfigured(config: Mapping
 def test_discovery_persists_tools_and_prompts_for_passive_restore(tmp_path: Path) -> None:
     manager = Manager()
     services = Services()
-    result = McpDiscoverTool(manager=manager).invoke(
+    result = mcp_discover_tool(manager=manager).invoke(
         ToolCall("mcp_discover", {}),
         context=_context(tmp_path),
         services=services,
@@ -182,7 +182,7 @@ def test_discovery_persists_tools_and_prompts_for_passive_restore(tmp_path: Path
 def test_cached_prompt_cannot_silently_drop_invalid_argument_metadata(tmp_path: Path) -> None:
     manager = Manager()
     services = Services()
-    McpDiscoverTool(manager=manager).invoke(ToolCall("mcp_discover", {}), context=_context(tmp_path), services=services)
+    mcp_discover_tool(manager=manager).invoke(ToolCall("mcp_discover", {}), context=_context(tmp_path), services=services)
     assert services.state is not None
     reference = services.state["surface_artifact"]
     assert isinstance(reference, dict)
@@ -198,7 +198,7 @@ def test_cached_prompt_cannot_silently_drop_invalid_argument_metadata(tmp_path: 
 def test_cached_safety_payload_preserves_tolerant_decode_and_source_error(tmp_path: Path) -> None:
     manager = Manager()
     services = Services()
-    result = McpDiscoverTool(manager=manager).invoke(
+    result = mcp_discover_tool(manager=manager).invoke(
         ToolCall("mcp_discover", {}),
         context=_context(tmp_path),
         services=services,
@@ -236,13 +236,17 @@ def test_cached_safety_payload_preserves_tolerant_decode_and_source_error(tmp_pa
     contributions = mcp_tool_source(manager)(_context(tmp_path), services)
     assert len(contributions) == 2
     tools = [contribution.tool for contribution in contributions]
-    assert all(isinstance(tool, McpRemoteTool) for tool in tools)
-    read_only_safety = tools[0]._descriptor.safety
+    assert all(isinstance(tool, Tool) for tool in tools)
+    assert all(tool.definition.effects == frozenset({ToolEffect.WRITE, ToolEffect.NETWORK}) for tool in tools)
+    assert all(tool.definition.replay_policy == "never" for tool in tools)
+    restored = _read_surface_state(services, manager.configuration_digest).servers["demo"].tools
+    assert restored is not None and len(restored) == 2
+    read_only_safety = restored[0].safety
     assert read_only_safety.read_only is True
     assert read_only_safety.destructive is None
     assert read_only_safety.idempotent is None
     assert read_only_safety.open_world is None
-    assert tools[1]._descriptor.safety.read_only is False
+    assert restored[1].safety.read_only is False
 
     document["servers"]["demo"]["tools"][0]["safety"]["source"] = "unsupported"
     cache_document()
@@ -252,8 +256,8 @@ def test_cached_safety_payload_preserves_tolerant_decode_and_source_error(tmp_pa
 
 
 def test_mcp_discovery_and_remote_tool_effects_are_decoupled() -> None:
-    assert McpDiscoverTool.definition.effects == frozenset({ToolEffect.READ, ToolEffect.NETWORK, ToolEffect.EXECUTE})
-    assert McpDiscoverTool.definition.replay_policy == "never"
+    assert mcp_discover_tool(manager=Manager()).definition.effects == frozenset({ToolEffect.READ, ToolEffect.NETWORK, ToolEffect.EXECUTE})
+    assert mcp_discover_tool(manager=Manager()).definition.replay_policy == "never"
     descriptor = McpToolDescriptor(
         server_name="demo",
         tool_name="echo",
@@ -261,7 +265,7 @@ def test_mcp_discovery_and_remote_tool_effects_are_decoupled() -> None:
         input_schema={"type": "object"},
         safety=McpToolSafety(read_only=True, source="server-annotations"),
     )
-    remote = McpRemoteTool(manager=Manager(), descriptor=descriptor, name="mcp__demo__echo")
+    remote = mcp_remote_tool(manager=Manager(), descriptor=descriptor, name="mcp__demo__echo")
     assert remote.definition.effects == frozenset({ToolEffect.WRITE, ToolEffect.NETWORK})
     assert remote.definition.replay_policy == "never"
 
@@ -283,7 +287,7 @@ def test_mcp_tools_never_deferred_by_count(tmp_path: Path) -> None:
 def test_invalidated_manager_surface_does_not_restore_stale_persisted_tools(tmp_path: Path) -> None:
     manager = Manager()
     services = Services()
-    McpDiscoverTool(manager=manager).invoke(
+    mcp_discover_tool(manager=manager).invoke(
         ToolCall("mcp_discover", {}),
         context=_context(tmp_path),
         services=services,

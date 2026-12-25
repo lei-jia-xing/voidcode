@@ -17,16 +17,17 @@ from voidcode.plugins.review.review_plugin import (
     REVIEW_CHILD_LABEL,
     REVIEW_INSPECTION_TOOLS,
     REVIEW_MAX_STEPS,
-    ReviewCommand,
     ReviewPrompt,
     ReviewTarget,
     build_review_prompt,
     resolve_review_target,
+    review_command,
 )
 from voidcode.plugins.review.workspace_review import WorkspaceReviewService, git_status_snapshot
 from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
 from voidcode.sdk.commands import CommandInvocation, CommandResult, SlashEntry
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import BudgetExhaustion, ChildOutcome
 from voidcode.sdk.tools import ToolEffect
 
@@ -54,7 +55,7 @@ def _review(
     arguments: Mapping[str, object],
     visible_tools: Sequence[str] | None = None,
 ) -> CommandResult:
-    return ReviewCommand().invoke(_invocation(workspace, arguments, visible_tools), services)
+    return review_command.invoke(_invocation(workspace, arguments, visible_tools), services)
 
 
 def _digest(text: str) -> str:
@@ -739,7 +740,7 @@ def test_plugin_registers_the_review_command_with_spawn_and_session_effects() ->
     assert definition.busy_gate is True
     assert definition.effects == frozenset({ToolEffect.READ, ToolEffect.SPAWN, ToolEffect.SESSION})
     assert definition.entry == SlashEntry(argument="focus", hint="[focus]")
-    schema = ReviewCommand.args_model.model_json_schema()
+    schema = json_wire_object(review_command.definition.argument_schema)
     assert schema["properties"].keys() == {"focus", "target", "branch", "sha"}
     assert schema["additionalProperties"] is False
 
@@ -1002,7 +1003,7 @@ def test_review_budget_counts_instructions_and_diff_in_utf8(tmp_path: Path, focu
 def test_review_prepares_target_form_without_starting_work(tmp_path: Path) -> None:
     from voidcode.sdk.views import FormViewData, validate_form_submission
 
-    command = ReviewCommand()
+    command = review_command
     presentation = command.prepare_input(_invocation(tmp_path, {}), FakeServices())
     form = FormViewData.from_payload(presentation.data)
     assert form.action == "review"

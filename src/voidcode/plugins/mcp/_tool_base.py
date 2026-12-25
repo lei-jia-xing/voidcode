@@ -15,10 +15,8 @@ from voidcode.sdk.tools import (
     ContentPart,
     OpaqueToolBody,
     OutputBounds,
-    PydanticTool,
     TextOutput,
     TextPart,
-    ToolDefinition,
     ToolEffect,
     ToolFailure,
     ToolResult,
@@ -34,11 +32,11 @@ MCP_READ_EFFECTS = frozenset({ToolEffect.READ, ToolEffect.NETWORK, ToolEffect.EX
 MCP_EFFECTS = frozenset({ToolEffect.WRITE, ToolEffect.NETWORK})
 
 
-class McpProductTool[Args: Arguments](PydanticTool[Args]):
+class McpProductOperation[Args: Arguments]:
     """One explicitly named MCP operation with shared governance/reporting."""
 
     manager: McpManager
-    definition: ClassVar[ToolDefinition]
+    tool_name: ClassVar[str]
 
     def __init__(self, *, manager: McpManager) -> None:
         self.manager = manager
@@ -69,7 +67,7 @@ class McpProductTool[Args: Arguments](PydanticTool[Args]):
             else ConfirmedStop(cancellation_signalled=exc.cancelled)
         )
         return ToolFailure(
-            tool_name=self.definition.name,
+            tool_name=self.tool_name,
             error=str(exc),
             output=TextOutput(text=str(exc)),
             execution=execution,
@@ -82,7 +80,7 @@ class McpProductTool[Args: Arguments](PydanticTool[Args]):
             if key in arguments:
                 payload[key] = arguments[key]
         return ToolFailure(
-            tool_name=self.definition.name,
+            tool_name=self.tool_name,
             error=message,
             output=CompositeOutput(parts=(TextPart(message),), bounds=OutputBounds(partial=True, source=source)),
             execution=UnconfirmedStop(cancellation_signalled=False),
@@ -116,10 +114,10 @@ class McpProductTool[Args: Arguments](PydanticTool[Args]):
         )
         if is_error:
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=self.tool_name,
                 error=error_message,
                 output=output,
                 execution=UnconfirmedStop(cancellation_signalled=False),
                 body=OpaqueToolBody(payload),
             )
-        return ToolSuccess(tool_name=self.definition.name, output=output, body=OpaqueToolBody(payload))
+        return ToolSuccess(tool_name=self.tool_name, output=output, body=OpaqueToolBody(payload))

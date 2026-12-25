@@ -196,7 +196,7 @@ def test_tool_execution_manager_invoke_cancelled_aborts() -> None:
     manager.invoke(
         execution,
         call,
-        EffectiveTool(definition=defn, tool=MagicMock(), owner="plugin-1", target_id="test_tool"),
+        EffectiveTool(definition=defn, tool=MagicMock(definition=defn), owner="plugin-1", target_id="test_tool"),
     )
     host.turn_driver.stop.assert_called_once_with(execution, "user abort", stop_cause="user_stop")
 
@@ -273,6 +273,7 @@ def test_tool_execution_manager_invoke_regular_tool_success() -> None:
     call = ToolCall(tool_name="my_tool", arguments={})
     execution = _make_execution(tool_calls=(call,))
     defn = ToolDefinition(name="my_tool", description="", input_schema={})
+    tool_instance.definition = defn
     snapshot.catalog = tool_catalog(EffectiveTool(defn, tool_instance, "plugin-1", "my_tool"))
 
     # Host commit records intent
@@ -318,9 +319,10 @@ def test_tool_execution_manager_park_suspended_tool_unattended() -> None:
         staged=FrozenStaged(),
     )
 
+    definition = ToolDefinition(name="ask_tool", description="", input_schema={})
     effective = EffectiveTool(
-        definition=ToolDefinition(name="ask_tool", description="", input_schema={}),
-        tool=MagicMock(),
+        definition=definition,
+        tool=MagicMock(definition=definition),
         owner="plugin-1",
         target_id="ask_tool",
     )
@@ -436,6 +438,7 @@ def _cancelled_invocation(
 
     call = ToolCall(tool_name="my_tool", arguments={})
     execution = _make_execution(tool_calls=(call,))
+    tool_instance.definition = definition
     effective = EffectiveTool(definition=definition, tool=tool_instance, owner="plugin-1", target_id="my_tool")
     snapshot.catalog = tool_catalog(effective)
     assert ToolExecutionManager(host).invoke(execution, call, effective) is sentinel

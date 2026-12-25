@@ -5,9 +5,9 @@ from collections.abc import Mapping
 from voidcode.sdk.plugin import Plugin, strict_plugin_config
 
 from .git_reader import GIT_READER
-from .review_plugin import ReviewCommand
+from .review_plugin import review_command
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     strict_plugin_config(config, "review")
-    return Plugin(commands=(ReviewCommand(),), resource_readers=(GIT_READER,))
+    return Plugin(commands=(review_command,), resource_readers=(GIT_READER,))

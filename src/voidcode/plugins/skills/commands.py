@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
-from typing import ClassVar
 
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
+from voidcode.sdk.commands import (
+    Command,
+    CommandInvocation,
+    CommandPresentation,
+    CommandResult,
+    SlashEntry,
+    command,
+)
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -26,23 +32,18 @@ class _SkillsArguments(Arguments):
     page_size: int = Field(default=50, ge=1, le=200, description="Maximum skills per picker page (1-200).")
 
 
-class SkillsCommand(PydanticCommand[_SkillsArguments]):
-    args_model = _SkillsArguments
+def create_skills_command(config: SkillsConfig) -> Command:
 
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
+    @command(
+        args=_SkillsArguments,
         name="skills",
         description="List, filter, and page discovered workspace skills and whether each is enabled.",
         effects=frozenset({ToolEffect.READ}),
         busy_gate=False,
         entry=SlashEntry(path=("skills",), argument="query"),
     )
-
-    def __init__(self, config: SkillsConfig) -> None:
-        self._config = config
-
-    def invoke_args(self, args: _SkillsArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def handle(args: _SkillsArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = services
-        config = self._config
         if not config.enabled:
             return CommandResult(
                 status="ok",
@@ -154,6 +155,8 @@ class SkillsCommand(PydanticCommand[_SkillsArguments]):
             presentation=presentation,
         )
 
+    return handle
+
 
 def _broken_skill_recovery(failure: SkillLoadFailure) -> str:
     return f'fix {failure.path} or disable it in plugins.skills.config with {{"path": "<that path>", "enabled": false}}, then run /reload'
@@ -169,25 +172,15 @@ class _SkillShowArgs(Arguments):
     limit: int = Field(default=4000, ge=1, le=6000)
 
 
-class SkillShowCommand(PydanticCommand[_SkillShowArgs]):
-    args_model = _SkillShowArgs
+def create_skill_show_command(config: SkillsConfig) -> Command:
+    _registered_name = "skills.show"
 
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="skills.show",
-        description="Inspect a skill's source, enabled state and paged instructions.",
-        entry=None,
-        effects=frozenset({ToolEffect.READ}),
-    )
-
-    def __init__(self, config: SkillsConfig) -> None:
-        self._config = config
-
-    def prepare_input(self, invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
+    def prepare_input(invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
         _ = services
-        if not self._config.enabled:
+        if not config.enabled:
             return _skills_notice("Skills are disabled. Enable plugins.skills.config.enabled in voidcode.toml and run /reload.")
         try:
-            registry = build_registry(workspace=invocation.context.require_workspace(), config=self._config)
+            registry = build_registry(workspace=invocation.context.require_workspace(), config=config)
         except (ValueError, OSError) as exc:
             return _skills_notice(f"Skills could not be discovered: {bounded_message(exc)}")
         skills = sorted(registry.all(), key=lambda skill: skill.name)
@@ -203,7 +196,7 @@ class SkillShowCommand(PydanticCommand[_SkillShowArgs]):
             title=f"Inspect skill ({min(len(options), 100)} of {len(options)})",
             view_type="form",
             data={
-                "action": self.definition.name,
+                "action": _registered_name,
                 "fields": [
                     {
                         "name": "name",
@@ -214,16 +207,24 @@ class SkillShowCommand(PydanticCommand[_SkillShowArgs]):
             },
         )
 
-    def invoke_args(self, args: _SkillShowArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    @command(
+        args=_SkillShowArgs,
+        prepare_input=prepare_input,
+        name=_registered_name,
+        description="Inspect a skill's source, enabled state and paged instructions.",
+        entry=None,
+        effects=frozenset({ToolEffect.READ}),
+    )
+    def handle(args: _SkillShowArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = services
-        if not self._config.enabled:
+        if not config.enabled:
             return CommandResult(status="error", error="Skills are disabled. Enable plugins.skills.config.enabled in voidcode.toml and reload.")
         name = args.name
         offset, limit = args.offset, args.limit
         if not name.strip():
             return CommandResult(status="error", error="skills.show requires a skill name")
         try:
-            registry = build_registry(workspace=invocation.context.require_workspace(), config=self._config)
+            registry = build_registry(workspace=invocation.context.require_workspace(), config=config)
         except (ValueError, OSError) as exc:
             return CommandResult(status="error", error=str(exc))
         skill = registry.skills.get(name.strip())
@@ -276,3 +277,5 @@ class SkillShowCommand(PydanticCommand[_SkillShowArgs]):
             },
             presentation=CommandPresentation(title=f"Skill: {skill.name[:256]}", view_type="markdown", data={"content": content, "actions": actions}),
         )
+
+    return handle

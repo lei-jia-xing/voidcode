@@ -31,23 +31,23 @@ _WRITE_TOOL_PLUGIN_SOURCE = '''"""Test-only plugin exposing one write-tier tool 
 
 from __future__ import annotations
 
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolEffect, ToolSuccess
 
 
-class NotesWriteTool:
-    definition = ToolDefinition(
-        name="notes_write",
-        description="Write a note (test write-tier tool).",
-        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-        effects=frozenset({ToolEffect.WRITE}),
-        replay_policy="never",
-    )
-
-    def invoke(self, call, *, context, services):
-        _ = (call, context, services)
-        return ToolSuccess(tool_name=self.definition.name, output=TextOutput(text="notes written"))
+@tool(
+    name="notes_write",
+    description="Write a note (test write-tier tool).",
+    args=JsonArguments({"type": "object", "properties": {}, "additionalProperties": False}),
+    effects=frozenset({ToolEffect.WRITE}),
+    replay_policy="never",
+)
+def notes_write_tool(args, *, context, services):
+    _ = (args, context, services)
+    return ToolSuccess(tool_name='notes_write', output=TextOutput(text="notes written"))
 
 
 def _static_context(_context, _services):
@@ -56,7 +56,7 @@ def _static_context(_context, _services):
 
 def create_plugin(config):
     _ = config
-    return Plugin(tools=(NotesWriteTool(),), context=_static_context)
+    return Plugin(tools=(notes_write_tool,), context=_static_context)
 '''
 
 

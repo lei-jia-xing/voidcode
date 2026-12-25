@@ -14,8 +14,8 @@ from voidcode.plugins.mcp.inventory import (
     MAX_DESCRIPTION_CHARS,
     MAX_ERROR_CHARS,
     MAX_TOOL_NAME_CHARS,
-    McpInventoryCommand,
     context_contribution,
+    mcp_inventory_command,
 )
 from voidcode.plugins.mcp.mcp_manager import DisabledMcpManager
 from voidcode.plugins.mcp.types import (
@@ -71,7 +71,7 @@ def test_inventory_distinguishes_unknown_from_known_empty_without_connecting(tmp
     )
     manager = _InventoryManager(state, McpCachedSurface({"demo": McpCachedServerSurface(tools=())} if discovered else {}))
     context = ToolContext(workspace=tmp_path, session_id="session", run_id="run", invocation_id="inv", revision_id="rev", actor="client")
-    result = McpInventoryCommand(manager).invoke(CommandInvocation(context=context, name="mcp"), FakeServices())
+    result = mcp_inventory_command(manager).invoke(CommandInvocation(context=context, name="mcp"), FakeServices())
     assert result.status == "ok"
     assert _first_server(result)["tools_known"] == (0 if discovered else None)
     assert _first_server(result)["prompts_known"] is None
@@ -94,7 +94,7 @@ def test_inventory_selector_opens_passive_server_details(tmp_path: Path, discove
     )
     manager = _InventoryManager(state, McpCachedSurface({"demo": McpCachedServerSurface(tools=())} if discovered else {}))
     context = ToolContext(workspace=tmp_path, session_id="session", run_id="run", invocation_id="inv", revision_id="rev", actor="client")
-    command = McpInventoryCommand(manager)
+    command = mcp_inventory_command(manager)
     listed = command.invoke(CommandInvocation(context=context, name="mcp"), FakeServices())
     action, arguments = choices_dispatch(ChoicesViewData.from_payload(_presentation(listed).data), "demo")
     detail = command.invoke(CommandInvocation(context=context, name=action, arguments=arguments), FakeServices())
@@ -114,7 +114,7 @@ def test_inventory_pages_all_cached_tools_without_discovery(tmp_path: Path):
     state = McpManagerState(configuration=McpConfigState(configured_enabled=True, servers={"demo": McpServerConfig(command=["unused"])}))
     manager = _InventoryManager(state, McpCachedSurface({"demo": McpCachedServerSurface(tools=tools)}))
     context = ToolContext(workspace=tmp_path, session_id="session", run_id="run", invocation_id="inv", revision_id="rev", actor="client")
-    command = McpInventoryCommand(manager)
+    command = mcp_inventory_command(manager)
     arguments = {"server": "demo"}
     seen = []
     while True:
@@ -131,7 +131,7 @@ def test_inventory_pages_all_cached_tools_without_discovery(tmp_path: Path):
 def test_disabled_configuration_reports_disabled_without_advertising_servers(tmp_path: Path):
     manager = DisabledMcpManager(_mcp_config({"enabled": False, "servers": {"demo": {"command": ["unused"]}}}))
     context = ToolContext(workspace=tmp_path, session_id="session", run_id="run", invocation_id="inv", revision_id="rev", actor="client")
-    result = McpInventoryCommand(manager).invoke(CommandInvocation(context=context, name="mcp"), FakeServices())
+    result = mcp_inventory_command(manager).invoke(CommandInvocation(context=context, name="mcp"), FakeServices())
     assert result.status == "ok"
     assert "disabled by configuration" in (result.output or "")
     assert "demo" not in (result.output or "")
@@ -164,7 +164,7 @@ def test_untrusted_tool_metadata_is_sanitized_and_bounded(tmp_path: Path):
     )
     manager = _InventoryManager(state, McpCachedSurface({"demo": McpCachedServerSurface(tools=tools)}))
     context = ToolContext(workspace=tmp_path, session_id="session", run_id="run", invocation_id="inv", revision_id="rev", actor="client")
-    command = McpInventoryCommand(manager)
+    command = mcp_inventory_command(manager)
 
     listed = command.invoke(CommandInvocation(context=context, name="mcp"), FakeServices())
     server = _first_server(listed)

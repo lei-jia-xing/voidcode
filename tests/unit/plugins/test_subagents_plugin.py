@@ -30,8 +30,8 @@ from voidcode.plugins.subagents.state import (
     DelegationState,
     _store,
 )
-from voidcode.plugins.subagents.task_batch_tool import TASK_BATCH_DESCRIPTION, TaskBatchTool
-from voidcode.plugins.subagents.task_tool import TASK_DESCRIPTION, TaskTool
+from voidcode.plugins.subagents.task_batch_tool import TASK_BATCH_DESCRIPTION, task_batch_tool
+from voidcode.plugins.subagents.task_tool import TASK_DESCRIPTION, task_tool
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import ResourcePage, ResourceReadCaller, ResourceReadRequest
 from voidcode.sdk.services import (
@@ -71,12 +71,12 @@ def _context(
 
 def _task(services: FakeServices, tmp_path: Path, arguments: Mapping[str, object]) -> ToolResult:
     call = ToolCall(tool_name="task", arguments=arguments, tool_call_id="call-1")
-    return TaskTool().invoke(call, context=_context(tmp_path), services=services)
+    return task_tool.invoke(call, context=_context(tmp_path), services=services)
 
 
 def _batch(services: FakeServices, tmp_path: Path, arguments: Mapping[str, object]) -> ToolResult:
     call = ToolCall(tool_name="task_batch", arguments=arguments, tool_call_id="call-2")
-    return TaskBatchTool().invoke(call, context=_context(tmp_path), services=services)
+    return task_batch_tool.invoke(call, context=_context(tmp_path), services=services)
 
 
 def _payload(result: ToolResult) -> dict[str, object]:
@@ -130,22 +130,22 @@ def _custom_workspace(tmp_path: Path, filename: str, markdown: str) -> Path:
 
 def _task_at(services: FakeServices, workspace: Path, arguments: Mapping[str, object]) -> ToolResult:
     call = ToolCall(tool_name="task", arguments=arguments, tool_call_id="call-1")
-    return TaskTool().invoke(call, context=_context(workspace), services=services)
+    return task_tool.invoke(call, context=_context(workspace), services=services)
 
 
 def _task_with_context(services: FakeServices, context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
     call = ToolCall(tool_name="task", arguments=arguments, tool_call_id="call-1")
-    return TaskTool().invoke(call, context=context, services=services)
+    return task_tool.invoke(call, context=context, services=services)
 
 
 def _batch_at(services: FakeServices, workspace: Path, arguments: Mapping[str, object]) -> ToolResult:
     call = ToolCall(tool_name="task_batch", arguments=arguments, tool_call_id="call-2")
-    return TaskBatchTool().invoke(call, context=_context(workspace), services=services)
+    return task_batch_tool.invoke(call, context=_context(workspace), services=services)
 
 
 def _batch_with_context(services: FakeServices, context: ToolContext, arguments: Mapping[str, object]) -> ToolResult:
     call = ToolCall(tool_name="task_batch", arguments=arguments, tool_call_id="call-2")
-    return TaskBatchTool().invoke(call, context=context, services=services)
+    return task_batch_tool.invoke(call, context=context, services=services)
 
 
 _RESULT_SCHEMA = {
@@ -1578,18 +1578,18 @@ def test_batch_item_with_unknown_profile_rejects_the_whole_batch(tmp_path: Path)
 
 def test_task_schemas_accept_workspace_dynamic_profile_ids() -> None:
     """Custom ids cannot be a static enum: workspace profiles resolve at ingress instead."""
-    task_subagent_type = _at(TaskTool.definition.input_schema, "properties", "subagent_type")
+    task_subagent_type = _at(task_tool.definition.input_schema, "properties", "subagent_type")
     assert "enum" not in task_subagent_type
     assert task_subagent_type["minLength"] == 1
-    item_subagent_type = _at(TaskBatchTool.definition.input_schema, "properties", "tasks", "items", "properties", "subagent_type")
+    item_subagent_type = _at(task_batch_tool.definition.input_schema, "properties", "tasks", "items", "properties", "subagent_type")
     assert "enum" not in item_subagent_type
     assert item_subagent_type["minLength"] == 1
 
 
 def test_task_surfaces_max_steps_as_a_per_run_cap() -> None:
     """The surface never claims a child-session lifetime cap, and send does not inherit it."""
-    task_steps = str(_at(TaskTool.definition.input_schema, "properties", "max_steps")["description"]).lower()
-    item_steps = str(_at(TaskBatchTool.definition.input_schema, "properties", "tasks", "items", "properties", "max_steps")["description"]).lower()
+    task_steps = str(_at(task_tool.definition.input_schema, "properties", "max_steps")["description"]).lower()
+    item_steps = str(_at(task_batch_tool.definition.input_schema, "properties", "tasks", "items", "properties", "max_steps")["description"]).lower()
     assert "initial run" in task_steps and "send" in task_steps
     assert "initial run" in item_steps
     task_description = TASK_DESCRIPTION.lower()
@@ -1605,7 +1605,7 @@ def test_standard_agent_max_turns_apply_to_task_and_batch(tmp_path: Path):
     assert isinstance(result, ToolSuccess)
     assert services.spawn_calls[0]["tool_allowlist"] == ("read", "glob")
     assert services.spawn_calls[0]["max_steps"] == 3
-    tool = TaskBatchTool()
+    tool = task_batch_tool
     result = tool.invoke(
         ToolCall("task_batch", {"tasks": [{"prompt": "work", "subagent_type": "helper", "max_steps": 2}]}),
         context=_context(workspace),

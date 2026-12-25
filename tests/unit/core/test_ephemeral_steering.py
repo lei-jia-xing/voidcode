@@ -16,45 +16,43 @@ PLUGIN_ID = "steering-test"
 
 PLUGIN_CODE = """from __future__ import annotations
 
-from voidcode.sdk import Plugin, TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool
+from voidcode.sdk import Plugin, TextOutput, ToolEffect, ToolFailure, ToolSuccess
 
 
-class SteeringSuccessTool:
-    definition = ToolDefinition(
-        name="steering_success_tool",
-        description="Tool that succeeds with steering context",
-        input_schema={"type": "object"},
-        effects=frozenset({ToolEffect.READ}),
+@tool(
+    name="steering_success_tool",
+    description="Tool that succeeds with steering context",
+    args=JsonArguments({"type": "object"}),
+    effects=frozenset({ToolEffect.READ}),
+)
+def steering_success_tool(args, *, context, services):
+    return ToolSuccess(
+        tool_name="steering_success_tool",
+        output=TextOutput("success result text"),
+        steering_context="Next turn must check foo.py",
     )
 
-    def invoke(self, call, *, context, services):
-        return ToolSuccess(
-            tool_name="steering_success_tool",
-            output=TextOutput("success result text"),
-            steering_context="Next turn must check foo.py",
-        )
 
-
-class SteeringFailureTool:
-    definition = ToolDefinition(
-        name="steering_failure_tool",
-        description="Tool that fails with steering context",
-        input_schema={"type": "object"},
-        effects=frozenset({ToolEffect.READ}),
+@tool(
+    name="steering_failure_tool",
+    description="Tool that fails with steering context",
+    args=JsonArguments({"type": "object"}),
+    effects=frozenset({ToolEffect.READ}),
+)
+def steering_failure_tool(args, *, context, services):
+    return ToolFailure(
+        tool_name="steering_failure_tool",
+        error="file not found",
+        output=TextOutput("error output"),
+        steering_context="Retry with valid path",
     )
-
-    def invoke(self, call, *, context, services):
-        return ToolFailure(
-            tool_name="steering_failure_tool",
-            error="file not found",
-            output=TextOutput("error output"),
-            steering_context="Retry with valid path",
-        )
 
 
 def create_plugin(config):
     return Plugin(
-        tools=(SteeringSuccessTool(), SteeringFailureTool()),
+        tools=(steering_success_tool, steering_failure_tool),
     )
 """
 

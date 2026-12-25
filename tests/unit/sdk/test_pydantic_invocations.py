@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -10,11 +10,11 @@ from pydantic import Field, JsonValue, TypeAdapter
 from tests.fixtures.fake_services import FakeServices
 from voidcode.core.plugins import EffectiveTool
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand
+from voidcode.sdk.commands import CommandInvocation, CommandResult, command
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
-from voidcode.sdk.tools import PydanticTool, TextOutput, ToolCall, ToolDefinition, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess, tool
 
 
 class _CountArgs(Arguments):
@@ -32,20 +32,14 @@ def _context() -> ToolContext:
     )
 
 
-class _CountTool(PydanticTool[_CountArgs]):
-    args_model = _CountArgs
-    definition = ToolDefinition(name="count", description="Count.", input_schema=_CountArgs.model_json_schema())
-
-    def invoke_args(self, args: _CountArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        return ToolSuccess(tool_name=self.definition.name, output=TextOutput(str(args.count)))
+@tool(name="count", description="Count.", args=_CountArgs)
+def count_tool(args: _CountArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    return ToolSuccess(tool_name=count_tool.definition.name, output=TextOutput(str(args.count)))
 
 
-class _CountCommand(PydanticCommand[_CountArgs]):
-    args_model = _CountArgs
-    definition = CommandDefinition(name="count", description="Count.")
-
-    def invoke_args(self, args: _CountArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        return CommandResult(status="ok", output=str(args.count))
+@command(name="count", description="Count.", args=_CountArgs)
+def count_command(args: _CountArgs, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    return CommandResult(status="ok", output=str(args.count))
 
 
 class _EvenArgs(Arguments):
@@ -62,24 +56,21 @@ _UnionArgs = Annotated[_EvenArgs | _OddArgs, Field(discriminator="kind")]
 _UNION_ADAPTER = TypeAdapter(_UnionArgs)
 
 
-class _UnionTool(PydanticTool[_EvenArgs | _OddArgs]):
-    args_adapter = _UNION_ADAPTER
-    definition = ToolDefinition(name="union", description="Union.", input_schema={"type": "object", **_UNION_ADAPTER.json_schema()})
-
-    def invoke_args(self, args: _EvenArgs | _OddArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        return ToolSuccess(tool_name=self.definition.name, output=TextOutput(f"{args.kind}:{args.value}"))
+@tool(name="union", description="Union.", args=_UNION_ADAPTER)
+def union_tool(args: _EvenArgs | _OddArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    return ToolSuccess(tool_name=union_tool.definition.name, output=TextOutput(f"{args.kind}:{args.value}"))
 
 
 def test_tool_model_drives_schema_parsing_and_typed_rejection() -> None:
-    tool = _CountTool()
-    success = tool.invoke(ToolCall("count", {"count": 2}), context=_context(), services=FakeServices())
+    registered = count_tool
+    success = registered.invoke(ToolCall("count", {"count": 2}), context=_context(), services=FakeServices())
     assert isinstance(success, ToolSuccess)
     output = success.output
     assert isinstance(output, TextOutput)
     assert output.text == "2"
-    assert json_wire_object(tool.definition.input_schema) == _CountArgs.model_json_schema()
+    assert json_wire_object(registered.definition.input_schema) == _CountArgs.model_json_schema()
 
-    failure = tool.invoke(ToolCall("count", {"count": True}), context=_context(), services=FakeServices())
+    failure = registered.invoke(ToolCall("count", {"count": True}), context=_context(), services=FakeServices())
     assert isinstance(failure, ToolFailure)
     assert failure.diagnostics is not None
     assert failure.diagnostics.kind == "tool_input_validation"
@@ -98,59 +89,61 @@ def test_inferred_schema_is_reused_without_sharing_mutable_data() -> None:
     class DescribedArgs(_CountArgs):
         count: int = Field(ge=1, le=3, json_schema_extra=describe_count)
 
-    class DescribedTool(_CountTool):
-        args_model = DescribedArgs
-        definition = ToolDefinition(name="described", description="Count items.")
+    @tool(name="described", description="Count items.", args=DescribedArgs)
+    def described(args: DescribedArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        return ToolSuccess("described", TextOutput(str(args.count)))
 
-    tool = DescribedTool()
-    schema = tool.argument_schema()
-    schema["properties"]["count"]["description"] = "Changed by caller"
-    EffectiveTool(tool.definition, tool, "fixture", "described")
-    assert tool.argument_schema()["properties"]["count"]["description"] == "Number of items"
+    schema = json_wire_object(described.definition.input_schema)
+    properties = schema["properties"]
+    assert isinstance(properties, dict)
+    count = properties["count"]
+    assert isinstance(count, dict)
+    count["description"] = "Changed by caller"
+    EffectiveTool(described.definition, described, "fixture", "described")
+    fresh_properties = json_wire_object(described.definition.input_schema)["properties"]
+    assert isinstance(fresh_properties, dict)
+    fresh_count = fresh_properties["count"]
+    assert isinstance(fresh_count, dict)
+    assert fresh_count["description"] == "Number of items"
     assert calls == 1
 
 
-def test_inferred_schema_does_not_mask_a_changed_model_or_definition() -> None:
-    class InferredTool(_CountTool):
-        definition = ToolDefinition(name="inferred", description="Count items.")
+def test_registered_schema_cannot_diverge_from_the_argument_contract() -> None:
+    wrong = replace(count_tool.definition, input_schema={"type": "object"})
+    with pytest.raises(ValueError, match="must match its registered argument contract"):
+        replace(count_tool, definition=wrong)
+    with pytest.raises(ValueError, match="does not match its registered definition"):
+        EffectiveTool(wrong, count_tool, "fixture", "inferred")
+    with pytest.raises(FrozenInstanceError):
+        count_tool.definition = wrong  # ty: ignore[invalid-assignment]
 
-    class NamedArgs(_CountArgs):
-        name: str
-
-    tool = InferredTool()
-    wrong = replace(tool.definition, input_schema={"type": "object"})
-    with pytest.raises(ValueError, match="must match its Pydantic declaration"):
-        EffectiveTool(wrong, tool, "fixture", "inferred")
-
-    tool.args_model = NamedArgs
-    assert tool.argument_schema() == NamedArgs.model_json_schema()
-    with pytest.raises(ValueError, match="must match its Pydantic declaration"):
-        EffectiveTool(tool.definition, tool, "fixture", "inferred")
+    wrong_command = replace(count_command.definition, argument_schema={"type": "object"})
+    with pytest.raises(ValueError, match="must match its registered argument contract"):
+        replace(count_command, definition=wrong_command)
 
 
 def test_command_model_drives_schema_parsing_and_typed_rejection() -> None:
-    command = _CountCommand()
+    registered = count_command
     invocation = CommandInvocation(context=_context(), name="count", arguments={"count": 2})
-    success = command.invoke(invocation, FakeServices())
+    success = registered.invoke(invocation, FakeServices())
     assert success.status == "ok"
     assert success.output == "2"
-    assert command.definition.argument_schema == {}
-    assert command.argument_schema() == _CountArgs.model_json_schema()
+    assert json_wire_object(registered.definition.argument_schema) == _CountArgs.model_json_schema()
 
-    rejected = command.invoke(CommandInvocation(context=_context(), name="count", arguments={"count": 0}), FakeServices())
+    rejected = registered.invoke(CommandInvocation(context=_context(), name="count", arguments={"count": 0}), FakeServices())
     assert rejected.status == "error"
     assert rejected.error is not None and "count" in rejected.error
 
 
 def test_tool_type_adapter_supports_discriminated_unions() -> None:
-    tool = _UnionTool()
-    success = tool.invoke(ToolCall("union", {"kind": "even", "value": 2}), context=_context(), services=FakeServices())
+    registered = union_tool
+    success = registered.invoke(ToolCall("union", {"kind": "even", "value": 2}), context=_context(), services=FakeServices())
     assert isinstance(success, ToolSuccess)
     output = success.output
     assert isinstance(output, TextOutput)
     assert output.text == "even:2"
-    assert json_wire_object(tool.definition.input_schema) == tool.argument_schema()
+    assert json_wire_object(registered.definition.input_schema) == {"type": "object", **_UNION_ADAPTER.json_schema()}
 
-    failure = tool.invoke(ToolCall("union", {"kind": "other", "value": 2}), context=_context(), services=FakeServices())
+    failure = registered.invoke(ToolCall("union", {"kind": "other", "value": 2}), context=_context(), services=FakeServices())
     assert isinstance(failure, ToolFailure)
     assert failure.diagnostics is not None and failure.diagnostics.kind == "tool_input_validation"

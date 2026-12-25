@@ -4,11 +4,11 @@ from collections.abc import Mapping
 
 from voidcode.sdk.plugin import Plugin, strict_plugin_config
 
-from .tool import FindTool
+from .tool import find
 
-__all__ = ["FindTool", "create_plugin"]
+__all__ = ["find", "create_plugin"]
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     strict_plugin_config(config, "find")
-    return Plugin(tools=(FindTool(),))
+    return Plugin(tools=(find,))

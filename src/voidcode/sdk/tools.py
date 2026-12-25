@@ -53,7 +53,7 @@ from ._tool_outputs import (
     content_part_text,
     sniff_raster_image_mime,
 )
-from .arguments import validation_error_message
+from .arguments import ArgumentInput, _ArgumentSpec, argument_spec, validation_error_message
 from .icons import Icon
 from .invocation import ToolContext
 from .json_values import decode_payload, json_wire_object, model_adapter, own_json_object
@@ -554,79 +554,73 @@ def bounded_text_output(
     return TextOutput(text=rendered, bounds=bounds), ref
 
 
-class PydanticTool[Args](ABC):
-    """Tool adapter whose declared model or union is both schema and parsing authority."""
+class ToolHandler[A](Protocol):
+    def __call__(self, args: A, /, *, context: ToolContext, services: PluginServices) -> ToolResult: ...
 
-    args_model: type[Args] | None = None
-    args_adapter: TypeAdapter[Args] | None = None
-    _inferred_schema: tuple[TypeAdapter[Args], Mapping[str, object]] | None = None
 
-    def __init_subclass__(cls, **kwargs: object) -> None:
-        super().__init_subclass__(**kwargs)
-        raw_def = cls.__dict__.get("definition")
-        if not isinstance(raw_def, ToolDefinition) or raw_def.input_schema:
-            return
-        adapter = cls.args_adapter
-        if adapter is None:
-            if cls.args_model is None:
-                return
-            adapter = model_adapter(cls.args_model)
-        cls.definition = replace(raw_def, input_schema={"type": "object", **adapter.json_schema()})
-        # Keep the inferred schema independent of any later definition or adapter override.
-        cls._inferred_schema = adapter, cls.definition.input_schema
+@dataclass(frozen=True, slots=True)
+class Tool:
+    """A registered, immutable tool definition and its executable handler."""
 
-    @property
-    @abstractmethod
-    def definition(self) -> ToolDefinition: ...
+    definition: ToolDefinition
+    _handler: ToolHandler[Mapping[str, object]]
+    _arguments: _ArgumentSpec[object]
+    preview: Callable[[Mapping[str, object], Path], ApprovalDiffPreview | None] | None = None
 
-    def argument_adapter(self) -> TypeAdapter[Args]:
-        if self.args_adapter is not None:
-            return self.args_adapter
-        if self.args_model is None:
-            raise TypeError(f"Tool {self.definition.name} declares no argument model")
-        return model_adapter(self.args_model)
-
-    def argument_schema(self) -> dict[str, Any]:
-        adapter = self.argument_adapter()
-        if self._inferred_schema is not None and self._inferred_schema[0] is adapter:
-            return json_wire_object(self._inferred_schema[1])
-        return {"type": "object", **adapter.json_schema()}
-
-    def parse_call_arguments(self, call: ToolCall) -> Args | ToolFailure:
-        """Validate tool call arguments against the declared schema or model."""
-        try:
-            return self.argument_adapter().validate_python(json_wire_object(call.arguments))
-        except ValidationError as exc:
-            return tool_input_validation_failure(self.definition.name, exc)
-
-    def preview_approval(self, arguments: Mapping[str, object], workspace: Path) -> ApprovalDiffPreview | None:
-        """Optional pre-execution diff preview for approval gates."""
-        _ = (arguments, workspace)
-        return None
+    def __post_init__(self) -> None:
+        if self.definition.input_schema != self._arguments.schema:
+            raise ValueError("tool definition must match its registered argument contract")
 
     def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        parsed = self.parse_call_arguments(call)
-        if isinstance(parsed, ToolFailure):
-            return parsed
-        return self.invoke_args(parsed, context=context, services=services)
-
-    @abstractmethod
-    def invoke_args(self, args: Args, *, context: ToolContext, services: PluginServices) -> ToolResult: ...
+        return self._handler(call.arguments, context=context, services=services)
 
 
-@runtime_checkable
-class SupportsApprovalPreview(Protocol):
-    """Optional tool capability for computing in-memory diff previews before approval."""
+def tool[A](
+    *,
+    name: str,
+    description: str,
+    args: ArgumentInput[A],
+    effects: frozenset[ToolEffect] | set[ToolEffect] = frozenset({ToolEffect.READ}),
+    path_argument_keys: tuple[str, ...] = (),
+    replay_policy: ToolReplayPolicy | None = None,
+    icon: Icon | None = None,
+    output_schema: Mapping[str, object] | None = None,
+    approval_preview: ApprovalPreviewSpec | None = None,
+    preview: Callable[[Mapping[str, object], Path], ApprovalDiffPreview | None] | None = None,
+    deferred: bool = False,
+    reads_resources: bool = False,
+    manual: str | None = None,
+    supports_local_uris: bool = False,
+) -> Callable[[ToolHandler[A]], Tool]:
+    """Declare a tool with the argument contract as the schema and decode authority."""
+    spec = argument_spec(args)
+    definition = ToolDefinition(
+        name=name,
+        description=description,
+        input_schema=spec.schema,
+        effects=frozenset(effects),
+        path_argument_keys=path_argument_keys,
+        replay_policy=replay_policy,
+        icon=icon,
+        output_schema=output_schema,
+        approval_preview=approval_preview,
+        deferred=deferred,
+        reads_resources=reads_resources,
+        manual=manual,
+        supports_local_uris=supports_local_uris,
+    )
 
-    def preview_approval(self, arguments: Mapping[str, object], workspace: Path) -> ApprovalDiffPreview | None: ...
+    def register(handler: ToolHandler[A]) -> Tool:
+        def execute(args: Mapping[str, object], *, context: ToolContext, services: PluginServices) -> ToolResult:
+            try:
+                parsed = spec.decode(args)
+            except ValidationError as exc:
+                return tool_input_validation_failure(name, exc)
+            return handler(parsed, context=context, services=services)
 
+        return Tool(definition, execute, spec, preview)
 
-@runtime_checkable
-class Tool(Protocol):
-    @property
-    def definition(self) -> ToolDefinition: ...
-
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult: ...
+    return register
 
 
 @dataclass(frozen=True, slots=True)

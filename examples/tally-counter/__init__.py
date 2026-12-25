@@ -11,14 +11,15 @@ from __future__ import annotations
 import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import ClassVar, cast
+from typing import cast
 
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import CommandInvocation, CommandResult, command
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import Plugin, StateSchema
 from voidcode.sdk.services import PluginServices
-from voidcode.sdk.tools import TextOutput, ToolCall, ToolDefinition, ToolEffect, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolEffect, ToolFailure, ToolResult, ToolSuccess, tool
 from voidcode.sdk.views import ComponentStyle, PluginViewDescriptor, StatusViewData
 
 SCHEMA_VERSION = 1
@@ -74,63 +75,47 @@ def _apply(state: TallyState, delta: int) -> TallyState:
     return TallyState(total=state.total + delta, updates=state.updates + 1)
 
 
-class TallyAddTool:
-    """Add a delta to the session tally (model tool, SESSION effect)."""
+_TALLY_ARGS = JsonArguments(
+    {
+        "type": "object",
+        "properties": {"delta": {"type": "integer", "description": "Amount to add (may be negative)."}},
+        "required": ["delta"],
+        "additionalProperties": False,
+    }
+)
 
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="tally_add",
-        icon=Icon(glyph="∑"),
-        description="Add a delta to this session's tally counter.",
-        input_schema={
-            "type": "object",
-            "properties": {"delta": {"type": "integer", "description": "Amount to add (may be negative)."}},
-            "required": ["delta"],
-            "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.SESSION}),
+
+@tool(
+    name="tally_add", icon=Icon(glyph="∑"), description="Add a delta to this session's tally counter.", args=_TALLY_ARGS, effects={ToolEffect.SESSION}
+)
+def tally_add(args: Mapping[str, object], *, context: ToolContext, services: PluginServices) -> ToolResult:
+    _ = context
+    delta = _delta(args)
+    try:
+        state, version = _load(services)
+    except ValueError as exc:
+        return ToolFailure(tool_name="tally_add", error=str(exc), output=TextOutput(str(exc)))
+    updated = _apply(state, delta)
+    services.replace_state(updated.to_payload(), expected_version=version)
+    text = f"tally is now {updated.total} after {updated.updates} update(s)"
+    return ToolSuccess(tool_name="tally_add", output=TextOutput(text))
+
+
+@command(name="tally", description="Add a delta to this session's tally counter.", args=_TALLY_ARGS, effects={ToolEffect.SESSION})
+def tally(args: Mapping[str, object], *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    _ = invocation
+    delta = _delta(args)
+    try:
+        state, version = _load(services)
+    except ValueError as exc:
+        return CommandResult(status="error", error=str(exc))
+    updated = _apply(state, delta)
+    services.replace_state(updated.to_payload(), expected_version=version)
+    return CommandResult(
+        status="ok",
+        output=f"tally is now {updated.total} after {updated.updates} update(s)",
+        data={"total": updated.total, "updates": updated.updates},
     )
-
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        _ = context
-        delta = _delta(call.arguments)
-        try:
-            state, version = _load(services)
-        except ValueError as exc:
-            return ToolFailure(tool_name=self.definition.name, error=str(exc), output=TextOutput(str(exc)))
-        updated = _apply(state, delta)
-        services.replace_state(updated.to_payload(), expected_version=version)
-        text = f"tally is now {updated.total} after {updated.updates} update(s)"
-        return ToolSuccess(tool_name=self.definition.name, output=TextOutput(text))
-
-
-class TallyCommand:
-    """Add a delta to the session tally (user command, SESSION effect)."""
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="tally",
-        description="Add a delta to this session's tally counter.",
-        argument_schema={
-            "type": "object",
-            "properties": {"delta": {"type": "integer", "description": "Amount to add (may be negative)."}},
-            "required": ["delta"],
-            "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.SESSION}),
-    )
-
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        delta = _delta(invocation.arguments)
-        try:
-            state, version = _load(services)
-        except ValueError as exc:
-            return CommandResult(status="error", error=str(exc))
-        updated = _apply(state, delta)
-        services.replace_state(updated.to_payload(), expected_version=version)
-        return CommandResult(
-            status="ok",
-            output=f"tally is now {updated.total} after {updated.updates} update(s)",
-            data={"total": updated.total, "updates": updated.updates},
-        )
 
 
 class TallyView:
@@ -160,8 +145,8 @@ class TallyView:
 
 def create_plugin(_config: Mapping[str, object] | None = None) -> Plugin:
     return Plugin(
-        tools=(TallyAddTool(),),
-        commands=(TallyCommand(),),
+        tools=(tally_add,),
+        commands=(tally,),
         views=(TallyView(),),
         state=StateSchema(
             version=SCHEMA_VERSION,

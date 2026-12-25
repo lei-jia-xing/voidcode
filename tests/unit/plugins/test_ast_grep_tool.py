@@ -16,8 +16,8 @@ import pytest
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_mapping, as_sequence
 from voidcode.plugins.ast_grep.args import AstGrepArgs, AstGrepReplaceArgs
-from voidcode.plugins.ast_grep.replace_tool import AstGrepReplaceTool
-from voidcode.plugins.ast_grep.search_tool import AstGrepTool
+from voidcode.plugins.ast_grep.replace_tool import ast_grep_replace as AST_GREP_REPLACE_TOOL
+from voidcode.plugins.ast_grep.search_tool import ast_grep as AST_GREP_TOOL
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference, PluginServices, ProcessResult
 from voidcode.sdk.tools import TOOL_OUTPUT_BYTES, ConfirmedStop, TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
@@ -134,8 +134,8 @@ def test_facade_reexports_the_public_tool_and_args_surface() -> None:
     )
     assert search.mode == "search"
     assert replace.path == "sample.py"
-    assert AstGrepTool.definition.name == "ast_grep"
-    assert AstGrepReplaceTool.definition.name == "ast_grep_replace"
+    assert AST_GREP_TOOL.definition.name == "ast_grep"
+    assert AST_GREP_REPLACE_TOOL.definition.name == "ast_grep_replace"
 
 
 def _text(result: ToolResult) -> str:
@@ -162,7 +162,7 @@ def _context(tmp_path: Path) -> ToolContext:
 
 def _invoke_search(tmp_path: Path, services: PluginServices, *, mode: str = "search", **extra: object) -> ToolResult:
     arguments = {"mode": mode, "path": "sample.py", "pattern": "foo()", "lang": "python", **extra}
-    return AstGrepTool().invoke(
+    return AST_GREP_TOOL.invoke(
         ToolCall(tool_name="ast_grep", arguments=arguments, tool_call_id="ast-call"),
         context=_context(tmp_path),
         services=services,
@@ -180,7 +180,7 @@ def _invoke_replace(tmp_path: Path, services: PluginServices, *, target: Path | 
         "lang": "python",
         **extra,
     }
-    return AstGrepReplaceTool().invoke(
+    return AST_GREP_REPLACE_TOOL.invoke(
         ToolCall(tool_name="ast_grep_replace", arguments=arguments, tool_call_id="ast-call"),
         context=_context(tmp_path),
         services=services,
@@ -537,7 +537,7 @@ def test_replace_requires_path_or_targets_and_rejects_unknown_hash_arg(tmp_path:
         {"pattern": "foo()", "rewrite": "bar()", "apply": True},
         {"path": "sample.py", "pattern": "foo()", "rewrite": "bar()", "apply": True, "expectedHash": "0" * 64},
     ):
-        result = AstGrepReplaceTool().invoke(
+        result = AST_GREP_REPLACE_TOOL.invoke(
             ToolCall(tool_name="ast_grep_replace", arguments=bad, tool_call_id="ast-call"),
             context=context,
             services=NativeResults(ProcessResult(0, "", "", 1), target),

@@ -9,15 +9,20 @@ from voidcode.sdk.transcript import TranscriptDispatch, TranscriptRun, Transcrip
 
 PLUGIN = """
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import ToolDefinition, ToolEffect, ToolSuccess, TextOutput
+from voidcode.sdk.tools import ToolEffect, ToolSuccess, TextOutput
+from voidcode.sdk import JsonArguments, tool
 
-class Substitute:
-    definition = ToolDefinition("arbitrary_lookup", "lookup", {"type": "object"}, effects=frozenset({ToolEffect.READ}))
-    def invoke(self, call, *, context, services):
-        return ToolSuccess(call.tool_name, TextOutput("lookup result"))
+@tool(
+    name="arbitrary_lookup",
+    description="lookup",
+    args=JsonArguments({"type": "object"}),
+    effects=frozenset({ToolEffect.READ}),
+)
+def substitute(args, *, context, services):
+    return ToolSuccess("arbitrary_lookup", TextOutput("lookup result"))
 
 def create_plugin(config):
-    return Plugin(tools=(Substitute(),))
+    return Plugin(tools=(substitute,))
 """
 
 

@@ -7,16 +7,16 @@ from voidcode.sdk.plugin import Plugin, StateSchema
 
 from .compaction_plugin import (
     SCHEMA_VERSION,
-    CompactCommand,
     compaction_observer,
     compaction_overflow_handler,
+    create_compact_command,
     parse_compaction_config,
     prepare_compaction_deactivation,
     prepare_compaction_fork,
 )
-from .context_commands import ContextCommand, ContextStatsView, create_context_query
+from .context_commands import ContextStatsView, create_context_command, create_context_query
 from .context_stats import ContextStatsCache
-from .handoff import HandoffCommand
+from .handoff import handoff_command
 
 _PRE_PRUNE_SCHEMA: dict[str, object] = {
     "type": "object",
@@ -107,9 +107,9 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     cache = ContextStatsCache()
     return Plugin(
         commands=(
-            CompactCommand(resolved, on_update=cache.invalidate),
-            ContextCommand(resolved, cache=cache),
-            HandoffCommand(),
+            create_compact_command(resolved, on_update=cache.invalidate),
+            create_context_command(resolved, cache=cache),
+            handoff_command,
         ),
         views=(ContextStatsView(resolved, cache=cache),),
         queries=(create_context_query(cache),),

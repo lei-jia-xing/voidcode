@@ -15,10 +15,9 @@ from voidcode.plugins.web.web_search import (
     MAX_SEARCH_RESPONSE_BYTES,
     WebSearchItem,
     WebSearchResultBody,
-    WebSearchTool,
 )
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.tools import ConfirmedStop, TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.tools import ConfirmedStop, TextOutput, Tool, ToolCall, ToolFailure, ToolResult, ToolSuccess
 
 
 class _DummyServices:
@@ -73,8 +72,8 @@ def tool_context(tmp_path: Path) -> ToolContext:
     )
 
 
-def _web_search_tool() -> WebSearchTool:
-    return cast(WebSearchTool, {tool.definition.name: tool for tool in create_plugin({}).tools}["web_search"])
+def _web_search_tool() -> Tool:
+    return cast(Tool, {tool.definition.name: tool for tool in create_plugin({}).tools}["web_search"])
 
 
 def _mock_transport(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]) -> None:

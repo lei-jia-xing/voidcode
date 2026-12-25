@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping
-from typing import ClassVar
 
 from voidcode.capabilities.worktrees import load_worktree_for_child
 from voidcode.sdk.icons import Icon
@@ -12,12 +11,11 @@ from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import ResourceReadRequest, ResourceUnavailable
 from voidcode.sdk.services import ChildWaitCycleError, PluginServices
 from voidcode.sdk.tools import (
-    PydanticTool,
     TextOutput,
-    ToolDefinition,
     ToolEffect,
     ToolResult,
     ToolSuccess,
+    tool,
 )
 
 from .args import WaitArgsModel
@@ -27,6 +25,9 @@ from .output import _resource_caller
 from .rendering import _header, _pending_entries, _pending_text, _render_outcomes
 from .state import _store
 from .worktrees import _settle_child_worktree, _worktree_changes, _worktree_lines
+
+_WAIT_TOOL_NAME = "wait"
+
 
 _WAIT_PROCESS_DEFAULT_TIMEOUT = 30.0
 _WAIT_PROCESS_POLL_SECONDS = 0.05
@@ -181,108 +182,103 @@ def _render_process_line(proc: Mapping[str, object]) -> str:
     return f"{header}\n{preview}" if preview else header
 
 
-class WaitTool(PydanticTool[WaitArgsModel]):
-    args_model = WaitArgsModel
-
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="wait",
-        icon=Icon(glyph="⧉"),
-        description=(
-            "Wait for child subagents or proc:// processes. "
-            "No args waits for children; process_ids waits only on those unless include_children=true. "
-            "Approval-parked children stay pending."
-        ),
-        effects=frozenset({ToolEffect.READ, ToolEffect.SESSION}),
-        replay_policy="never",
-    )
-
-    def invoke_args(self, args: WaitArgsModel, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        context.require_session_id()
-        process_rows: tuple[dict[str, object], ...] = ()
-        processes_timed_out = False
-        if args.process_ids:
-            wait_seconds = args.timeout_seconds if args.timeout_seconds is not None else _WAIT_PROCESS_DEFAULT_TIMEOUT
-            try:
-                process_rows, processes_timed_out, stopped = _poll_wait_processes(
-                    args.process_ids,
-                    timeout_seconds=wait_seconds,
-                    context=context,
-                    services=services,
-                )
-            except ResourceUnavailable as exc:
-                return _failure(self.definition.name, f"exec proc:// reader is unavailable: {exc}")
-            if stopped:
-                return _stopped_failure(self.definition.name, "wait interrupted: parent run was cancelled")
-
+@tool(
+    name=_WAIT_TOOL_NAME,
+    icon=Icon(glyph="⧉"),
+    description="Wait for child subagents or proc:// processes. "
+    "No args waits for children; process_ids waits only on those unless include_children=true. "
+    "Approval-parked children stay pending.",
+    effects=frozenset({ToolEffect.READ, ToolEffect.SESSION}),
+    replay_policy="never",
+    args=WaitArgsModel,
+)
+def wait_tool(args: WaitArgsModel, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    context.require_session_id()
+    process_rows: tuple[dict[str, object], ...] = ()
+    processes_timed_out = False
+    if args.process_ids:
+        wait_seconds = args.timeout_seconds if args.timeout_seconds is not None else _WAIT_PROCESS_DEFAULT_TIMEOUT
         try:
-            state, _version = _store(services).load()
-            child_ids = tuple(state.children)
-            should_wait_children = bool(child_ids) and (not args.process_ids or args.include_children)
-            if should_wait_children and processes_timed_out:
-                child_id_set = set(child_ids)
-                snapshots = [snap for snap in services.list_descendants() if snap.session_id in child_id_set]
-                should_wait_children = len(snapshots) < len(child_ids) or any(snap.status not in ("running", "waiting") for snap in snapshots)
-            outcomes = services.wait_children(child_ids) if should_wait_children else ()
-        except (ValueError, ChildWaitCycleError) as exc:
-            return _failure(self.definition.name, str(exc))
-        delivered_ids = {outcome.child_session_id for outcome in outcomes}
-        worktrees = {
-            outcome.child_session_id: _settle_child_worktree(
-                context,
-                services,
-                task_id=outcome.child_session_id,
-                status=outcome.status,
+            process_rows, processes_timed_out, stopped = _poll_wait_processes(
+                args.process_ids,
+                timeout_seconds=wait_seconds,
+                context=context,
+                services=services,
             )
-            for outcome in outcomes
-        }
-        extra_worktrees: list[dict[str, object]] = []
-        extra_lines: list[str] = []
-        for child_id, record in state.children.items():
-            if child_id in delivered_ids:
-                continue
-            pending_wt = load_worktree_for_child(context.workspace, child_id)
-            if pending_wt is None or pending_wt.merge_status != "pending":
-                continue
-            extra_outcome = services.join_child(child_id, timeout_seconds=0)
-            if extra_outcome.status in ("running", "waiting", "idle"):
-                continue
-            settled = _settle_child_worktree(
-                context,
-                services,
-                task_id=child_id,
-                status=extra_outcome.status,
-            )
-            if settled is not None:
-                extra_worktrees.append({"task_id": child_id, **settled})
-                extra_lines.append(_header(child_id, record.label, record.subagent_type))
-                extra_lines.extend(_worktree_lines(settled))
-        children, rendered = _render_outcomes(outcomes, state, services, _resource_caller(context), worktrees=worktrees)
-        descendants = services.list_descendants()
-        pending = _pending_entries(state, descendants, set(state.children))
-        if not children and not pending and not extra_worktrees and not process_rows:
-            text = "Nothing to wait for."
-        else:
-            if process_rows and not children and not pending and not extra_worktrees:
-                lines = [f"Checked {len(process_rows)} background process(es)."]
-            elif process_rows:
-                lines = [
-                    f"Delivered {len(children)} child result(s), checked {len(process_rows)} process(es); "
-                    f"{len(pending)} current child run(s) remain pending."
-                ]
-            else:
-                lines = [f"Delivered {len(children)} child result(s); {len(pending)} current child run(s) remain pending."]
-            lines.extend(_pending_text(pending))
-            lines.extend(rendered)
-            if process_rows:
-                lines.append("Background process status:")
-                lines.extend(_render_process_line(proc) for proc in process_rows)
-            if extra_lines:
-                lines.append("Settled isolated worktree(s) from previously delivered child runs:")
-                lines.extend(extra_lines)
-            text = "\n\n".join(lines)
-        return ToolSuccess(
-            self.definition.name,
-            TextOutput(text),
-            body=WaitBody(children=children, pending=pending, worktrees=tuple(extra_worktrees), processes=process_rows),
-            changes=_worktree_changes([*worktrees.values(), *extra_worktrees]),
+        except ResourceUnavailable as exc:
+            return _failure(_WAIT_TOOL_NAME, f"exec proc:// reader is unavailable: {exc}")
+        if stopped:
+            return _stopped_failure(_WAIT_TOOL_NAME, "wait interrupted: parent run was cancelled")
+
+    try:
+        state, _version = _store(services).load()
+        child_ids = tuple(state.children)
+        should_wait_children = bool(child_ids) and (not args.process_ids or args.include_children)
+        if should_wait_children and processes_timed_out:
+            child_id_set = set(child_ids)
+            snapshots = [snap for snap in services.list_descendants() if snap.session_id in child_id_set]
+            should_wait_children = len(snapshots) < len(child_ids) or any(snap.status not in ("running", "waiting") for snap in snapshots)
+        outcomes = services.wait_children(child_ids) if should_wait_children else ()
+    except (ValueError, ChildWaitCycleError) as exc:
+        return _failure(_WAIT_TOOL_NAME, str(exc))
+    delivered_ids = {outcome.child_session_id for outcome in outcomes}
+    worktrees = {
+        outcome.child_session_id: _settle_child_worktree(
+            context,
+            services,
+            task_id=outcome.child_session_id,
+            status=outcome.status,
         )
+        for outcome in outcomes
+    }
+    extra_worktrees: list[dict[str, object]] = []
+    extra_lines: list[str] = []
+    for child_id, record in state.children.items():
+        if child_id in delivered_ids:
+            continue
+        pending_wt = load_worktree_for_child(context.workspace, child_id)
+        if pending_wt is None or pending_wt.merge_status != "pending":
+            continue
+        extra_outcome = services.join_child(child_id, timeout_seconds=0)
+        if extra_outcome.status in ("running", "waiting", "idle"):
+            continue
+        settled = _settle_child_worktree(
+            context,
+            services,
+            task_id=child_id,
+            status=extra_outcome.status,
+        )
+        if settled is not None:
+            extra_worktrees.append({"task_id": child_id, **settled})
+            extra_lines.append(_header(child_id, record.label, record.subagent_type))
+            extra_lines.extend(_worktree_lines(settled))
+    children, rendered = _render_outcomes(outcomes, state, services, _resource_caller(context), worktrees=worktrees)
+    descendants = services.list_descendants()
+    pending = _pending_entries(state, descendants, set(state.children))
+    if not children and not pending and not extra_worktrees and not process_rows:
+        text = "Nothing to wait for."
+    else:
+        if process_rows and not children and not pending and not extra_worktrees:
+            lines = [f"Checked {len(process_rows)} background process(es)."]
+        elif process_rows:
+            lines = [
+                f"Delivered {len(children)} child result(s), checked {len(process_rows)} process(es); "
+                f"{len(pending)} current child run(s) remain pending."
+            ]
+        else:
+            lines = [f"Delivered {len(children)} child result(s); {len(pending)} current child run(s) remain pending."]
+        lines.extend(_pending_text(pending))
+        lines.extend(rendered)
+        if process_rows:
+            lines.append("Background process status:")
+            lines.extend(_render_process_line(proc) for proc in process_rows)
+        if extra_lines:
+            lines.append("Settled isolated worktree(s) from previously delivered child runs:")
+            lines.extend(extra_lines)
+        text = "\n\n".join(lines)
+    return ToolSuccess(
+        _WAIT_TOOL_NAME,
+        TextOutput(text),
+        body=WaitBody(children=children, pending=pending, worktrees=tuple(extra_worktrees), processes=process_rows),
+        changes=_worktree_changes([*worktrees.values(), *extra_worktrees]),
+    )

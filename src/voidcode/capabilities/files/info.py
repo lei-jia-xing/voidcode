@@ -30,23 +30,16 @@ Plugins run as trusted Python code. Review the source before approving activatio
 Save this module as .voidcode/plugins/hello/__init__.py in the workspace.
 
 ```python
-from voidcode.sdk import Plugin, TextOutput, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk import NoArguments, Plugin, TextOutput, ToolEffect, ToolSuccess, tool
 
 
-class Hello:
-    definition = ToolDefinition(
-        name="hello",
-        description="Return a greeting.",
-        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-        effects=frozenset({ToolEffect.READ}),
-    )
-
-    def invoke(self, call, *, context, services):
-        return ToolSuccess(call.tool_name, TextOutput("Hello from the workspace."))
+@tool(name="hello", description="Return a greeting.", args=NoArguments, effects={ToolEffect.READ})
+def hello(args, *, context, services):
+    return ToolSuccess("hello", TextOutput("Hello from the workspace."))
 
 
 def create_plugin(config):
-    return Plugin(tools=(Hello(),))
+    return Plugin(tools=(hello,))
 ```
 
 1. The workspace discovers this directory automatically. Explicit plugin configuration

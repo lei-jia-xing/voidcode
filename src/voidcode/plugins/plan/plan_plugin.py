@@ -6,7 +6,6 @@ import threading
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
-from typing import ClassVar
 
 from pydantic import Field, field_validator
 
@@ -15,12 +14,11 @@ from voidcode.capabilities.plan_queries import ACTIVE_PLAN, ActivePlanAnswer, Ac
 from voidcode.capabilities.prompts import load_prompt
 from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.commands import (
-    CommandDefinition,
     CommandInvocation,
     CommandPresentation,
     CommandResult,
-    PydanticCommand,
     SlashEntry,
+    command,
 )
 from voidcode.sdk.hooks import ContextContribution, PluginFact, RunFinishedFact
 from voidcode.sdk.invocation import ToolContext
@@ -148,264 +146,244 @@ class _PlanUseArgs(Arguments):
         return stripped
 
 
-class PlanCommand(PydanticCommand[_PlanArgs]):
+@command(
+    args=_PlanArgs,
+    name="plan",
+    description="Enter planning mode or inspect the active plan under local://plans/.",
+    entry=SlashEntry(path=("plan",), argument="focus"),
+    effects=frozenset({ToolEffect.SESSION}),
+    busy_gate=False,
+)
+def plan_command(args: _PlanArgs, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
     """Enter plan mode or inspect the active ``local://plans/`` draft."""
+    plan_model = resolve_role_model(services, "plan", "slow")
+    already_active = services.overlay_active()
+    state, version = _load_plan_state(services)
+    focus = args.focus if args.focus is not None else (state.focus if already_active or state.phase == "drafting" else None)
+    try:
+        services.set_overlay(tier="read-only", model=plan_model)
+    except ValueError as exc:
+        return CommandResult(status="error", error=str(exc))
+    overlay = services.overlay_state()
+    effective_model = overlay.model if overlay is not None else plan_model
 
-    args_model = _PlanArgs
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="plan",
-        description="Enter planning mode or inspect the active plan under local://plans/.",
-        entry=SlashEntry(path=("plan",), argument="focus"),
-        effects=frozenset({ToolEffect.SESSION}),
-        busy_gate=False,
-    )
-
-    def invoke_args(self, args: _PlanArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        plan_model = resolve_role_model(services, "plan", "slow")
-        already_active = services.overlay_active()
-        state, version = _load_plan_state(services)
-        focus = args.focus if args.focus is not None else (state.focus if already_active or state.phase == "drafting" else None)
-        try:
-            services.set_overlay(tier="read-only", model=plan_model)
-        except ValueError as exc:
-            return CommandResult(status="error", error=str(exc))
-        overlay = services.overlay_state()
-        effective_model = overlay.model if overlay is not None else plan_model
-
-        if not already_active:
-            next_uri = state.plan_uri if state.phase == "drafting" else _allocate_plan_uri(services, focus)
-            next_state = PlanState(phase="drafting", focus=focus, plan_uri=next_uri, approval_note=None)
-            services.replace_state(next_state.as_payload(), expected_version=version, scope="session")
-            _record_active_plan(invocation.context.workspace, invocation.context.session_id, next_state, active=True)
-            event_payload: dict[str, object] = {"plan_uri": next_state.plan_uri}
-            if effective_model is not None:
-                event_payload["model"] = effective_model
-            if focus is not None:
-                event_payload["focus"] = focus
-            services.stage_event("plan_mode_enabled", event_payload)
-            lines = [ENABLED_OUTPUT, f"Plan file: {next_state.plan_uri}"]
-            if effective_model is not None:
-                lines.append(f"Planning model: {effective_model}")
-            if focus is not None:
-                lines.append(f"Focus: {focus}")
-            return CommandResult(
-                status="ok",
-                output="\n".join(lines),
-                data={"active": True, "changed": True, "model": effective_model, "focus": focus, "plan_uri": next_state.plan_uri},
-            )
-
-        changed_focus = args.focus is not None and args.focus != state.focus
-        next_state = replace(state, phase="drafting", focus=focus)
-        if changed_focus or state.phase != "drafting":
-            services.replace_state(next_state.as_payload(), expected_version=version, scope="session")
+    if not already_active:
+        next_uri = state.plan_uri if state.phase == "drafting" else _allocate_plan_uri(services, focus)
+        next_state = PlanState(phase="drafting", focus=focus, plan_uri=next_uri, approval_note=None)
+        services.replace_state(next_state.as_payload(), expected_version=version, scope="session")
         _record_active_plan(invocation.context.workspace, invocation.context.session_id, next_state, active=True)
-        draft_text = _read_plan_file(services, next_state.plan_uri)
-        all_plans = _summarize_entries(services)
-        other_plans = all_plans if len(all_plans) > 1 else ()
-        output = _render_plan_markdown(next_state, model=effective_model, draft_text=draft_text, other_plans=other_plans)
-        return CommandResult(
-            status="ok",
-            output=output,
-            data={"active": True, "changed": changed_focus, "model": effective_model, "focus": focus, "plan_uri": next_state.plan_uri},
-            presentation=_review_presentation(
-                next_state,
-                model=effective_model,
-                active=True,
-                draft_text=draft_text,
-                other_plans=other_plans,
-            ),
-        )
-
-
-class PlanListCommand(PydanticCommand[NoArguments]):
-    """List all saved plans in ``local://plans/`` for the active session."""
-
-    args_model = NoArguments
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="plan.list",
-        description="List all plans saved under local://plans/ in this session.",
-        entry=SlashEntry(path=("plan", "list")),
-        effects=frozenset({ToolEffect.SESSION}),
-        busy_gate=False,
-    )
-
-    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = (args, invocation)
-        state, _ = _load_plan_state(services)
-        raw_entries = _list_plan_entries(services)
-        if not raw_entries:
-            return CommandResult(
-                status="ok",
-                output=f"No plan files saved under {PLANS_URI_PREFIX} yet.",
-                data={"active_uri": state.plan_uri, "plans": []},
-            )
-        root = services.session_local_dir(create=False).resolve()
-        lines = [f"## Session Plans ({len(raw_entries)})"]
-        payload_plans: list[dict[str, object]] = []
-        choice_options: list[dict[str, object]] = []
-        for uri, path in raw_entries:
-            text = _read_plan_path(path, root=root, plan_uri=uri)
-            summary = _summary_line(text)
-            is_active = uri == state.plan_uri
-            marker = " *(active)*" if is_active else ""
-            suffix = f" — {summary}" if summary else ""
-            lines.append(f"- `{uri}`{marker}{suffix}")
-            payload_plans.append({"uri": uri, "active": is_active, "summary": summary})
-            short_name = uri.removeprefix(PLANS_URI_PREFIX)
-            label = f"{short_name} — {summary}" if summary else short_name
-            line_count = len(text.splitlines()) if text else 0
-            detail = "active" if is_active else f"{line_count} lines"
-            preview = "\n".join(text.splitlines()[:16])[:1200] if text else "(empty plan file)"
-            choice_options.append(
-                {
-                    "id": uri,
-                    "label": label,
-                    "recommended": is_active,
-                    "detail": detail,
-                    "preview": preview,
-                }
-            )
-        content = "\n".join(lines)
-        return CommandResult(
-            status="ok",
-            output=content,
-            data={"active_uri": state.plan_uri, "plans": payload_plans},
-            presentation=CommandPresentation(
-                title="Session Plans",
-                view_type="choices",
-                data={
-                    "options": choice_options,
-                    "action": "plan.use",
-                    "argument_name": "target",
-                },
-            ),
-        )
-
-
-class PlanUseCommand(PydanticCommand[_PlanUseArgs]):
-    """Switch the active plan URI to an existing file in ``local://plans/``."""
-
-    args_model = _PlanUseArgs
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="plan.use",
-        description="Select which plan file under local://plans/ is active.",
-        entry=SlashEntry(path=("plan", "use"), argument="target"),
-        effects=frozenset({ToolEffect.SESSION}),
-        busy_gate=False,
-    )
-
-    def invoke_args(self, args: _PlanUseArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        try:
-            selected_uri = _resolve_plan_selector(services, args.target)
-        except ValueError as exc:
-            return CommandResult(status="error", error=str(exc))
-        state, version = _load_plan_state(services)
-        overlay_active = services.overlay_active()
-        next_phase: PlanPhase = "drafting" if overlay_active or state.phase in ("idle", "completed") else state.phase
-        changed = selected_uri != state.plan_uri or next_phase != state.phase
-        next_state = replace(state, phase=next_phase, plan_uri=selected_uri, approval_note=None if next_phase == "drafting" else state.approval_note)
-        if changed:
-            services.replace_state(next_state.as_payload(), expected_version=version, scope="session")
-            services.stage_event("plan_selected", {"plan_uri": selected_uri})
-        _record_active_plan(invocation.context.workspace, invocation.context.session_id, next_state, active=overlay_active)
-        draft_text = _read_plan_file(services, selected_uri)
-        summary = _summary_line(draft_text)
-        output = f"Active plan set to {selected_uri}." + (f"\nSummary: {summary}" if summary else "")
-        return CommandResult(
-            status="ok",
-            output=output,
-            data={"plan_uri": selected_uri, "phase": next_phase, "changed": changed, "summary": summary},
-        )
-
-
-class PlanApproveCommand(PydanticCommand[_PlanApproveArgs]):
-    """Approve the active plan file, restore the default model, and hand off for execution."""
-
-    args_model = _PlanApproveArgs
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="plan.approve",
-        description="Approve plan, restore default implementation model, and hand off for execution.",
-        entry=SlashEntry(path=("plan", "approve"), argument="note"),
-        effects=frozenset({ToolEffect.SESSION}),
-        busy_gate=False,
-    )
-
-    def invoke_args(self, args: _PlanApproveArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        active = services.overlay_active()
-        state, version = _load_plan_state(services)
-        if not active and state.phase != "drafting":
-            return CommandResult(status="error", error="Plan mode is not active and no pending plan draft exists to approve.")
-        draft_text = _read_plan_file(services, state.plan_uri)
-        if draft_text is None:
-            return CommandResult(status="error", error=draft_required_message(state.plan_uri))
-        approved_state = replace(
-            state,
-            phase="approved",
-            approval_note=args.note if args.note is not None else state.approval_note,
-        )
-        services.replace_state(approved_state.as_payload(), expected_version=version, scope="session")
-        cleared = services.clear_overlay()
-        _record_active_plan(invocation.context.workspace, invocation.context.session_id, approved_state, active=False)
-        still_ro = services.session_read_only()
-        services.stage_event(
-            "plan_approved",
-            {
-                "plan_uri": approved_state.plan_uri,
-                "has_plan_file": True,
-                "cleared_overlay": cleared,
-            },
-        )
-        lines = [APPROVED_OUTPUT, f"Plan file: {approved_state.plan_uri}"]
-        summary = _summary_line(draft_text) or approved_state.focus
-        if summary:
-            lines.append(f"Summary: {summary}")
-        if still_ro:
-            lines.append(READ_ONLY_AFTER_PLAN)
+        event_payload: dict[str, object] = {"plan_uri": next_state.plan_uri}
+        if effective_model is not None:
+            event_payload["model"] = effective_model
+        if focus is not None:
+            event_payload["focus"] = focus
+        services.stage_event("plan_mode_enabled", event_payload)
+        lines = [ENABLED_OUTPUT, f"Plan file: {next_state.plan_uri}"]
+        if effective_model is not None:
+            lines.append(f"Planning model: {effective_model}")
+        if focus is not None:
+            lines.append(f"Focus: {focus}")
         return CommandResult(
             status="ok",
             output="\n".join(lines),
-            data={
-                "active": False,
-                "approved": True,
-                "changed": cleared,
-                "read_only": still_ro,
-                "plan_uri": approved_state.plan_uri,
-                "has_plan_file": True,
-            },
+            data={"active": True, "changed": True, "model": effective_model, "focus": focus, "plan_uri": next_state.plan_uri},
         )
 
-
-class PlanOffCommand(PydanticCommand[NoArguments]):
-    """Leave plan mode: revoke this owner's overlay and clear pending plan handoff."""
-
-    args_model = NoArguments
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="plan.off",
-        description="Leave plan mode without approving execution.",
-        entry=SlashEntry(path=("plan", "off")),
-        effects=frozenset({ToolEffect.SESSION}),
-        busy_gate=False,
+    changed_focus = args.focus is not None and args.focus != state.focus
+    next_state = replace(state, phase="drafting", focus=focus)
+    if changed_focus or state.phase != "drafting":
+        services.replace_state(next_state.as_payload(), expected_version=version, scope="session")
+    _record_active_plan(invocation.context.workspace, invocation.context.session_id, next_state, active=True)
+    draft_text = _read_plan_file(services, next_state.plan_uri)
+    all_plans = _summarize_entries(services)
+    other_plans = all_plans if len(all_plans) > 1 else ()
+    output = _render_plan_markdown(next_state, model=effective_model, draft_text=draft_text, other_plans=other_plans)
+    return CommandResult(
+        status="ok",
+        output=output,
+        data={"active": True, "changed": changed_focus, "model": effective_model, "focus": focus, "plan_uri": next_state.plan_uri},
+        presentation=_review_presentation(
+            next_state,
+            model=effective_model,
+            active=True,
+            draft_text=draft_text,
+            other_plans=other_plans,
+        ),
     )
 
-    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = args
-        cleared = services.clear_overlay()
-        state, version = _load_plan_state(services)
-        state_changed = state.phase in ("drafting", "approved")
-        if state_changed:
-            services.replace_state(replace(state, phase="idle", approval_note=None).as_payload(), expected_version=version, scope="session")
-        _record_active_plan(invocation.context.workspace, invocation.context.session_id, state, active=False)
-        changed = cleared or state_changed
-        if changed:
-            services.stage_event("plan_mode_disabled", {})
-        still_ro = services.session_read_only()
-        output = DISABLED_OUTPUT if not still_ro else f"{DISABLED_OUTPUT}\n{READ_ONLY_AFTER_PLAN}"
-        return CommandResult(status="ok", output=output, data={"active": False, "changed": changed, "read_only": still_ro})
+
+@command(
+    args=NoArguments,
+    name="plan.list",
+    description="List all plans saved under local://plans/ in this session.",
+    entry=SlashEntry(path=("plan", "list")),
+    effects=frozenset({ToolEffect.SESSION}),
+    busy_gate=False,
+)
+def plan_list(args: NoArguments, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    """List all saved plans in ``local://plans/`` for the active session."""
+    _ = (args, invocation)
+    state, _ = _load_plan_state(services)
+    raw_entries = _list_plan_entries(services)
+    if not raw_entries:
+        return CommandResult(
+            status="ok",
+            output=f"No plan files saved under {PLANS_URI_PREFIX} yet.",
+            data={"active_uri": state.plan_uri, "plans": []},
+        )
+    root = services.session_local_dir(create=False).resolve()
+    lines = [f"## Session Plans ({len(raw_entries)})"]
+    payload_plans: list[dict[str, object]] = []
+    choice_options: list[dict[str, object]] = []
+    for uri, path in raw_entries:
+        text = _read_plan_path(path, root=root, plan_uri=uri)
+        summary = _summary_line(text)
+        is_active = uri == state.plan_uri
+        marker = " *(active)*" if is_active else ""
+        suffix = f" — {summary}" if summary else ""
+        lines.append(f"- `{uri}`{marker}{suffix}")
+        payload_plans.append({"uri": uri, "active": is_active, "summary": summary})
+        short_name = uri.removeprefix(PLANS_URI_PREFIX)
+        label = f"{short_name} — {summary}" if summary else short_name
+        line_count = len(text.splitlines()) if text else 0
+        detail = "active" if is_active else f"{line_count} lines"
+        preview = "\n".join(text.splitlines()[:16])[:1200] if text else "(empty plan file)"
+        choice_options.append(
+            {
+                "id": uri,
+                "label": label,
+                "recommended": is_active,
+                "detail": detail,
+                "preview": preview,
+            }
+        )
+    content = "\n".join(lines)
+    return CommandResult(
+        status="ok",
+        output=content,
+        data={"active_uri": state.plan_uri, "plans": payload_plans},
+        presentation=CommandPresentation(
+            title="Session Plans",
+            view_type="choices",
+            data={
+                "options": choice_options,
+                "action": "plan.use",
+                "argument_name": "target",
+            },
+        ),
+    )
+
+
+@command(
+    args=_PlanUseArgs,
+    name="plan.use",
+    description="Select which plan file under local://plans/ is active.",
+    entry=SlashEntry(path=("plan", "use"), argument="target"),
+    effects=frozenset({ToolEffect.SESSION}),
+    busy_gate=False,
+)
+def plan_use(args: _PlanUseArgs, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    """Switch the active plan URI to an existing file in ``local://plans/``."""
+    try:
+        selected_uri = _resolve_plan_selector(services, args.target)
+    except ValueError as exc:
+        return CommandResult(status="error", error=str(exc))
+    state, version = _load_plan_state(services)
+    overlay_active = services.overlay_active()
+    next_phase: PlanPhase = "drafting" if overlay_active or state.phase in ("idle", "completed") else state.phase
+    changed = selected_uri != state.plan_uri or next_phase != state.phase
+    next_state = replace(state, phase=next_phase, plan_uri=selected_uri, approval_note=None if next_phase == "drafting" else state.approval_note)
+    if changed:
+        services.replace_state(next_state.as_payload(), expected_version=version, scope="session")
+        services.stage_event("plan_selected", {"plan_uri": selected_uri})
+    _record_active_plan(invocation.context.workspace, invocation.context.session_id, next_state, active=overlay_active)
+    draft_text = _read_plan_file(services, selected_uri)
+    summary = _summary_line(draft_text)
+    output = f"Active plan set to {selected_uri}." + (f"\nSummary: {summary}" if summary else "")
+    return CommandResult(
+        status="ok",
+        output=output,
+        data={"plan_uri": selected_uri, "phase": next_phase, "changed": changed, "summary": summary},
+    )
+
+
+@command(
+    args=_PlanApproveArgs,
+    name="plan.approve",
+    description="Approve plan, restore default implementation model, and hand off for execution.",
+    entry=SlashEntry(path=("plan", "approve"), argument="note"),
+    effects=frozenset({ToolEffect.SESSION}),
+    busy_gate=False,
+)
+def plan_approve(args: _PlanApproveArgs, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    """Approve the active plan file, restore the default model, and hand off for execution."""
+    active = services.overlay_active()
+    state, version = _load_plan_state(services)
+    if not active and state.phase != "drafting":
+        return CommandResult(status="error", error="Plan mode is not active and no pending plan draft exists to approve.")
+    draft_text = _read_plan_file(services, state.plan_uri)
+    if draft_text is None:
+        return CommandResult(status="error", error=draft_required_message(state.plan_uri))
+    approved_state = replace(
+        state,
+        phase="approved",
+        approval_note=args.note if args.note is not None else state.approval_note,
+    )
+    services.replace_state(approved_state.as_payload(), expected_version=version, scope="session")
+    cleared = services.clear_overlay()
+    _record_active_plan(invocation.context.workspace, invocation.context.session_id, approved_state, active=False)
+    still_ro = services.session_read_only()
+    services.stage_event(
+        "plan_approved",
+        {
+            "plan_uri": approved_state.plan_uri,
+            "has_plan_file": True,
+            "cleared_overlay": cleared,
+        },
+    )
+    lines = [APPROVED_OUTPUT, f"Plan file: {approved_state.plan_uri}"]
+    summary = _summary_line(draft_text) or approved_state.focus
+    if summary:
+        lines.append(f"Summary: {summary}")
+    if still_ro:
+        lines.append(READ_ONLY_AFTER_PLAN)
+    return CommandResult(
+        status="ok",
+        output="\n".join(lines),
+        data={
+            "active": False,
+            "approved": True,
+            "changed": cleared,
+            "read_only": still_ro,
+            "plan_uri": approved_state.plan_uri,
+            "has_plan_file": True,
+        },
+    )
+
+
+@command(
+    args=NoArguments,
+    name="plan.off",
+    description="Leave plan mode without approving execution.",
+    entry=SlashEntry(path=("plan", "off")),
+    effects=frozenset({ToolEffect.SESSION}),
+    busy_gate=False,
+)
+def plan_off(args: NoArguments, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    """Leave plan mode: revoke this owner's overlay and clear pending plan handoff."""
+    _ = args
+    cleared = services.clear_overlay()
+    state, version = _load_plan_state(services)
+    state_changed = state.phase in ("drafting", "approved")
+    if state_changed:
+        services.replace_state(replace(state, phase="idle", approval_note=None).as_payload(), expected_version=version, scope="session")
+    _record_active_plan(invocation.context.workspace, invocation.context.session_id, state, active=False)
+    changed = cleared or state_changed
+    if changed:
+        services.stage_event("plan_mode_disabled", {})
+    still_ro = services.session_read_only()
+    output = DISABLED_OUTPUT if not still_ro else f"{DISABLED_OUTPUT}\n{READ_ONLY_AFTER_PLAN}"
+    return CommandResult(status="ok", output=output, data={"active": False, "changed": changed, "read_only": still_ro})
 
 
 def plan_context(context: ToolContext, services: PluginServices) -> ContextContribution | None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import ClassVar, Literal, NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -12,7 +12,14 @@ from voidcode.capabilities.context_queries import CompactionTotals, PrePruneStat
 from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
+from voidcode.sdk.commands import (
+    Command,
+    CommandInvocation,
+    CommandPresentation,
+    CommandResult,
+    SlashEntry,
+    command,
+)
 from voidcode.sdk.hooks import ContextOverflowContext, PluginFact, RunFinishedFact, UsageFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import SessionForkContext, parse_plugin_config
@@ -604,16 +611,10 @@ class _CompactArguments(Arguments):
     focus: str | None = Field(default=None, max_length=2000, description="Optional details or constraints to preserve in the summary.")
 
 
-class CompactCommand(PydanticCommand[_CompactArguments]):
-    """``/compact``: project the covered prefix on demand and report the core's accounting."""
+def create_compact_command(config: CompactionConfig, *, on_update: Callable[[str], None] | None = None) -> Command:
 
-    args_model = _CompactArguments
-
-    def __init__(self, config: CompactionConfig, *, on_update: Callable[[str], None] | None = None) -> None:
-        self._config = config
-        self._on_update = on_update
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
+    @command(
+        args=_CompactArguments,
         name="compact",
         description="Summarize the covered conversation prefix into one system message.",
         # The projection is session state the core owns; the command declares it as such.
@@ -621,8 +622,7 @@ class CompactCommand(PydanticCommand[_CompactArguments]):
         busy_gate=True,
         entry=SlashEntry(path=("compact",), argument="focus"),
     )
-
-    def invoke_args(self, args: _CompactArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def handle(args: _CompactArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = invocation
         state, version = _store(services).load()
         events, reached_end = _read_window(services)
@@ -640,7 +640,7 @@ class CompactCommand(PydanticCommand[_CompactArguments]):
             services,
             state=state,
             version=version,
-            config=self._config,
+            config=config,
             reason="manual",
             events=events,
             reached_end=reached_end,
@@ -648,8 +648,8 @@ class CompactCommand(PydanticCommand[_CompactArguments]):
             focus=args.focus,
         )
         if outcome.status == "projected":
-            if self._on_update is not None:
-                self._on_update(services.session_info().session_id)
+            if on_update is not None:
+                on_update(services.session_info().session_id)
             return _compact_receipt(
                 output=(
                     f"Compacted events {outcome.covered_from_sequence}-{outcome.covered_to_sequence}: "
@@ -676,6 +676,8 @@ class CompactCommand(PydanticCommand[_CompactArguments]):
                 "covered_events": None,
             },
         )
+
+    return handle
 
 
 def prepare_compaction_deactivation(
@@ -716,7 +718,7 @@ __all__ = [
     "CONTEXT_COMPACTED_EVENT",
     "DEFAULT_KEEP_RECENT_TOKENS",
     "SCHEMA_VERSION",
-    "CompactCommand",
+    "create_compact_command",
     "CompactionConfig",
     "CompactionState",
     "LastProjection",

@@ -199,17 +199,27 @@ def test_monitor_detail_paging_reaches_every_marker_exactly_once(tmp_path: Path)
         plugin_dir = tmp_path / "marker_plugin"
         plugin_dir.mkdir(parents=True, exist_ok=True)
         (plugin_dir / "__init__.py").write_text(
+            "from voidcode.sdk.arguments import JsonArguments\n"
+            "from voidcode.sdk.tools import tool\n"
             "from voidcode.sdk.plugin import Plugin\n"
-            "from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess\n"
-            "class MarkerTool:\n"
-            "    definition = ToolDefinition(name='marker_tool', description='echo one marker',\n"
-            "        input_schema={'type': 'object', 'properties': {'marker': {'type': 'string'}},\n"
-            "        'required': ['marker'], 'additionalProperties': False},\n"
-            "        effects=frozenset({ToolEffect.READ}))\n"
-            "    def invoke(self, call, *, context, services):\n"
-            "        return ToolSuccess(call.tool_name, TextOutput(str(call.arguments['marker'])))\n"
+            "from voidcode.sdk.tools import TextOutput, ToolEffect, ToolSuccess\n"
+            "@tool(\n"
+            '    name="marker_tool",\n'
+            '    description="echo one marker",\n'
+            "    args=JsonArguments(\n"
+            "        {\n"
+            '            "type": "object",\n'
+            '            "properties": {"marker": {"type": "string"}},\n'
+            '            "required": ["marker"],\n'
+            '            "additionalProperties": False,\n'
+            "        }\n"
+            "    ),\n"
+            "    effects=frozenset({ToolEffect.READ}),\n"
+            ")\n"
+            "def marker_tool(args, *, context, services):\n"
+            "    return ToolSuccess('marker_tool', TextOutput(str(args['marker'])))\n"
             "def create_plugin(config):\n"
-            "    return Plugin(tools=(MarkerTool(),))\n",
+            "    return Plugin(tools=(marker_tool,))\n",
             encoding="utf-8",
         )
         workspace = tmp_path / "workspace"
@@ -555,16 +565,20 @@ def test_reserved_claim_loses_to_first_run_at_boundary(tmp_path: Path) -> None:
 def test_parked_settle_pin_refuses_after_newer_run_claims(tmp_path: Path) -> None:
     """A bound parked settle gated at the batch interrupter never settles the newer run."""
     probe_code = (
+        "from voidcode.sdk.arguments import JsonArguments\n"
+        "from voidcode.sdk.tools import tool\n"
         "from voidcode.sdk.plugin import Plugin\n"
-        "from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess\n"
-        "class Probe:\n"
-        "    definition = ToolDefinition(name='park_probe', description='write probe',\n"
-        "        input_schema={'type': 'object', 'properties': {}, 'additionalProperties': False},\n"
-        "        effects=frozenset({ToolEffect.WRITE}))\n"
-        "    def invoke(self, call, *, context, services):\n"
-        "        return ToolSuccess(call.tool_name, TextOutput('probe ran'))\n"
+        "from voidcode.sdk.tools import TextOutput, ToolEffect, ToolSuccess\n"
+        "@tool(\n"
+        '    name="park_probe",\n'
+        '    description="write probe",\n'
+        '    args=JsonArguments({"type": "object", "properties": {}, "additionalProperties": False}),\n'
+        "    effects=frozenset({ToolEffect.WRITE}),\n"
+        ")\n"
+        "def probe(args, *, context, services):\n"
+        "    return ToolSuccess('park_probe', TextOutput('probe ran'))\n"
         "def create_plugin(config):\n"
-        "    return Plugin(tools=(Probe(),))\n"
+        "    return Plugin(tools=(probe,))\n"
     )
     call = {"id": "probe-1", "type": "function", "function": {"name": "park_probe", "arguments": "{}"}}
     replies = [
@@ -764,26 +778,27 @@ def test_cancelled_sdk_invocation_cannot_register_work_after_the_fence(tmp_path:
         source.mkdir()
         (source / "__init__.py").write_text(
             """
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolEffect, ToolSuccess
 
-class Register:
-    definition = ToolDefinition(
-        name="late_register",
-        description="Register child work at a cancellation boundary.",
-        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-        effects=frozenset({ToolEffect.SESSION}),
-    )
-    def invoke(self, call, *, context, services):
-        if OPERATION == "spawn":
-            services.spawn_child("fresh child", notify_on_completion=False)
-        else:
-            child = services.list_descendants()[0].session_id
-            services.send_child(child, "fresh follow-up", notify_on_completion=False)
-        return ToolSuccess(call.tool_name, TextOutput("registered"))
+@tool(
+    name="late_register",
+    description="Register child work at a cancellation boundary.",
+    args=JsonArguments({"type": "object", "properties": {}, "additionalProperties": False}),
+    effects=frozenset({ToolEffect.SESSION}),
+)
+def register(args, *, context, services):
+    if OPERATION == "spawn":
+        services.spawn_child("fresh child", notify_on_completion=False)
+    else:
+        child = services.list_descendants()[0].session_id
+        services.send_child(child, "fresh follow-up", notify_on_completion=False)
+    return ToolSuccess('late_register', TextOutput("registered"))
 
 def create_plugin(config):
-    return Plugin(tools=(Register(),))
+    return Plugin(tools=(register,))
 """.replace("OPERATION", repr(operation)),
             encoding="utf-8",
         )

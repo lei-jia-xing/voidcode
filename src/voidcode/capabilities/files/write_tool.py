@@ -8,7 +8,6 @@ import tempfile
 from dataclasses import dataclass
 from io import StringIO
 from pathlib import Path
-from typing import ClassVar
 
 from pydantic import Field
 
@@ -22,15 +21,14 @@ from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
     ApprovalPreviewSpec,
     Change,
-    PydanticTool,
     TextOutput,
-    ToolDefinition,
     ToolDiagnostics,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
     clip_utf8_bytes,
+    tool,
 )
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
@@ -220,218 +218,214 @@ def _commit_overwrite(
         temp_path.unlink(missing_ok=True)
 
 
-class WriteTool(PydanticTool[_WriteArgs]):
-    args_model = _WriteArgs
+@tool(
+    args=_WriteArgs,
+    name="write",
+    icon=Icon(glyph="✚"),
+    description="Write a UTF-8 file in the workspace or local:// (max 64 KiB).",
+    manual=(
+        "- Targets a workspace-relative path or a session-local scratch URI (local://<path>).\n"
+        "- Creates a new file or atomically overwrites an existing file.\n"
+        "- Prefer edit when modifying a bounded region of an existing file."
+    ),
+    effects=frozenset({ToolEffect.WRITE}),
+    path_argument_keys=("path",),
+    supports_local_uris=True,
+    replay_policy="never",
+    approval_preview=ApprovalPreviewSpec(
+        path_key="path",
+        before_key=None,
+        after_key="content",
+    ),
+)
+@expected_failures(tool_name="write")
+def write(
+    args: _WriteArgs,
+    *,
+    context: ToolContext,
+    services: PluginServices,
+) -> ToolResult:
+    if context.abort_signal is not None and context.abort_signal.cancelled:
+        return ToolFailure(
+            write.definition.name,
+            error="write cancelled before committing the file",
+            execution=CONFIRMED_CANCELLED_STOP,
+        )
 
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="write",
-        icon=Icon(glyph="✚"),
-        description="Write a UTF-8 file in the workspace or local:// (max 64 KiB).",
-        manual=(
-            "- Targets a workspace-relative path or a session-local scratch URI (local://<path>).\n"
-            "- Creates a new file or atomically overwrites an existing file.\n"
-            "- Prefer edit when modifying a bounded region of an existing file."
-        ),
-        effects=frozenset({ToolEffect.WRITE}),
-        path_argument_keys=("path",),
-        supports_local_uris=True,
-        replay_policy="never",
-        approval_preview=ApprovalPreviewSpec(
-            path_key="path",
-            before_key=None,
-            after_key="content",
-        ),
-    )
+    workspace = context.require_workspace().resolve()
+    content_bytes = args.content.encode("utf-8")
+    enforce_content_bound(len(content_bytes), tool_name=write.definition.name)
 
-    @expected_failures
-    def invoke_args(
-        self,
-        args: _WriteArgs,
-        *,
-        context: ToolContext,
-        services: PluginServices,
-    ) -> ToolResult:
-        if context.abort_signal is not None and context.abort_signal.cancelled:
-            return ToolFailure(
-                self.definition.name,
-                error="write cancelled before committing the file",
-                execution=CONFIRMED_CANCELLED_STOP,
-            )
+    try:
+        is_local = parse_local_relative(args.path) is not None
+        local_root = services.session_local_dir(create=True) if is_local else None
+        candidate, display_path, is_local = resolve_target_path(
+            workspace,
+            args.path,
+            local_root=local_root,
+            allow_outside_workspace=False,
+        )
+    except PathEscapesWorkspaceError:
+        return outside_workspace_failure(write.definition.name, args.path)
+    except (OSError, ValueError) as exc:
+        return invalid_path_failure(write.definition.name, args.path, detail=str(exc))
 
-        workspace = context.require_workspace().resolve()
-        content_bytes = args.content.encode("utf-8")
-        enforce_content_bound(len(content_bytes), tool_name=self.definition.name)
+    if candidate.is_dir():
+        raise_tool_diagnostic(
+            message=f"write refuses to overwrite a directory: {args.path}",
+            error_kind="tool_input_mismatch",
+            reason="not_a_regular_file",
+            retry_guidance="Retry with a file path; writing a file inside a directory creates that file.",
+            details={"path": display_path},
+        )
+    if literal_target_path(workspace, args.path, local_root=local_root).is_symlink():
+        raise_symlink_target(write.definition.name, args.path)
 
+    initial_stat: os.stat_result | None = None
+    initial_hash = ""
+    try:
+        if candidate.exists():
+            initial_stat = candidate.stat()
+            initial_hash = _hash_file(candidate)
+    except OSError as exc:
+        raise_tool_diagnostic(
+            message=f"write failed while inspecting {display_path}: {exc}",
+            error_kind="tool_execution_error",
+            reason="write_failed",
+            retry_guidance="Retry the write; if the failure persists, check the target's permissions.",
+            details={"path": display_path},
+        )
+
+    if context.abort_signal is not None and context.abort_signal.cancelled:
+        return ToolFailure(
+            write.definition.name,
+            error="write cancelled before committing the file",
+            execution=CONFIRMED_CANCELLED_STOP,
+        )
+
+    if initial_stat is not None and not is_local:
         try:
-            is_local = parse_local_relative(args.path) is not None
-            local_root = services.session_local_dir(create=True) if is_local else None
-            candidate, display_path, is_local = resolve_target_path(
-                workspace,
-                args.path,
-                local_root=local_root,
-                allow_outside_workspace=False,
-            )
-        except PathEscapesWorkspaceError:
-            return outside_workspace_failure(self.definition.name, args.path)
-        except (OSError, ValueError) as exc:
-            return invalid_path_failure(self.definition.name, args.path, detail=str(exc))
-
-        if candidate.is_dir():
-            raise_tool_diagnostic(
-                message=f"write refuses to overwrite a directory: {args.path}",
-                error_kind="tool_input_mismatch",
-                reason="not_a_regular_file",
-                retry_guidance="Retry with a file path; writing a file inside a directory creates that file.",
-                details={"path": display_path},
-            )
-        if literal_target_path(workspace, args.path, local_root=local_root).is_symlink():
-            raise_symlink_target(self.definition.name, args.path)
-
-        initial_stat: os.stat_result | None = None
-        initial_hash = ""
-        try:
-            if candidate.exists():
-                initial_stat = candidate.stat()
-                initial_hash = _hash_file(candidate)
-        except OSError as exc:
-            raise_tool_diagnostic(
-                message=f"write failed while inspecting {display_path}: {exc}",
-                error_kind="tool_execution_error",
-                reason="write_failed",
-                retry_guidance="Retry the write; if the failure persists, check the target's permissions.",
-                details={"path": display_path},
-            )
-
-        if context.abort_signal is not None and context.abort_signal.cancelled:
-            return ToolFailure(
-                self.definition.name,
-                error="write cancelled before committing the file",
-                execution=CONFIRMED_CANCELLED_STOP,
-            )
-
-        if initial_stat is not None and not is_local:
-            try:
-                expected_hash = _last_known_path_hash(services, display_path, candidate, context=context)
-            except _WriteCancelled:
-                return ToolFailure(
-                    self.definition.name,
-                    error="write cancelled before committing the file",
-                    execution=CONFIRMED_CANCELLED_STOP,
-                )
-            if expected_hash is not None and expected_hash != initial_hash:
-                preview = _stale_read_preview(
-                    candidate,
-                    initial_stat=initial_stat,
-                    display_path=display_path,
-                    proposed_content=args.content,
-                )
-                message = (
-                    f"write rejected because {display_path} changed on disk since it was last read "
-                    f"(expected SHA-256 {expected_hash}, found {initial_hash}).\n"
-                    f"{preview}"
-                )
-                return ToolFailure(
-                    self.definition.name,
-                    error=message,
-                    output=TextOutput(message),
-                    diagnostics=ToolDiagnostics(
-                        kind="stale_read",
-                        summary=message,
-                        details={
-                            "reason": "stale_read",
-                            "path": display_path,
-                            "expected_hash": expected_hash,
-                            "actual_hash": initial_hash,
-                        },
-                        guidance=f"Read {display_path} before overwriting, then retry write (or use edit) after reviewing the changes.",
-                    ),
-                )
-
-        try:
-            containment_root = local_root.resolve() if local_root is not None else workspace
-            candidate.parent.mkdir(parents=True, exist_ok=True)
-            parent_inside_workspace = candidate.parent.resolve().is_relative_to(containment_root)
-        except OSError as exc:
-            raise_tool_diagnostic(
-                message=f"write failed while preparing {display_path}: {exc}",
-                error_kind="tool_execution_error",
-                reason="write_failed",
-                retry_guidance="Retry the write; if the failure persists, check the target's parent directory permissions.",
-                details={"path": display_path},
-            )
-        if not parent_inside_workspace:
-            raise_tool_diagnostic(
-                message=f"write refuses a parent directory outside the workspace: {args.path}",
-                error_kind="tool_input_mismatch",
-                reason="outside_workspace",
-                retry_guidance="Retry with a workspace-relative path; read, glob, and grep may still access external files.",
-                details={"path": args.path},
-            )
-
-        before_text: str | None = None
-        try:
-            if initial_stat is None:
-                # ``os.link`` inside replace_file makes creation exclusive: a concurrently
-                # created target fails instead of being clobbered by a check-then-replace.
-                replace_file(candidate, content_bytes, expected_content=None)
-            else:
-                before_text = _commit_overwrite(
-                    candidate,
-                    content_bytes,
-                    initial_stat=initial_stat,
-                    initial_hash=initial_hash,
-                    context=context,
-                    display_path=display_path,
-                )
+            expected_hash = _last_known_path_hash(services, display_path, candidate, context=context)
         except _WriteCancelled:
             return ToolFailure(
-                self.definition.name,
+                write.definition.name,
                 error="write cancelled before committing the file",
                 execution=CONFIRMED_CANCELLED_STOP,
             )
-        except FileExistsError:
-            raise_tool_diagnostic(
-                message=f"write rejected because the target was created concurrently: {display_path}",
-                error_kind="stale_edit",
-                reason="commit_race",
-                retry_guidance="Inspect the target path and retry the write against the current state.",
-                details={"path": display_path},
+        if expected_hash is not None and expected_hash != initial_hash:
+            preview = _stale_read_preview(
+                candidate,
+                initial_stat=initial_stat,
+                display_path=display_path,
+                proposed_content=args.content,
             )
-        except OSError as exc:
-            raise_tool_diagnostic(
-                message=f"write failed while committing {display_path}: {exc}",
-                error_kind="tool_execution_error",
-                reason="write_failed",
-                retry_guidance="Retry the write; if the failure persists, check the target's parent directory permissions and free space.",
-                details={"path": display_path},
+            message = (
+                f"write rejected because {display_path} changed on disk since it was last read "
+                f"(expected SHA-256 {expected_hash}, found {initial_hash}).\n"
+                f"{preview}"
+            )
+            return ToolFailure(
+                write.definition.name,
+                error=message,
+                output=TextOutput(message),
+                diagnostics=ToolDiagnostics(
+                    kind="stale_read",
+                    summary=message,
+                    details={
+                        "reason": "stale_read",
+                        "path": display_path,
+                        "expected_hash": expected_hash,
+                        "actual_hash": initial_hash,
+                    },
+                    guidance=f"Read {display_path} before overwriting, then retry write (or use edit) after reviewing the changes.",
+                ),
             )
 
-        written_hash = hashlib.sha256(content_bytes).hexdigest()
-        output_text = f"Wrote {len(content_bytes)} byte(s) to {display_path} (SHA-256: {written_hash})"
-        diff_text: str | None = None
-        additions: int | None = None
-        deletions: int | None = None
-        if before_text is not None and before_text != args.content:
-            diff_text, additions, deletions = summarize_diff(path=display_path, before=before_text, after=args.content)
-            if diff_text:
-                output_text += f"\n{clip_diff_text(diff_text)}"
-
-        body = WriteResultBody(
-            path=display_path,
-            sha256=written_hash,
-            bytes=len(content_bytes),
-            diff=diff_text,
-            additions=additions,
-            deletions=deletions,
+    try:
+        containment_root = local_root.resolve() if local_root is not None else workspace
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        parent_inside_workspace = candidate.parent.resolve().is_relative_to(containment_root)
+    except OSError as exc:
+        raise_tool_diagnostic(
+            message=f"write failed while preparing {display_path}: {exc}",
+            error_kind="tool_execution_error",
+            reason="write_failed",
+            retry_guidance="Retry the write; if the failure persists, check the target's parent directory permissions.",
+            details={"path": display_path},
         )
+    if not parent_inside_workspace:
+        raise_tool_diagnostic(
+            message=f"write refuses a parent directory outside the workspace: {args.path}",
+            error_kind="tool_input_mismatch",
+            reason="outside_workspace",
+            retry_guidance="Retry with a workspace-relative path; read, glob, and grep may still access external files.",
+            details={"path": args.path},
+        )
+
+    before_text: str | None = None
+    try:
         if initial_stat is None:
-            added_lines = sum(1 for _ in StringIO(args.content, newline=""))
-            presentation = f"Created {display_path} (+{added_lines} -0)"
+            # ``os.link`` inside replace_file makes creation exclusive: a concurrently
+            # created target fails instead of being clobbered by a check-then-replace.
+            replace_file(candidate, content_bytes, expected_content=None)
         else:
-            presentation = "" if diff_text is not None else f"Wrote {len(content_bytes)} bytes to {display_path}"
-        return ToolSuccess(
-            self.definition.name,
-            output=TextOutput(output_text, presentation=presentation),
-            body=body,
-            changes=(Change(display_path, "create" if initial_stat is None else "update", content_hash=written_hash, scratch=is_local),),
+            before_text = _commit_overwrite(
+                candidate,
+                content_bytes,
+                initial_stat=initial_stat,
+                initial_hash=initial_hash,
+                context=context,
+                display_path=display_path,
+            )
+    except _WriteCancelled:
+        return ToolFailure(
+            write.definition.name,
+            error="write cancelled before committing the file",
+            execution=CONFIRMED_CANCELLED_STOP,
         )
+    except FileExistsError:
+        raise_tool_diagnostic(
+            message=f"write rejected because the target was created concurrently: {display_path}",
+            error_kind="stale_edit",
+            reason="commit_race",
+            retry_guidance="Inspect the target path and retry the write against the current state.",
+            details={"path": display_path},
+        )
+    except OSError as exc:
+        raise_tool_diagnostic(
+            message=f"write failed while committing {display_path}: {exc}",
+            error_kind="tool_execution_error",
+            reason="write_failed",
+            retry_guidance="Retry the write; if the failure persists, check the target's parent directory permissions and free space.",
+            details={"path": display_path},
+        )
+
+    written_hash = hashlib.sha256(content_bytes).hexdigest()
+    output_text = f"Wrote {len(content_bytes)} byte(s) to {display_path} (SHA-256: {written_hash})"
+    diff_text: str | None = None
+    additions: int | None = None
+    deletions: int | None = None
+    if before_text is not None and before_text != args.content:
+        diff_text, additions, deletions = summarize_diff(path=display_path, before=before_text, after=args.content)
+        if diff_text:
+            output_text += f"\n{clip_diff_text(diff_text)}"
+
+    body = WriteResultBody(
+        path=display_path,
+        sha256=written_hash,
+        bytes=len(content_bytes),
+        diff=diff_text,
+        additions=additions,
+        deletions=deletions,
+    )
+    if initial_stat is None:
+        added_lines = sum(1 for _ in StringIO(args.content, newline=""))
+        presentation = f"Created {display_path} (+{added_lines} -0)"
+    else:
+        presentation = "" if diff_text is not None else f"Wrote {len(content_bytes)} bytes to {display_path}"
+    return ToolSuccess(
+        write.definition.name,
+        output=TextOutput(output_text, presentation=presentation),
+        body=body,
+        changes=(Change(display_path, "create" if initial_stat is None else "update", content_hash=written_hash, scratch=is_local),),
+    )

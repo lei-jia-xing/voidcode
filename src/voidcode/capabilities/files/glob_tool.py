@@ -4,7 +4,6 @@ import heapq
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import ClassVar
 
 from pydantic import Field, ValidationInfo, field_validator
 
@@ -16,14 +15,13 @@ from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
     OutputBounds,
-    PydanticTool,
     TextOutput,
-    ToolDefinition,
     ToolDiagnostics,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
+    tool,
 )
 
 from ..tool_errors import expected_failures, raise_tool_diagnostic
@@ -108,328 +106,325 @@ class GlobResultBody:
         return payload
 
 
-class GlobTool(PydanticTool[GlobArgs]):
-    args_model = GlobArgs
+def _find_files(
+    search_dir: Path,
+    pattern: str,
+    *,
+    project_root: Path,
+    context: ToolContext,
+    include_hidden: bool = False,
+    gitignore: GitIgnoreMatcher | None = None,
+    limit: int = LIMIT,
+) -> tuple[list[str], bool, str | None]:
+    """Return the newest project-relative paths, breaking mtime ties by path."""
+    selected: list[tuple[float, str]] = []
+    truncated = False
+    search_error = None
+    files = search_files(
+        search_dir,
+        project_root=project_root,
+        signal=context.abort_signal,
+        include_hidden=include_hidden,
+        gitignore=gitignore,
+        pattern=pattern,
+    )
+    try:
+        for file in files:
+            # The worst retained match is at the root of the bounded max-heap.
+            entry = (-file.mtime, file.relative)
+            if len(selected) < limit:
+                heapq.heappush_max(selected, entry)
+            else:
+                truncated = True
+                heapq.heappushpop_max(selected, entry)
+    except OSError as exc:
+        search_error = str(exc)
+    return [path for _, path in sorted(selected)], truncated, search_error
 
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="glob",
-        icon=Icon(glyph="❋"),
-        description="Find workspace files by glob (newest first) or enumerate URIs such as tool://.",
-        manual=(
-            "- Pattern is relative to path (default '.').\n"
-            "- Default-ignored directories (.git, node_modules, __pycache__, dist, build, target, vendor, .venv, tmp, logs, ...)\n"
-            "  and .gitignore entries are skipped by default; set respect_gitignore=false to include ignored files.\n"
-            "- Hidden files are excluded by default; set include_hidden=true to include dotfiles.\n"
-            "- For URI scopes, follow next_offset even when matches is empty, and pass returned URIs to read."
+
+def _list_resources(args: GlobArgs, target_path: str, context: ToolContext, services: PluginServices) -> ToolResult:
+    if args.model_fields_set & {"include_hidden", "respect_gitignore"}:
+        raise_tool_diagnostic(
+            message="glob resource listings do not support filesystem filters",
+            error_kind="tool_input_mismatch",
+            reason="resource_search_arguments_unsupported",
+            retry_guidance="Use only path, pattern, offset and limit for a URI.",
+            details={"uri": target_path},
+        )
+    page = resource_page(
+        "glob",
+        target_path,
+        context,
+        lambda: services.enumerate_resource(
+            ResourceEnumRequest(
+                uri=target_path,
+                pattern=args.pattern,
+                offset=args.offset,
+                limit=min(args.limit, MAX_RESOURCE_PAGE_ITEMS),
+            )
         ),
-        effects=frozenset({ToolEffect.READ}),
-        path_argument_keys=("path",),
+    )
+    if isinstance(page, ToolFailure):
+        return page
+    matches = tuple(entry.uri for entry in page.entries if fnmatchcase(entry.uri.partition("://")[2], args.pattern))
+    partial = page.next_offset is not None or page.partial_reason is not None
+    body = GlobResultBody(
+        pattern=args.pattern,
+        path=target_path,
+        count=len(matches),
+        truncated=partial,
+        matches=matches,
+        next_offset=page.next_offset,
+        partial_reason=page.partial_reason,
+    )
+    text = "\n".join(matches) or "No matching URIs on this page."
+    if page.next_offset is not None:
+        text += f"\nContinue with offset={page.next_offset}."
+    if page.partial_reason:
+        text += f"\n{page.partial_reason}"
+    return ToolSuccess("glob", TextOutput(text, bounds=OutputBounds(truncated=partial, partial=partial or args.offset > 1)), body=body)
+
+
+def _glob_local(
+    args: GlobArgs,
+    target_path: str,
+    local_rel: str,
+    *,
+    context: ToolContext,
+    services: PluginServices,
+) -> ToolResult:
+    if args.offset != 1:
+        raise_tool_diagnostic(
+            message="glob offset requires a resource URI",
+            error_kind="tool_input_mismatch",
+            reason="invalid_arguments",
+            retry_guidance=_offset_retry_guidance(args.limit),
+        )
+    try:
+        local_root = services.session_local_dir(create=False)
+    except (OSError, ValueError) as exc:
+        raise_tool_diagnostic(
+            message=f"glob could not access local:// storage: {exc}",
+            error_kind="tool_input_mismatch",
+            reason="invalid_path",
+            retry_guidance="Retry with a valid local:// path.",
+            details={"path": target_path},
+        )
+    root = local_root.resolve()
+    search_path = root if not local_rel else (root / local_rel).resolve()
+    if not search_path.is_relative_to(root):
+        raise_tool_diagnostic(
+            message=f"glob could not resolve the search path {target_path!r}: Path escapes local:// root",
+            error_kind="tool_input_mismatch",
+            reason="invalid_path",
+            retry_guidance="Retry with a valid directory path.",
+            details={"path": target_path},
+        )
+    if not search_path.exists():
+        if not local_rel:
+            body = GlobResultBody(
+                pattern=args.pattern,
+                path=LOCAL_URI_PREFIX,
+                count=0,
+                truncated=False,
+                matches=(),
+                search_error=None,
+            )
+            return ToolSuccess(
+                tool_name=glob.definition.name,
+                output=TextOutput("No files found.", presentation="No files found."),
+                body=body,
+            )
+        raise_tool_diagnostic(
+            message=f"glob path does not exist: {target_path}",
+            error_kind="tool_input_mismatch",
+            reason="search_path_not_found",
+            retry_guidance="Retry with an existing directory path.",
+            details={"path": target_path},
+        )
+    if not search_path.is_dir():
+        raise_tool_diagnostic(
+            message=f"glob path must be a directory: {target_path}",
+            error_kind="tool_input_mismatch",
+            reason="search_path_not_directory",
+            retry_guidance="Retry with a directory path; glob searches directories, not single files.",
+            details={"path": target_path},
+        )
+    matched, truncated, search_error = _find_files(
+        search_path,
+        args.pattern,
+        project_root=root,
+        context=context,
+        include_hidden=args.include_hidden,
+        gitignore=None,
+        limit=args.limit,
+    )
+    if context.abort_signal is not None and context.abort_signal.cancelled:
+        return ToolFailure(
+            tool_name=glob.definition.name,
+            error="glob search cancelled",
+            output=TextOutput("glob search cancelled", bounds=OutputBounds(partial=True)),
+            execution=CONFIRMED_CANCELLED_STOP,
+        )
+    relative_matches = [f"{LOCAL_URI_PREFIX}{path}" for path in matched]
+    path_display = LOCAL_URI_PREFIX if not local_rel else f"{LOCAL_URI_PREFIX}{search_path.relative_to(root).as_posix()}"
+    return _finish_filesystem_glob(
+        pattern_value=args.pattern,
+        path_display=path_display,
+        relative_matches=relative_matches,
+        truncated=truncated,
+        search_error=search_error,
+        limit=args.limit,
     )
 
-    @staticmethod
-    def _find_files(
-        search_dir: Path,
-        pattern: str,
-        *,
-        project_root: Path,
-        context: ToolContext,
-        include_hidden: bool = False,
-        gitignore: GitIgnoreMatcher | None = None,
-        limit: int = LIMIT,
-    ) -> tuple[list[str], bool, str | None]:
-        """Return the newest project-relative paths, breaking mtime ties by path."""
-        selected: list[tuple[float, str]] = []
-        truncated = False
-        search_error = None
-        files = search_files(
-            search_dir,
-            project_root=project_root,
-            signal=context.abort_signal,
-            include_hidden=include_hidden,
-            gitignore=gitignore,
-            pattern=pattern,
-        )
-        try:
-            for file in files:
-                # The worst retained match is at the root of the bounded max-heap.
-                entry = (-file.mtime, file.relative)
-                if len(selected) < limit:
-                    heapq.heappush_max(selected, entry)
-                else:
-                    truncated = True
-                    heapq.heappushpop_max(selected, entry)
-        except OSError as exc:
-            search_error = str(exc)
-        return [path for _, path in sorted(selected)], truncated, search_error
 
-    @staticmethod
-    def _list_resources(args: GlobArgs, target_path: str, context: ToolContext, services: PluginServices) -> ToolResult:
-        if args.model_fields_set & {"include_hidden", "respect_gitignore"}:
-            raise_tool_diagnostic(
-                message="glob resource listings do not support filesystem filters",
-                error_kind="tool_input_mismatch",
-                reason="resource_search_arguments_unsupported",
-                retry_guidance="Use only path, pattern, offset and limit for a URI.",
-                details={"uri": target_path},
-            )
-        page = resource_page(
-            "glob",
-            target_path,
-            context,
-            lambda: services.enumerate_resource(
-                ResourceEnumRequest(
-                    uri=target_path,
-                    pattern=args.pattern,
-                    offset=args.offset,
-                    limit=min(args.limit, MAX_RESOURCE_PAGE_ITEMS),
-                )
+def _finish_filesystem_glob(
+    *,
+    pattern_value: str,
+    path_display: str,
+    relative_matches: list[str],
+    truncated: bool,
+    search_error: str | None,
+    limit: int,
+) -> ToolResult:
+    output = "\n".join(relative_matches) or "No files found."
+    if truncated and search_error is None:
+        if limit >= MAX_RESULT_LIMIT:
+            output += f"\n(Results truncated at maximum limit={MAX_RESULT_LIMIT}; narrow the pattern or path.)"
+        else:
+            output += f"\n(Results truncated to {limit} newest match(es); narrow the pattern/path or increase limit up to {MAX_RESULT_LIMIT}.)"
+    body = GlobResultBody(
+        pattern=pattern_value,
+        path=path_display,
+        count=len(relative_matches),
+        truncated=truncated,
+        matches=tuple(relative_matches),
+        search_error=search_error,
+    )
+    if search_error is not None:
+        error_message = f"glob search failed: {search_error}"
+        return ToolFailure(
+            tool_name=glob.definition.name,
+            error=error_message,
+            output=TextOutput(error_message, bounds=OutputBounds(truncated=truncated, partial=True)),
+            body=body,
+            diagnostics=ToolDiagnostics(
+                kind="tool_execution_error",
+                summary=error_message,
+                details={"reason": "search_io_error", "path": path_display},
+                guidance="Retry the search; if the failure persists, check the directory's permissions.",
             ),
         )
-        if isinstance(page, ToolFailure):
-            return page
-        matches = tuple(entry.uri for entry in page.entries if fnmatchcase(entry.uri.partition("://")[2], args.pattern))
-        partial = page.next_offset is not None or page.partial_reason is not None
-        body = GlobResultBody(
-            pattern=args.pattern,
-            path=target_path,
-            count=len(matches),
-            truncated=partial,
-            matches=matches,
-            next_offset=page.next_offset,
-            partial_reason=page.partial_reason,
-        )
-        text = "\n".join(matches) or "No matching URIs on this page."
-        if page.next_offset is not None:
-            text += f"\nContinue with offset={page.next_offset}."
-        if page.partial_reason:
-            text += f"\n{page.partial_reason}"
-        return ToolSuccess("glob", TextOutput(text, bounds=OutputBounds(truncated=partial, partial=partial or args.offset > 1)), body=body)
 
-    def _glob_local(
-        self,
-        args: GlobArgs,
-        target_path: str,
-        local_rel: str,
-        *,
-        context: ToolContext,
-        services: PluginServices,
-    ) -> ToolResult:
-        if args.offset != 1:
-            raise_tool_diagnostic(
-                message="glob offset requires a resource URI",
-                error_kind="tool_input_mismatch",
-                reason="invalid_arguments",
-                retry_guidance=_offset_retry_guidance(args.limit),
-            )
-        try:
-            local_root = services.session_local_dir(create=False)
-        except (OSError, ValueError) as exc:
-            raise_tool_diagnostic(
-                message=f"glob could not access local:// storage: {exc}",
-                error_kind="tool_input_mismatch",
-                reason="invalid_path",
-                retry_guidance="Retry with a valid local:// path.",
-                details={"path": target_path},
-            )
-        root = local_root.resolve()
-        search_path = root if not local_rel else (root / local_rel).resolve()
-        if not search_path.is_relative_to(root):
-            raise_tool_diagnostic(
-                message=f"glob could not resolve the search path {target_path!r}: Path escapes local:// root",
-                error_kind="tool_input_mismatch",
-                reason="invalid_path",
-                retry_guidance="Retry with a valid directory path.",
-                details={"path": target_path},
-            )
-        if not search_path.exists():
-            if not local_rel:
-                body = GlobResultBody(
-                    pattern=args.pattern,
-                    path=LOCAL_URI_PREFIX,
-                    count=0,
-                    truncated=False,
-                    matches=(),
-                    search_error=None,
-                )
-                return ToolSuccess(
-                    tool_name=self.definition.name,
-                    output=TextOutput("No files found.", presentation="No files found."),
-                    body=body,
-                )
-            raise_tool_diagnostic(
-                message=f"glob path does not exist: {target_path}",
-                error_kind="tool_input_mismatch",
-                reason="search_path_not_found",
-                retry_guidance="Retry with an existing directory path.",
-                details={"path": target_path},
-            )
-        if not search_path.is_dir():
-            raise_tool_diagnostic(
-                message=f"glob path must be a directory: {target_path}",
-                error_kind="tool_input_mismatch",
-                reason="search_path_not_directory",
-                retry_guidance="Retry with a directory path; glob searches directories, not single files.",
-                details={"path": target_path},
-            )
-        matched, truncated, search_error = self._find_files(
-            search_path,
-            args.pattern,
-            project_root=root,
-            context=context,
-            include_hidden=args.include_hidden,
-            gitignore=None,
-            limit=args.limit,
+    presentation = f"{len(relative_matches)} match(es)" + (" (truncated)" if truncated else "") if relative_matches else "No files found."
+    return ToolSuccess(
+        tool_name=glob.definition.name,
+        output=TextOutput(output, presentation=presentation, bounds=OutputBounds(truncated=truncated, partial=truncated)),
+        body=body,
+    )
+
+
+@tool(
+    args=GlobArgs,
+    name="glob",
+    icon=Icon(glyph="❋"),
+    description="Find workspace files by glob (newest first) or enumerate URIs such as tool://.",
+    manual=(
+        "- Pattern is relative to path (default '.').\n"
+        "- Default-ignored directories (.git, node_modules, __pycache__, dist, build, target, vendor, .venv, tmp, logs, ...)\n"
+        "  and .gitignore entries are skipped by default; set respect_gitignore=false to include ignored files.\n"
+        "- Hidden files are excluded by default; set include_hidden=true to include dotfiles.\n"
+        "- For URI scopes, follow next_offset even when matches is empty, and pass returned URIs to read."
+    ),
+    effects=frozenset({ToolEffect.READ}),
+    path_argument_keys=("path",),
+)
+@expected_failures(tool_name="glob")
+def glob(args: GlobArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    target_path = "." if args.path is None else args.path
+    try:
+        local_rel = parse_local_relative(target_path)
+    except ValueError as exc:
+        raise_tool_diagnostic(
+            message=f"glob could not resolve the search path {target_path!r}: {exc}",
+            error_kind="tool_input_mismatch",
+            reason="invalid_path",
+            retry_guidance="Retry with a valid directory path.",
+            details={"path": target_path},
         )
-        if context.abort_signal is not None and context.abort_signal.cancelled:
-            return ToolFailure(
-                tool_name=self.definition.name,
-                error="glob search cancelled",
-                output=TextOutput("glob search cancelled", bounds=OutputBounds(partial=True)),
-                execution=CONFIRMED_CANCELLED_STOP,
-            )
-        relative_matches = [f"{LOCAL_URI_PREFIX}{path}" for path in matched]
-        path_display = LOCAL_URI_PREFIX if not local_rel else f"{LOCAL_URI_PREFIX}{search_path.relative_to(root).as_posix()}"
-        return self._finish_filesystem_glob(
-            pattern_value=args.pattern,
-            path_display=path_display,
-            relative_matches=relative_matches,
-            truncated=truncated,
-            search_error=search_error,
-            limit=args.limit,
+    if local_rel is not None:
+        return _glob_local(args, target_path, local_rel, context=context, services=services)
+    if "://" in target_path:
+        return _list_resources(args, target_path, context, services)
+    if args.offset != 1:
+        raise_tool_diagnostic(
+            message="glob offset requires a resource URI",
+            error_kind="tool_input_mismatch",
+            reason="invalid_arguments",
+            retry_guidance=_offset_retry_guidance(args.limit),
+        )
+    workspace = context.require_workspace()
+    pattern_value = args.pattern
+    include_hidden, respect_gitignore, limit = args.include_hidden, args.respect_gitignore, args.limit
+    workspace_root = workspace.resolve()
+    try:
+        search_path, _ = resolve_workspace_path(workspace, target_path)
+    except ValueError as exc:
+        raise_tool_diagnostic(
+            message=f"glob could not resolve the search path {target_path!r}: {exc}",
+            error_kind="tool_input_mismatch",
+            reason="invalid_path",
+            retry_guidance="Retry with a valid directory path.",
+            details={"path": target_path},
+        )
+    if not search_path.exists():
+        raise_tool_diagnostic(
+            message=f"glob path does not exist: {target_path}",
+            error_kind="tool_input_mismatch",
+            reason="search_path_not_found",
+            retry_guidance="Retry with an existing directory path.",
+            details={"path": target_path},
+        )
+    if not search_path.is_dir():
+        raise_tool_diagnostic(
+            message=f"glob path must be a directory: {target_path}",
+            error_kind="tool_input_mismatch",
+            reason="search_path_not_directory",
+            retry_guidance="Retry with a directory path; glob searches directories, not single files.",
+            details={"path": target_path},
+        )
+    effective_root = search_path if not search_path.is_relative_to(workspace_root) else workspace_root
+    gitignore = GitIgnoreMatcher.load(effective_root) if respect_gitignore else None
+    matched, truncated, search_error = _find_files(
+        search_path,
+        pattern_value,
+        project_root=effective_root,
+        context=context,
+        include_hidden=include_hidden,
+        gitignore=gitignore,
+        limit=limit,
+    )
+
+    if context.abort_signal is not None and context.abort_signal.cancelled:
+        return ToolFailure(
+            tool_name=glob.definition.name,
+            error="glob search cancelled",
+            output=TextOutput("glob search cancelled", bounds=OutputBounds(partial=True)),
+            execution=CONFIRMED_CANCELLED_STOP,
         )
 
-    def _finish_filesystem_glob(
-        self,
-        *,
-        pattern_value: str,
-        path_display: str,
-        relative_matches: list[str],
-        truncated: bool,
-        search_error: str | None,
-        limit: int,
-    ) -> ToolResult:
-        output = "\n".join(relative_matches) or "No files found."
-        if truncated and search_error is None:
-            if limit >= MAX_RESULT_LIMIT:
-                output += f"\n(Results truncated at maximum limit={MAX_RESULT_LIMIT}; narrow the pattern or path.)"
-            else:
-                output += f"\n(Results truncated to {limit} newest match(es); narrow the pattern/path or increase limit up to {MAX_RESULT_LIMIT}.)"
-        body = GlobResultBody(
-            pattern=pattern_value,
-            path=path_display,
-            count=len(relative_matches),
-            truncated=truncated,
-            matches=tuple(relative_matches),
-            search_error=search_error,
-        )
-        if search_error is not None:
-            error_message = f"glob search failed: {search_error}"
-            return ToolFailure(
-                tool_name=self.definition.name,
-                error=error_message,
-                output=TextOutput(error_message, bounds=OutputBounds(truncated=truncated, partial=True)),
-                body=body,
-                diagnostics=ToolDiagnostics(
-                    kind="tool_execution_error",
-                    summary=error_message,
-                    details={"reason": "search_io_error", "path": path_display},
-                    guidance="Retry the search; if the failure persists, check the directory's permissions.",
-                ),
-            )
+    if effective_root == workspace_root:
+        relative_matches = matched
+        path_display = search_path.relative_to(workspace_root).as_posix()
+    else:
+        relative_matches = [str((search_path / path).resolve()) for path in matched]
+        path_display = str(search_path)
 
-        presentation = f"{len(relative_matches)} match(es)" + (" (truncated)" if truncated else "") if relative_matches else "No files found."
-        return ToolSuccess(
-            tool_name=self.definition.name,
-            output=TextOutput(output, presentation=presentation, bounds=OutputBounds(truncated=truncated, partial=truncated)),
-            body=body,
-        )
-
-    @expected_failures
-    def invoke_args(self, args: GlobArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        target_path = "." if args.path is None else args.path
-        try:
-            local_rel = parse_local_relative(target_path)
-        except ValueError as exc:
-            raise_tool_diagnostic(
-                message=f"glob could not resolve the search path {target_path!r}: {exc}",
-                error_kind="tool_input_mismatch",
-                reason="invalid_path",
-                retry_guidance="Retry with a valid directory path.",
-                details={"path": target_path},
-            )
-        if local_rel is not None:
-            return self._glob_local(args, target_path, local_rel, context=context, services=services)
-        if "://" in target_path:
-            return self._list_resources(args, target_path, context, services)
-        if args.offset != 1:
-            raise_tool_diagnostic(
-                message="glob offset requires a resource URI",
-                error_kind="tool_input_mismatch",
-                reason="invalid_arguments",
-                retry_guidance=_offset_retry_guidance(args.limit),
-            )
-        workspace = context.require_workspace()
-        pattern_value = args.pattern
-        include_hidden, respect_gitignore, limit = args.include_hidden, args.respect_gitignore, args.limit
-        workspace_root = workspace.resolve()
-        try:
-            search_path, _ = resolve_workspace_path(workspace, target_path)
-        except ValueError as exc:
-            raise_tool_diagnostic(
-                message=f"glob could not resolve the search path {target_path!r}: {exc}",
-                error_kind="tool_input_mismatch",
-                reason="invalid_path",
-                retry_guidance="Retry with a valid directory path.",
-                details={"path": target_path},
-            )
-        if not search_path.exists():
-            raise_tool_diagnostic(
-                message=f"glob path does not exist: {target_path}",
-                error_kind="tool_input_mismatch",
-                reason="search_path_not_found",
-                retry_guidance="Retry with an existing directory path.",
-                details={"path": target_path},
-            )
-        if not search_path.is_dir():
-            raise_tool_diagnostic(
-                message=f"glob path must be a directory: {target_path}",
-                error_kind="tool_input_mismatch",
-                reason="search_path_not_directory",
-                retry_guidance="Retry with a directory path; glob searches directories, not single files.",
-                details={"path": target_path},
-            )
-        effective_root = search_path if not search_path.is_relative_to(workspace_root) else workspace_root
-        gitignore = GitIgnoreMatcher.load(effective_root) if respect_gitignore else None
-        matched, truncated, search_error = self._find_files(
-            search_path,
-            pattern_value,
-            project_root=effective_root,
-            context=context,
-            include_hidden=include_hidden,
-            gitignore=gitignore,
-            limit=limit,
-        )
-
-        if context.abort_signal is not None and context.abort_signal.cancelled:
-            return ToolFailure(
-                tool_name=self.definition.name,
-                error="glob search cancelled",
-                output=TextOutput("glob search cancelled", bounds=OutputBounds(partial=True)),
-                execution=CONFIRMED_CANCELLED_STOP,
-            )
-
-        if effective_root == workspace_root:
-            relative_matches = matched
-            path_display = search_path.relative_to(workspace_root).as_posix()
-        else:
-            relative_matches = [str((search_path / path).resolve()) for path in matched]
-            path_display = str(search_path)
-
-        return self._finish_filesystem_glob(
-            pattern_value=pattern_value,
-            path_display=path_display,
-            relative_matches=relative_matches,
-            truncated=truncated,
-            search_error=search_error,
-            limit=limit,
-        )
+    return _finish_filesystem_glob(
+        pattern_value=pattern_value,
+        path_display=path_display,
+        relative_matches=relative_matches,
+        truncated=truncated,
+        search_error=search_error,
+        limit=limit,
+    )

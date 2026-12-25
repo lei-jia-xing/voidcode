@@ -46,11 +46,12 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from voidcode.sdk.commands import CommandDefinition, CommandResult
+from voidcode.sdk import JsonArguments, command, tool
+from voidcode.sdk.commands import CommandResult
 from voidcode.sdk.hooks import ToolPolicyAllow, ToolPolicyAsk, ToolPolicyDeny
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import OpaqueToolBody, OutputBounds, ReadObservation, TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import OpaqueToolBody, OutputBounds, ReadObservation, TextOutput, ToolCall, ToolEffect, ToolFailure, ToolSuccess
 
 PROBE_TOOL = "seam_probe"
 WRITE_TOOL = "seam_write"
@@ -245,10 +246,18 @@ def _dispatch(action, call, context, services):
     return None
 
 
-class _Tool:
-    """One fixture tool with the whole action surface; both tools share this dispatch."""
+def _seam_tool(name, description, effects, path_argument_keys=()):
+    """One fixture registration with a shared action dispatch."""
 
-    def invoke(self, call, *, context, services):
+    @tool(
+        name=name,
+        description=description,
+        args=JsonArguments({"type": "object", "additionalProperties": True}),
+        effects=effects,
+        path_argument_keys=path_argument_keys,
+    )
+    def execute(args, *, context, services):
+        call = ToolCall(name, args)
         action = str(call.arguments.get("action", ""))
         if action == "fail":
             return ToolFailure(call.tool_name, str(call.arguments.get("text") or "fixture failure"))
@@ -259,45 +268,33 @@ class _Tool:
             return result
         return ToolSuccess(call.tool_name, TextOutput(json.dumps(result, sort_keys=True)), OpaqueToolBody(result))
 
-
-class SessionProbe(_Tool):
-    """Read-only: this session's own facts, its child's events, coverage and nested read work."""
-
-    definition = ToolDefinition(
-        name=PROBE_TOOL,
-        description="Read this session's own facts, one child's events, or one file version.",
-        input_schema={"type": "object", "additionalProperties": True},
-        effects=frozenset({ToolEffect.READ}),
-        path_argument_keys=("path",),
-    )
+    return execute
 
 
-class SessionWrite(_Tool):
-    """Writable: the same actions, plus a real workspace mutation."""
+_session_probe = _seam_tool(
+    PROBE_TOOL,
+    "Read this session's own facts, one child's events, or one file version.",
+    frozenset({ToolEffect.READ}),
+    path_argument_keys=("path",),
+)
+_session_write = _seam_tool(
+    WRITE_TOOL,
+    "Drive the same actions from a writable lease, mutating the workspace.",
+    frozenset({ToolEffect.WRITE}),
+)
 
-    definition = ToolDefinition(
-        name=WRITE_TOOL,
-        description="Drive the same actions from a writable lease, mutating the workspace.",
-        input_schema={"type": "object", "additionalProperties": True},
-        effects=frozenset({ToolEffect.WRITE}),
-    )
 
-
-class InvokeCommand:
-    """The command-side seam: the same nested request, asked from a command's own context."""
-
-    definition = CommandDefinition(
-        name=COMMAND_NAME,
-        description="Ask the core for one nested tool invocation (the command-side seam).",
-        argument_schema={"type": "object", "additionalProperties": True},
-    )
-
-    def invoke(self, invocation, services):
-        body = _invoke_tool(services, invocation.context, invocation.arguments)
-        output = json.dumps(body, sort_keys=True)
-        if "receipt" in body:
-            return CommandResult(status="ok", output=output, data=body)
-        return CommandResult(status="error", output=output, error=str(body["refused"]))
+@command(
+    name=COMMAND_NAME,
+    description="Ask the core for one nested tool invocation (the command-side seam).",
+    args=JsonArguments({"type": "object", "additionalProperties": True}),
+)
+def _invoke_command(args, *, invocation, services):
+    body = _invoke_tool(services, invocation.context, args)
+    output = json.dumps(body, sort_keys=True)
+    if "receipt" in body:
+        return CommandResult(status="ok", output=output, data=body)
+    return CommandResult(status="error", output=output, error=str(body["refused"]))
 
 
 def _pre_tool(intent, context, services):
@@ -362,8 +359,8 @@ def create_plugin(config):
     hooks = _HOOKS
     policy = _POLICY
     return Plugin(
-        tools=(SessionProbe(), SessionWrite()),
-        commands=(InvokeCommand(),),
+        tools=(_session_probe, _session_write),
+        commands=(_invoke_command,),
         pre_tool=_pre_tool if hooks else None,
         pre_tool_match=(PROBE_TOOL, WRITE_TOOL) if hooks else ("*",),
         post_tool=_post_tool if hooks else None,

@@ -6,8 +6,8 @@ from voidcode.sdk.plugin import Plugin, StateSchema
 from voidcode.sdk.resources import ResourceReader
 
 from .commands import (
-    SkillsCommand,
-    SkillShowCommand,
+    create_skill_show_command,
+    create_skills_command,
 )
 from .config import parse_skills_config
 from .context import SkillsContextProvider
@@ -37,7 +37,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
                 pattern_filter=True,
             ),
         ),
-        commands=(SkillsCommand(skills_config), SkillShowCommand(skills_config)),
+        commands=(create_skills_command(skills_config), create_skill_show_command(skills_config)),
         context=SkillsContextProvider(skills_config),
         observer=skills_observer,
         observed_facts=("invocation_finished",),

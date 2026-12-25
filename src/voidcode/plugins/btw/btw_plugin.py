@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import StrEnum
-from typing import ClassVar, Final
+from typing import Final
 
 from pydantic import Field, ValidationError
 
 from voidcode.capabilities.model_roles import resolve_role_model
-from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand, SlashEntry
+from voidcode.sdk.arguments import Arguments, JsonArguments
+from voidcode.sdk.commands import CommandInvocation, CommandResult, SlashEntry, command
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import ProviderAbortSignal, ProviderExecutionError
 from voidcode.sdk.services import (
@@ -126,56 +127,52 @@ class _BtwArgs(Arguments):
     )
 
 
-class BtwCommand(PydanticCommand[_BtwArgs]):
-    """Answer one side question through ``services.model_query``."""
-
-    args_model = _BtwArgs
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="btw",
-        description="ask a quick side question without interrupting the main conversation",
-        entry=SlashEntry(argument="question"),
-        # One read-only provider turn: no plugin state or workspace mutation, so read-only sessions keep it.
-        effects=frozenset({ToolEffect.READ, ToolEffect.NETWORK}),
-        # A side question may be asked while the session is busy.
-        busy_gate=False,
+def _invoke_btw_command(args: _BtwArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    _ = invocation
+    raw_question = args.question
+    if not raw_question.strip():
+        return _error(BtwErrorCode.EMPTY_QUESTION)
+    question = raw_question.strip()
+    if len(question.encode("utf-8")) > MAX_QUESTION_BYTES:
+        return _error(BtwErrorCode.QUESTION_TOO_LONG)
+    abort_signal = invocation.context.abort_signal
+    if _is_cancelled(abort_signal):
+        return _error(BtwErrorCode.CANCELLED)
+    try:
+        role_model = resolve_role_model(services, "smol")
+        answer = services.model_query(
+            wrap_side_question(question),
+            model=role_model,
+            max_output_tokens=MAX_OUTPUT_TOKENS,
+            include_context=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - classify, never echo provider text
+        return _error(_failure_code(exc, abort_signal))
+    if _is_cancelled(abort_signal):
+        return _error(BtwErrorCode.CANCELLED)
+    if not answer.strip():
+        return _error(BtwErrorCode.EMPTY_ANSWER)
+    clipped, truncated = clip_answer(answer)
+    return CommandResult(
+        status="ok",
+        output=clipped,
+        data={"question": question, "truncated": truncated},
     )
 
-    def invoke(self, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        try:
-            args = self.args_model.model_validate(json_wire_object(invocation.arguments))
-        except ValidationError:
-            return _error(BtwErrorCode.EMPTY_QUESTION)
-        return self.invoke_args(args, invocation, services)
 
-    def invoke_args(self, args: _BtwArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = invocation
-        raw_question = args.question
-        if not raw_question.strip():
-            return _error(BtwErrorCode.EMPTY_QUESTION)
-        question = raw_question.strip()
-        if len(question.encode("utf-8")) > MAX_QUESTION_BYTES:
-            return _error(BtwErrorCode.QUESTION_TOO_LONG)
-        abort_signal = invocation.context.abort_signal
-        if _is_cancelled(abort_signal):
-            return _error(BtwErrorCode.CANCELLED)
-        try:
-            role_model = resolve_role_model(services, "smol")
-            answer = services.model_query(
-                wrap_side_question(question),
-                model=role_model,
-                max_output_tokens=MAX_OUTPUT_TOKENS,
-                include_context=True,
-            )
-        except Exception as exc:  # noqa: BLE001 - classify, never echo provider text
-            return _error(_failure_code(exc, abort_signal))
-        if _is_cancelled(abort_signal):
-            return _error(BtwErrorCode.CANCELLED)
-        if not answer.strip():
-            return _error(BtwErrorCode.EMPTY_ANSWER)
-        clipped, truncated = clip_answer(answer)
-        return CommandResult(
-            status="ok",
-            output=clipped,
-            data={"question": question, "truncated": truncated},
-        )
+@command(
+    args=JsonArguments(_BtwArgs.model_json_schema()),
+    name="btw",
+    description="ask a quick side question without interrupting the main conversation",
+    entry=SlashEntry(argument="question"),
+    # One read-only provider turn: no plugin state or workspace mutation, so read-only sessions keep it.
+    effects=frozenset({ToolEffect.READ, ToolEffect.NETWORK}),
+    # A side question may be asked while the session is busy.
+    busy_gate=False,
+)
+def btw_command(raw_arguments: Mapping[str, object], *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    try:
+        args = _BtwArgs.model_validate(json_wire_object(raw_arguments))
+    except ValidationError:
+        return _error(BtwErrorCode.EMPTY_QUESTION)
+    return _invoke_btw_command(args, invocation, services)

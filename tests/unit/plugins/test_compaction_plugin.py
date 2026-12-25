@@ -15,12 +15,12 @@ from voidcode.plugins.compaction import compaction_plugin, create_plugin
 from voidcode.plugins.compaction.compaction_plugin import (
     CONTEXT_COMPACTED_EVENT,
     SCHEMA_VERSION,
-    CompactCommand,
     CompactionConfig,
     CompactionState,
     LastProjection,
     apply_projection,
     compaction_observer,
+    create_compact_command,
     parse_compaction_config,
     prepare_compaction_deactivation,
 )
@@ -451,7 +451,7 @@ def test_plan_covers_a_completed_batch_beyond_the_old_600_event_cap() -> None:
 
 def test_manual_compact_projects_beyond_600_events() -> None:
     services = FakeServices(_message_events(601), model_answer="the long session, summarized")
-    command = CompactCommand(CompactionConfig(keep_recent_tokens=0))
+    command = create_compact_command(CompactionConfig(keep_recent_tokens=0))
     result = command.invoke(CommandInvocation(context=_context(), name="compact", arguments={}), services)
     assert result.status == "ok"
     assert result.data is not None
@@ -911,7 +911,7 @@ def test_observer_projects_at_run_finish_when_the_last_dispatch_crossed_the_trig
 def test_compact_command_reports_accounting_and_noops_on_a_second_call() -> None:
     events = _session_events()
     services = FakeServices(events, model_answer="the parser work, summarized")
-    command = CompactCommand(CompactionConfig(keep_recent_tokens=0))
+    command = create_compact_command(CompactionConfig(keep_recent_tokens=0))
     invocation = CommandInvocation(context=_context(), name="compact", arguments={})
     first = command.invoke(invocation, services)
     assert first.status == "ok"
@@ -953,7 +953,7 @@ def test_compact_command_reports_accounting_and_noops_on_a_second_call() -> None
 def test_compact_command_size_guard_and_empty_session_are_visible() -> None:
     events = (_event(1, "core.user_message", {"content": "hi"}),)
     services = FakeServices(events, model_answer="a summary longer than the two bytes it replaces")
-    command = CompactCommand(CompactionConfig(keep_recent_tokens=0))
+    command = create_compact_command(CompactionConfig(keep_recent_tokens=0))
     invocation = CommandInvocation(context=_context(), name="compact", arguments={})
     with pytest.raises(ValueError, match="would not shrink"):
         command.invoke(invocation, services)
@@ -968,7 +968,7 @@ def test_compact_command_size_guard_and_empty_session_are_visible() -> None:
 
 
 def test_compact_command_declares_a_busy_gated_session_effect() -> None:
-    definition = CompactCommand(CompactionConfig()).definition
+    definition = create_compact_command(CompactionConfig()).definition
     assert definition.name == "compact"
     assert definition.busy_gate is True
     assert {effect.value for effect in definition.effects} == {"session"}

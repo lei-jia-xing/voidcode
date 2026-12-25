@@ -8,7 +8,7 @@ every other exception remain programming or infrastructure errors and propagate.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable
 from functools import wraps
 from typing import Final, Literal, NoReturn, TypeIs, get_args
 
@@ -16,8 +16,6 @@ from pydantic import ValidationError
 
 from voidcode.sdk.tools import (
     TextOutput,
-    ToolCall,
-    ToolDefinition,
     ToolDiagnosticKind,
     ToolDiagnostics,
     ToolFailure,
@@ -145,54 +143,32 @@ def raise_tool_diagnostic(
     )
 
 
-def _call_from(args: Sequence[object], kwargs: Mapping[str, object]) -> ToolCall | None:
-    candidate = kwargs.get("call")
-    if isinstance(candidate, ToolCall):
-        return candidate
-    for arg in args:
-        if isinstance(arg, ToolCall):
-            return arg
-    return None
+def expected_failures[**P](*, tool_name: str) -> Callable[[Callable[P, ToolResult]], Callable[P, ToolResult]]:
+    """Turn expected public-tool failures into typed results for the named contract."""
 
+    def decorate(invoke: Callable[P, ToolResult]) -> Callable[P, ToolResult]:
+        @wraps(invoke)
+        def boundary(*args: P.args, **kwargs: P.kwargs) -> ToolResult:
+            try:
+                return invoke(*args, **kwargs)
+            except ValidationError as exc:
+                return tool_input_validation_failure(tool_name, exc)
+            except ToolDiagnosticError as exc:
+                return ToolFailure(
+                    tool_name=tool_name,
+                    error=exc.message,
+                    output=TextOutput(text=exc.message),
+                    diagnostics=ToolDiagnostics(
+                        kind=exc.error_kind,
+                        summary=exc.message,
+                        details=exc.error_details,
+                        guidance=exc.retry_guidance,
+                    ),
+                )
 
-def expected_failures[**P](invoke: Callable[P, ToolResult]) -> Callable[P, ToolResult]:
-    """Turn expected public-tool failures into typed results; programming errors still raise.
+        return boundary
 
-    Only a capability diagnostic (``ToolDiagnosticError``) and pydantic argument
-    validation are expected boundary results. Bare ``ValueError``, ``OSError``,
-    and every other exception remain programming/infrastructure errors and
-    propagate unchanged.
-    """
-
-    @wraps(invoke)
-    def boundary(*args: P.args, **kwargs: P.kwargs) -> ToolResult:
-        call = _call_from(args, kwargs)
-        owner = args[0] if args else kwargs.get("self")
-        definition = getattr(owner, "definition", None)
-        if call is not None:
-            tool_name = call.tool_name
-        elif isinstance(definition, ToolDefinition):
-            tool_name = definition.name
-        else:
-            tool_name = getattr(invoke, "__name__", "tool")
-        try:
-            return invoke(*args, **kwargs)
-        except ValidationError as exc:
-            return tool_input_validation_failure(tool_name, exc)
-        except ToolDiagnosticError as exc:
-            return ToolFailure(
-                tool_name=tool_name,
-                error=exc.message,
-                output=TextOutput(text=exc.message),
-                diagnostics=ToolDiagnostics(
-                    kind=exc.error_kind,
-                    summary=exc.message,
-                    details=exc.error_details,
-                    guidance=exc.retry_guidance,
-                ),
-            )
-
-    return boundary
+    return decorate
 
 
 __all__ = ["ToolDiagnosticError", "expected_failures", "raise_tool_diagnostic"]

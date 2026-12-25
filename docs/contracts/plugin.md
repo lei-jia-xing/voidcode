@@ -36,9 +36,9 @@ hooks (plus match lists), state schema, migration/deactivation transforms, and
 
 The runtime refuses duplicate or missing tool/command/provider names, reserved
 names (`reload`, the core command names, `core.*`/
-`voidcode.*` command prefixes), and cross-plugin name collisions. Define
-`ToolDefinition`/`CommandDefinition` values in the same module as their
-handlers, so drift is impossible by construction.
+`voidcode.*` command prefixes), and cross-plugin name collisions. Declare tools and commands with their handlers in the same module. The
+registration creates the frozen `ToolDefinition`/`CommandDefinition` metadata
+consumed by Core and clients.
 
 ## 2. Entry point and SDK-only rule
 
@@ -55,7 +55,7 @@ same public seam, so an author hits no ceiling they do not also hit.
 ## 3. Tools: effects, approval, read-only, schema, errors
 
 Each tool declares `effects` (`read`, `write`, `execute`, `network`,
-`spawn`, `session`), an `input_schema`, `replay_policy`,
+`spawn`, `session`), an argument contract (`args`), `replay_policy`,
 `path_argument_keys`, and optionally `icon` (`Icon(glyph)` from
 `voidcode.sdk.icons`). The icon is the tool's own display identity: `glyph`
 is the mark clients render (plain Unicode text, NerdFont PUA allowed; empty
@@ -92,41 +92,49 @@ arguments against the registered schema before dispatch; a schema failure is
   `TextOutput`/`EmptyOutput`/`AttachmentOutput`); results cross only the
   storage/HTTP boundary as strict JSON (`sdk/codec.py`), never a plugin RPC.
 
-### Pydantic tool and command arguments
+### Typed function registrations
 
-`Arguments` is the strict, frozen argument base (`extra="forbid"`, no coercion).
-`PydanticTool[Args]` parses once and hands `invoke_args` the typed model;
-`PydanticCommand[Args]` does the same for commands. The admitted schema must
-equal the model's generated schema, so declaration and parsing cannot drift.
+A plugin declares a tool or command by decorating its handler. The argument
+model is the one source for both the admitted JSON Schema and the typed input
+decoder; there is no base class, duplicate definition, or imperative registry.
+`Arguments` is the strict, frozen Pydantic base (`extra="forbid"`, no coercion).
 
 ```python
 from pydantic import Field
 
-from voidcode.sdk import Arguments, PydanticTool, TextOutput, ToolDefinition, ToolSuccess
+from voidcode.sdk import Arguments, Plugin, TextOutput, ToolEffect, ToolSuccess, tool
 
 
 class EchoArgs(Arguments):
     text: str = Field(min_length=1, description="Text to echo.")
 
 
-class EchoTool(PydanticTool[EchoArgs]):
-    args_model = EchoArgs
-    definition = ToolDefinition(
-        name="echo",
-        description="Echo one string.",
-        input_schema=EchoArgs.model_json_schema(),
-    )
+@tool(name="echo", description="Echo one string.", args=EchoArgs, effects={ToolEffect.READ})
+def echo(args: EchoArgs, *, context, services):
+    return ToolSuccess("echo", output=TextOutput(args.text))
 
-    def invoke_args(self, args: EchoArgs, *, context, services):
-        return ToolSuccess("echo", output=TextOutput(args.text))
+
+def create_plugin(config):
+    return Plugin(tools=(echo,))
 ```
 
-Use `NoArguments` for an explicitly empty object. A discriminated union can
-declare `args_adapter = TypeAdapter(ArgsUnion)` and publish
-`{"type": "object", **ArgsAdapter.json_schema()}`. Raw `Tool`/`Command`
-implementations remain available for dynamic contracts; they must declare an
-explicit object JSON Schema, which Core validates before dispatch. The bundled
-MCP remote-tool projections follow this rule for their discovered descriptors.
+The decorator returns the immutable registration, not a callable to invoke
+outside Core. Commands use `@command(name=..., description=..., args=...)`
+with a handler `(args, *, invocation, services) -> CommandResult`. A stateful
+factory may register a bound handler with exactly the same API:
+`tool(name=..., description=..., args=Args)(runtime.handle)`. The factory
+returns all registrations together in `Plugin`; it does not maintain a mutable
+registry. Always declare explicit effects for mutating tools or commands.
+
+Use `NoArguments` for an explicitly empty object, or a Pydantic
+`TypeAdapter` for a discriminated union. Dynamic externally supplied JSON
+schemas (for example MCP projections) use `args=JsonArguments(schema)`;
+the effective schema is validated by Core before invocation and the handler
+receives the owned argument mapping. For a deliberate typed contract with a
+different public schema, `ModelArguments(AdapterOrModel, schema=...)` keeps
+that schema and the typed decoder in one declaration. Do not create a second
+schema override on the handler; the admitted definition is frozen and bound
+to its argument contract.
 
 ### Session-scoped dynamic tools
 
@@ -269,9 +277,9 @@ punctuation character other than `/` or `@`, a semantic `label`, and a required
 string `argument`. Prefixes are exclusive across admitted commands. Set
 `entry=None` for commands without a public text route.
 
-Raw `Command` implementations declare their `argument_schema` on
-`CommandDefinition`. `PydanticCommand` uses its `args_model` as the sole schema
-source; do not repeat the generated schema on the definition. CLI/RPC
+Commands declare their argument contract with `args` on the same
+`@command(...)` registration as their entry and effects. The model or explicit
+JSON argument contract supplies the admitted schema. CLI/RPC
 invocation and persisted facts retain the canonical ID (`goal.set`), while
 clients render declared slash paths such as `/goal set`. There is no client-side
 command table or dotted slash alias.
@@ -571,9 +579,9 @@ uses the normal command validation, effects, and confirmation path.
 
 ### Prepare command input without executing it
 
-A command may implement the optional SDK `CommandInput` protocol:
+A command may provide an optional `prepare_input` callback on its registration:
 `prepare_input(invocation, services) -> CommandPresentation`. The admitted catalog
-sets `has_input` from this capability. Bare slash input requests `command.input`
+sets `has_input` only when this callback is present. Bare slash input requests `command.input`
 and mounts the returned presentation; explicit arguments continue directly to
 normal invocation. CLI/RPC `command.invoke` still requires valid arguments.
 

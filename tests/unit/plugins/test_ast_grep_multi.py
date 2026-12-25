@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from tests.fixtures.fake_services import FakeServices
-from voidcode.plugins.ast_grep.replace_tool import AstGrepReplaceTool
+from voidcode.plugins.ast_grep.replace_tool import ast_grep_replace as AST_GREP_REPLACE_TOOL
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference, ProcessResult
 from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolSuccess
@@ -70,7 +70,7 @@ def test_multi_file_ast_replace_applies_and_reports_all_changes(tmp_path: Path) 
         {"file": "b.py", "text": "foo(2)", "replacement": "bar(2)", "range": {"start": {"line": 0, "column": 0}, "end": {"line": 0, "column": 6}}},
     ]
     services = _MultiAstServices({a: "bar(1)\n", b: "bar(2)\n"}, matches)
-    res = AstGrepReplaceTool().invoke(
+    res = AST_GREP_REPLACE_TOOL.invoke(
         ToolCall(
             tool_name="ast_grep_replace",
             arguments={
@@ -110,7 +110,7 @@ def test_multi_file_staged_preflight_refuses_concurrent_edit_after_preview(tmp_p
     ]
     race_services = _MultiAstServices({a: "bar(1)\n"}, matches)
     race_services.mutate_on_preview = (b, "foo(999)\n")
-    raced = AstGrepReplaceTool().invoke(
+    raced = AST_GREP_REPLACE_TOOL.invoke(
         ToolCall(
             tool_name="ast_grep_replace",
             arguments={

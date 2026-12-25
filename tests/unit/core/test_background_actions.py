@@ -261,18 +261,19 @@ def test_parallel_child_sessions_share_finite_captured_authorization_across_rest
     source.mkdir()
     (source / "__init__.py").write_text(
         "from voidcode.sdk.plugin import Plugin\n"
-        "from voidcode.sdk.tools import ToolDefinition, ToolEffect, ToolSuccess, TextOutput\n"
-        "class Spawn:\n"
-        "    definition = ToolDefinition('spawn_parallel', 'Start two children', effects=frozenset({ToolEffect.SPAWN, ToolEffect.SESSION}))\n"
-        "    def invoke(self, call, *, context, services):\n"
-        "        ids = [services.spawn_child('parallel-budget-child-' + name, max_steps=None) for name in ('A', 'B')]\n"
-        "        for child in ids:\n"
-        "            outcome = services.join_child(child, timeout_seconds=30)\n"
-        "            if outcome.status != 'completed':\n"
-        "                raise RuntimeError(str(outcome.error))\n"
-        "        return ToolSuccess(call.tool_name, TextOutput('both independent children completed'))\n"
+        "from voidcode.sdk.arguments import JsonArguments\n"
+        "from voidcode.sdk.tools import tool, ToolEffect, ToolSuccess, TextOutput\n"
+        "@tool(name='spawn_parallel', description='Start two children', args=JsonArguments({'type': 'object'}),\n"
+        "      effects={ToolEffect.SPAWN, ToolEffect.SESSION})\n"
+        "def spawn(args, *, context, services):\n"
+        "    ids = [services.spawn_child('parallel-budget-child-' + name, max_steps=None) for name in ('A', 'B')]\n"
+        "    for child in ids:\n"
+        "        outcome = services.join_child(child, timeout_seconds=30)\n"
+        "        if outcome.status != 'completed':\n"
+        "            raise RuntimeError(str(outcome.error))\n"
+        "    return ToolSuccess('spawn_parallel', TextOutput('both independent children completed'))\n"
         "def create_plugin(config):\n"
-        "    return Plugin(tools=(Spawn(),))\n",
+        "    return Plugin(tools=(spawn,))\n",
         encoding="utf-8",
     )
     entered = {name: threading.Event() for name in ("A", "B")}

@@ -28,7 +28,6 @@ from voidcode.sdk.services import (
 from voidcode.sdk.services._read_protocols import HookCatalogEntry, ObserverCatalogEntry
 from voidcode.sdk.tools import (
     Change,
-    PydanticTool,
     Tool,
     ToolDefinition,
     ToolResult,
@@ -172,9 +171,9 @@ class EffectiveTool:
 
     def __post_init__(self) -> None:
         definition = self.definition
+        if self.tool is not None and definition != self.tool.definition:
+            raise ValueError(f"Plugin {self.owner} tool {definition.name} does not match its registered definition")
         schema = json_wire_object(definition.input_schema)
-        if isinstance(self.tool, PydanticTool) and schema != json_wire_object(self.tool.argument_schema()):
-            raise ValueError(f"Plugin {self.owner} tool {definition.name} argument schema must match its Pydantic declaration")
         validator = schema_validator(schema) if schema else None
         encoded = encode_tool_definition(definition)
         payload = {"owner": self.owner, "target_id": self.target_id, "definition": encoded}

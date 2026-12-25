@@ -4,9 +4,9 @@ from collections.abc import Mapping
 
 from voidcode.sdk.plugin import Plugin, strict_plugin_config
 
-from .btw_plugin import BtwCommand
+from .btw_plugin import btw_command
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     strict_plugin_config(config, "btw")
-    return Plugin(commands=(BtwCommand(),))
+    return Plugin(commands=(btw_command,))

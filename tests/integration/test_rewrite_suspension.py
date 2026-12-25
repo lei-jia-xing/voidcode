@@ -25,32 +25,29 @@ from __future__ import annotations
 from voidcode.sdk._ask_models import AskRequestDraft
 from voidcode.sdk.hooks import ToolRewrite
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import ToolDefinition, ToolEffect
+from voidcode.sdk.tools import ToolEffect
 from voidcode.sdk.views import FormField
+from voidcode.sdk import JsonArguments, tool
 
 
-class _AskEcho:
-    @property
-    def definition(self):
-        return ToolDefinition(
-            name="ask_echo",
-            description="Suspend into an ask whose title carries the text argument.",
-            input_schema={
+@tool(
+    name="ask_echo",
+    description="Suspend into an ask whose title carries the text argument.",
+    args=JsonArguments({
                 "type": "object",
                 "properties": {"text": {"type": "string"}},
                 "required": ["text"],
                 "additionalProperties": False,
-            },
-            effects=frozenset({ToolEffect.SESSION}),
-        )
-
-    def invoke(self, call, *, context, services):
-        draft = AskRequestDraft(
-            title=str(call.arguments["text"]),
-            questions=(FormField(name="answer", label="Answer", field_type="text"),),
-        )
-        services.suspend_for_ask(draft)
-        raise AssertionError("suspend_for_ask returned")
+            }),
+    effects=frozenset({ToolEffect.SESSION}),
+)
+def _ask_echo(args, *, context, services):
+    draft = AskRequestDraft(
+        title=str(args["text"]),
+        questions=(FormField(name="answer", label="Answer", field_type="text"),),
+    )
+    services.suspend_for_ask(draft)
+    raise AssertionError("suspend_for_ask returned")
 
 
 def _gate(intent, context, services):
@@ -63,7 +60,7 @@ def _gate(intent, context, services):
 def create_plugin(config=None):
     _ = config
     return Plugin(
-        tools=(_AskEcho(),),
+        tools=(_ask_echo,),
         pre_tool=_gate,
         pre_tool_match=("ask_echo",),
         pre_tool_mutating=True,

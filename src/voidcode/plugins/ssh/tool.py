@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
-from typing import ClassVar
 
 from pydantic import Field
 
@@ -17,15 +16,15 @@ from voidcode.sdk.services import ArtifactReference, PluginServices
 from voidcode.sdk.tools import (
     CONFIRMED_CANCELLED_STOP,
     TOOL_OUTPUT_BYTES,
-    PydanticTool,
     TextOutput,
-    ToolDefinition,
+    Tool,
     ToolDiagnostics,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
     bounded_text_output,
+    tool,
 )
 from voidcode.sdk.ui import HighlightGroup, UiViewData
 
@@ -78,32 +77,26 @@ def _combine_streams(stdout_text: str, stderr_text: str) -> str:
     return stdout_text or "(no output)"
 
 
-class SshExecTool(PydanticTool[_SshExecArgs]):
-    """Run one governed command on an allowlisted SSH host."""
+def create_ssh_exec_tool(config: SshPluginConfig, *, pool: SshSessionPool | None = None) -> Tool:
+    _registered_name = "ssh_exec"
 
-    args_model = _SshExecArgs
-
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="ssh_exec",
+    @tool(
+        args=_SshExecArgs,
+        name=_registered_name,
         icon=Icon(glyph="⇄"),
         description="Execute a shell command on an explicitly configured SSH host alias.",
         effects=frozenset({ToolEffect.EXECUTE, ToolEffect.NETWORK}),
         replay_policy="never",
         deferred=True,
     )
-
-    def __init__(self, config: SshPluginConfig, *, pool: SshSessionPool | None = None) -> None:
-        self._config = config
-        self._pool = pool
-
-    @expected_failures
-    def invoke_args(self, args: _SshExecArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        host_cfg = self._config.hosts.get(args.alias)
+    @expected_failures(tool_name="ssh_exec")
+    def handle(args: _SshExecArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+        host_cfg = config.hosts.get(args.alias)
         if host_cfg is None:
-            configured = ", ".join(sorted(self._config.hosts)) or "none"
+            configured = ", ".join(sorted(config.hosts)) or "none"
             message = f"SSH host '{args.alias}' is not configured in plugins.ssh.config.hosts (configured: {configured})."
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 error=message,
                 output=TextOutput(text=message),
                 diagnostics=ToolDiagnostics(
@@ -115,7 +108,7 @@ class SshExecTool(PydanticTool[_SshExecArgs]):
         if host_cfg.read_only:
             message = f"SSH host '{args.alias}' is marked read_only; ssh_exec is disabled for this host."
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 error=message,
                 output=TextOutput(text=message),
                 diagnostics=ToolDiagnostics(
@@ -126,21 +119,21 @@ class SshExecTool(PydanticTool[_SshExecArgs]):
             )
 
         effective_cwd = args.cwd if args.cwd is not None else host_cfg.default_cwd
-        timeout = args.timeout if args.timeout is not None else self._config.default_timeout
+        timeout = args.timeout if args.timeout is not None else config.default_timeout
         remote_cmd = wrap_remote_cwd(args.command, effective_cwd)
         try:
             res = run_ssh_command(
-                self._config,
+                config,
                 host_cfg,
                 remote_cmd,
                 timeout=timeout,
                 max_output_bytes=_MAX_CAPTURE_BYTES,
                 abort_signal=context.abort_signal,
-                pool=self._pool,
+                pool=pool,
             )
         except CancelledError as exc:
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 error=str(exc),
                 output=TextOutput(text=str(exc)),
                 execution=CONFIRMED_CANCELLED_STOP,
@@ -148,13 +141,13 @@ class SshExecTool(PydanticTool[_SshExecArgs]):
             )
         except TimeoutError as exc:
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 error=str(exc),
                 output=TextOutput(text=str(exc)),
                 timeout_seconds=timeout,
             )
         except (FileNotFoundError, OSError) as exc:
-            return ToolFailure(tool_name=self.definition.name, error=str(exc), output=TextOutput(text=str(exc)))
+            return ToolFailure(tool_name=_registered_name, error=str(exc), output=TextOutput(text=str(exc)))
 
         stdout_text = res.stdout.decode("utf-8", errors="replace")
         stderr_text = res.stderr.decode("utf-8", errors="replace")
@@ -190,7 +183,7 @@ class SshExecTool(PydanticTool[_SshExecArgs]):
         )
         if err is not None:
             return ToolFailure(
-                tool_name=self.definition.name,
+                tool_name=_registered_name,
                 error=err,
                 output=TextOutput(text=f"{err}\n\n{output.text}", bounds=output.bounds),
                 body=body,
@@ -198,9 +191,11 @@ class SshExecTool(PydanticTool[_SshExecArgs]):
                 display=display,
             )
         return ToolSuccess(
-            tool_name=self.definition.name,
+            tool_name=_registered_name,
             output=output,
             body=body,
             result_reference=artifact_ref,
             display=display,
         )
+
+    return handle

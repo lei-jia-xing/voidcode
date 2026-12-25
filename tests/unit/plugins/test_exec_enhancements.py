@@ -16,7 +16,7 @@ from voidcode.capabilities.exec.background_models import (
     BackgroundProcessListBody,
     BackgroundProcessWaitBody,
 )
-from voidcode.capabilities.exec.background_process import BackgroundProcessTool
+from voidcode.capabilities.exec.background_process import create_background_process_tool
 from voidcode.capabilities.exec.background_scan import detect_restart_orphan
 from voidcode.capabilities.exec.background_state import _identity_record, _write_records
 from voidcode.capabilities.exec.background_tool import exec_context_contributor
@@ -26,7 +26,7 @@ from voidcode.core.processes import ProcessHost
 from voidcode.core.processes._procfs import process_start_identity
 from voidcode.plugins.subagents.args import WaitArgsModel
 from voidcode.plugins.subagents.bodies import WaitBody
-from voidcode.plugins.subagents.wait_tool import WaitTool
+from voidcode.plugins.subagents.wait_tool import wait_tool
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.resources import (
@@ -223,7 +223,7 @@ def test_process_host_lru_eviction_tombstones_and_surfaces(tmp_path: Path) -> No
         )
         _write_records(services, {"proc-evict-1": record1, "proc-evict-2": record2}, 0)
 
-        tool = BackgroundProcessTool()
+        tool = create_background_process_tool()
         ps_result = tool.invoke(ToolCall("background_process", {"op": "ps"}), context=_exec_ctx(tmp_path, session_id="s-evict"), services=services)
         assert isinstance(ps_result, ToolSuccess)
         assert isinstance(ps_result.body, BackgroundProcessListBody)
@@ -288,7 +288,7 @@ def test_notify_pattern_wait_wakeup_and_incremental_context_alerts(tmp_path: Pat
 
     # Appending another matching line wakes background_process(op="wait") cleanly
     services.logs[("proc-notify", "stdout")] += b"ERROR connection reset\n"
-    tool = BackgroundProcessTool()
+    tool = create_background_process_tool()
     waited = tool.invoke(
         ToolCall("background_process", {"op": "wait", "process_id": "proc-notify", "timeout_seconds": 1}),
         context=_exec_ctx(tmp_path, session_id="s-notify"),
@@ -386,7 +386,7 @@ def test_wait_args_validation_and_tail_preview_truncation_notice(tmp_path: Path)
         },
     )
     fake = _FakeWaitServices({"proc-big": [big_first]})
-    tool = WaitTool()
+    tool = wait_tool
     res = tool.invoke(
         ToolCall("wait", {"process_ids": ["proc://proc-big"], "timeout_seconds": 2}),
         context=_exec_ctx(tmp_path),

@@ -30,54 +30,56 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolEffect, ToolSuccess
 
 
-class WriteTool:
-    definition = ToolDefinition(
-        name="write",
-        description="Write a small note file.",
-        input_schema={
+@tool(
+    name="write",
+    description="Write a small note file.",
+    args=JsonArguments(
+        {
             "type": "object",
             "properties": {"path": {"type": "string"}, "content": {"type": "string"}},
             "required": ["path", "content"],
             "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.WRITE}),
-        replay_policy="never",
-    )
+        }
+    ),
+    effects=frozenset({ToolEffect.WRITE}),
+    replay_policy="never",
+)
+def write_tool(args, *, context, services):
+    workspace = context.require_workspace()
+    target = workspace / str(args["path"])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(str(args["content"]), encoding="utf-8")
+    return ToolSuccess(tool_name='write', output=TextOutput(text="wrote note"))
 
-    def invoke(self, call, *, context, services):
-        workspace = context.require_workspace()
-        target = workspace / str(call.arguments["path"])
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(str(call.arguments["content"]), encoding="utf-8")
-        return ToolSuccess(tool_name=self.definition.name, output=TextOutput(text="wrote note"))
 
-
-class ReadTool:
-    definition = ToolDefinition(
-        name="read_note",
-        description="Read a small note file.",
-        input_schema={
+@tool(
+    name="read_note",
+    description="Read a small note file.",
+    args=JsonArguments(
+        {
             "type": "object",
             "properties": {"path": {"type": "string"}},
             "required": ["path"],
             "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.READ}),
-        replay_policy="never",
-    )
-
-    def invoke(self, call, *, context, services):
-        workspace = context.require_workspace()
-        text = (workspace / str(call.arguments["path"])).read_text(encoding="utf-8")
-        return ToolSuccess(tool_name=self.definition.name, output=TextOutput(text=text))
+        }
+    ),
+    effects=frozenset({ToolEffect.READ}),
+    replay_policy="never",
+)
+def read_tool(args, *, context, services):
+    workspace = context.require_workspace()
+    text = (workspace / str(args["path"])).read_text(encoding="utf-8")
+    return ToolSuccess(tool_name='read_note', output=TextOutput(text=text))
 
 
 def create_plugin(config):
-    return Plugin(tools=(WriteTool(), ReadTool()))
+    return Plugin(tools=(write_tool, read_tool))
 '''
 _EMIT_ARGV = "import json, sys; print(json.dumps(json.loads(sys.argv[1])))"
 

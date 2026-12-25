@@ -35,37 +35,36 @@ from voidcode.sdk import ContextContribution, ProviderMessage, ProviderTurnReque
 _DYNAMIC_PLUGIN = """
 from __future__ import annotations
 
-from voidcode.sdk import ContextContribution, Plugin, TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk import ContextContribution, Plugin, TextOutput, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk import JsonArguments, tool
 
 
-class BumpStateTool:
-    definition = ToolDefinition(
-        name="bump_dynamic_state",
-        description="Mutate session state to trigger dynamic context changes and optional steering",
-        input_schema={
+@tool(
+    name="bump_dynamic_state",
+    description="Mutate session state to trigger dynamic context changes and optional steering",
+    args=JsonArguments({
             "type": "object",
             "properties": {"fail": {"type": "boolean"}},
             "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.READ}),
-    )
-
-    def invoke(self, call, *, context, services):
-        state, version = services.get_state("session")
-        step = int((state or {}).get("step", 0)) + 1
-        services.replace_state({"step": step}, expected_version=version, scope="session")
-        if call.arguments.get("fail"):
-            return ToolFailure(
-                tool_name="bump_dynamic_state",
-                error=f"simulated failure {step}",
-                output=TextOutput(f"failed {step}"),
-                steering_context=f"Steering step {step}",
-            )
-        return ToolSuccess(
+        }),
+    effects=frozenset({ToolEffect.READ}),
+)
+def bump_state_tool(args, *, context, services):
+    state, version = services.get_state("session")
+    step = int((state or {}).get("step", 0)) + 1
+    services.replace_state({"step": step}, expected_version=version, scope="session")
+    if args.get("fail"):
+        return ToolFailure(
             tool_name="bump_dynamic_state",
-            output=TextOutput(f"ok {step}"),
-            steering_context=f"Check after step {step}",
+            error=f"simulated failure {step}",
+            output=TextOutput(f"failed {step}"),
+            steering_context=f"Steering step {step}",
         )
+    return ToolSuccess(
+        tool_name="bump_dynamic_state",
+        output=TextOutput(f"ok {step}"),
+        steering_context=f"Check after step {step}",
+    )
 
 
 def _contribute(context, services):
@@ -82,7 +81,7 @@ def _contribute(context, services):
 def create_plugin(config=None):
     from voidcode.sdk import StateSchema
 
-    return Plugin(tools=(BumpStateTool(),), context=_contribute, state=StateSchema(version=1))
+    return Plugin(tools=(bump_state_tool,), context=_contribute, state=StateSchema(version=1))
 """
 
 _STATIC_PLUGIN = """

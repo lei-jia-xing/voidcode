@@ -548,29 +548,30 @@ def test_snapshots_captures_and_restores_lsp_apply_and_ast_grep_targets(tmp_path
         """
 from __future__ import annotations
 from typing import Any
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool
+from collections.abc import Mapping
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import Change, Tool, ToolCall, ToolDefinition, ToolEffect, ToolResult, ToolSuccess
+from voidcode.sdk.tools import Change, ToolEffect, ToolResult, ToolSuccess
 
-class _AstStubTool(Tool):
-    definition = ToolDefinition(
-        name="ast_grep_replace",
-        description="stub multi-file ast replace",
-        input_schema={"type": "object"},
-        effects=frozenset({ToolEffect.WRITE}),
+@tool(
+    name="ast_grep_replace",
+    description="stub multi-file ast replace",
+    args=JsonArguments({"type": "object"}),
+    effects=frozenset({ToolEffect.WRITE}),
+)
+def _ast_stub_tool(args: Mapping[str, object], *, context: Any, services: Any) -> ToolResult:
+    _ = services
+    root = context.require_workspace()
+    (root / "ast_a.py").write_text("bar(1)\\n", encoding="utf-8")
+    (root / "ast_b.py").write_text("bar(2)\\n", encoding="utf-8")
+    return ToolSuccess(
+        'ast_grep_replace',
+        changes=(Change("ast_a.py", "update"), Change("ast_b.py", "update")),
     )
 
-    def invoke(self, call: ToolCall, *, context: Any, services: Any) -> ToolResult:
-        _ = services
-        root = context.require_workspace()
-        (root / "ast_a.py").write_text("bar(1)\\n", encoding="utf-8")
-        (root / "ast_b.py").write_text("bar(2)\\n", encoding="utf-8")
-        return ToolSuccess(
-            call.tool_name,
-            changes=(Change("ast_a.py", "update"), Change("ast_b.py", "update")),
-        )
-
 def create_plugin(_config=None):
-    return Plugin(tools=(_AstStubTool(),))
+    return Plugin(tools=(_ast_stub_tool,))
 """,
         encoding="utf-8",
     )

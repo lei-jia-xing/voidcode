@@ -1,4 +1,4 @@
-"""Regular-file, binary, and raster readers backing ``ReadTool``."""
+"""Regular-file, binary, and raster readers backing ``read``."""
 
 from __future__ import annotations
 

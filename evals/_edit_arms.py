@@ -9,7 +9,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Literal
 
 from pydantic import Field
 
@@ -31,17 +31,16 @@ from voidcode.sdk import (
     ConfirmedStop,
     Plugin,
     PluginServices,
-    PydanticTool,
     ReadObservation,
     TextOutput,
     ToolContext,
-    ToolDefinition,
     ToolDiagnostics,
     ToolEffect,
     ToolFailure,
     ToolResult,
     ToolSuccess,
     bounded_text_output,
+    tool,
 )
 
 EvalPluginArm = Literal["snapshot_tag", "apply_patch"]
@@ -292,60 +291,57 @@ class _TaggedReadArgs(Arguments):
     limit: int | None = Field(default=None, ge=1, description="Optional maximum number of lines to return.")
 
 
-class TaggedReadTool(PydanticTool[_TaggedReadArgs]):
-    args_model = _TaggedReadArgs
+@tool(
+    args=_TaggedReadArgs,
+    name="tagged_read",
+    description="Read a UTF-8 workspace file prefixed with `[path#4HEX]` whole-file snapshot tag and 1-based line numbers.",
+    effects=frozenset({ToolEffect.READ}),
+    path_argument_keys=("path",),
+)
+def tagged_read_tool(args: _TaggedReadArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    workspace = context.require_workspace()
+    resolved = _resolve_existing_file(workspace, args.path, "tagged_read")
+    if isinstance(resolved, ToolFailure):
+        return resolved
+    path, display_path = resolved
+    doc = _load_doc(path, display_path, "tagged_read")
+    if isinstance(doc, ToolFailure):
+        return doc
 
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="tagged_read",
-        description="Read a UTF-8 workspace file prefixed with `[path#4HEX]` whole-file snapshot tag and 1-based line numbers.",
-        effects=frozenset({ToolEffect.READ}),
-        path_argument_keys=("path",),
-    )
-
-    def invoke_args(self, args: _TaggedReadArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        workspace = context.require_workspace()
-        resolved = _resolve_existing_file(workspace, args.path, "tagged_read")
-        if isinstance(resolved, ToolFailure):
-            return resolved
-        path, display_path = resolved
-        doc = _load_doc(path, display_path, "tagged_read")
-        if isinstance(doc, ToolFailure):
-            return doc
-
-        tag = _short_tag(doc.raw)
-        start_idx = (args.offset - 1) if args.offset is not None else 0
-        end_idx = len(doc.lines) if args.limit is None else min(len(doc.lines), start_idx + args.limit)
-        if start_idx > len(doc.lines):
-            return _failure(
-                "tagged_read",
-                f"tagged_read offset {args.offset} is past end of file ({len(doc.lines)} line(s)): {display_path}",
-                kind="tool_input_mismatch",
-                reason="offset_out_of_range",
-                guidance="Retry with an offset within the file's line count.",
-                details={"path": display_path, "offset": args.offset, "line_count": len(doc.lines)},
-            )
-        shown = doc.lines[start_idx:end_idx]
-        body_lines = [f"[{display_path}#{tag}]"]
-        body_lines.extend(f"{line_no}: {line}" for line_no, line in enumerate(shown, start=start_idx + 1))
-        output, ref = bounded_text_output("\n".join(body_lines), services=services, source=display_path)
-        sha256_hex = hashlib.sha256(doc.raw).hexdigest()
-        shown_nums = tuple(range(start_idx + 1, start_idx + 1 + len(shown)))
-        whole_file = start_idx == 0 and end_idx == len(doc.lines)
-        return ToolSuccess(
-            tool_name="tagged_read",
-            output=output,
-            result_reference=ref,
-            coverage=(
-                ReadObservation(
-                    path=display_path,
-                    content_hash=sha256_hex,
-                    lines=shown_nums,
-                    line_count=len(doc.lines),
-                    whole_file=whole_file,
-                    clipped=output.bounds.truncated,
-                ),
-            ),
+    tag = _short_tag(doc.raw)
+    start_idx = (args.offset - 1) if args.offset is not None else 0
+    end_idx = len(doc.lines) if args.limit is None else min(len(doc.lines), start_idx + args.limit)
+    if start_idx > len(doc.lines):
+        return _failure(
+            "tagged_read",
+            f"tagged_read offset {args.offset} is past end of file ({len(doc.lines)} line(s)): {display_path}",
+            kind="tool_input_mismatch",
+            reason="offset_out_of_range",
+            guidance="Retry with an offset within the file's line count.",
+            details={"path": display_path, "offset": args.offset, "line_count": len(doc.lines)},
         )
+    shown = doc.lines[start_idx:end_idx]
+    body_lines = [f"[{display_path}#{tag}]"]
+    body_lines.extend(f"{line_no}: {line}" for line_no, line in enumerate(shown, start=start_idx + 1))
+    output, ref = bounded_text_output("\n".join(body_lines), services=services, source=display_path)
+    sha256_hex = hashlib.sha256(doc.raw).hexdigest()
+    shown_nums = tuple(range(start_idx + 1, start_idx + 1 + len(shown)))
+    whole_file = start_idx == 0 and end_idx == len(doc.lines)
+    return ToolSuccess(
+        tool_name="tagged_read",
+        output=output,
+        result_reference=ref,
+        coverage=(
+            ReadObservation(
+                path=display_path,
+                content_hash=sha256_hex,
+                lines=shown_nums,
+                line_count=len(doc.lines),
+                whole_file=whole_file,
+                clipped=output.bounds.truncated,
+            ),
+        ),
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -569,83 +565,80 @@ class _TagEditArgs(Arguments):
     )
 
 
-class TagEditTool(PydanticTool[_TagEditArgs]):
-    args_model = _TagEditArgs
+@tool(
+    args=_TagEditArgs,
+    name="tag_edit",
+    description=(
+        "Apply whole-file tag-verified line edits using `[path#4HEX]` from `tagged_read` "
+        "with `PUT N.=M:` / `PUT <N:` / `PUT >N:` / `CUT N.=M`. Preserves CRLF/LF and BOM; atomic preflight."
+    ),
+    effects=frozenset({ToolEffect.WRITE}),
+)
+def tag_edit_tool(args: _TagEditArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    del services
+    workspace = context.require_workspace()
+    blocks = _parse_tag_edit_input(args.input)
+    if isinstance(blocks, ToolFailure):
+        return blocks
 
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="tag_edit",
-        description=(
-            "Apply whole-file tag-verified line edits using `[path#4HEX]` from `tagged_read` "
-            "with `PUT N.=M:` / `PUT <N:` / `PUT >N:` / `CUT N.=M`. Preserves CRLF/LF and BOM; atomic preflight."
-        ),
-        effects=frozenset({ToolEffect.WRITE}),
-    )
-
-    def invoke_args(self, args: _TagEditArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        del services
-        workspace = context.require_workspace()
-        blocks = _parse_tag_edit_input(args.input)
-        if isinstance(blocks, ToolFailure):
-            return blocks
-
-        seen_paths: set[Path] = set()
-        prepared: list[_PreparedFile] = []
-        total_ops = 0
-        for block in blocks:
-            resolved = _resolve_existing_file(workspace, block.path, "tag_edit")
-            if isinstance(resolved, ToolFailure):
-                return resolved
-            path, display_path = resolved
-            if path in seen_paths:
-                return _failure(
-                    "tag_edit",
-                    f"tag_edit received duplicate file block for {display_path}.",
-                    kind="tool_input_mismatch",
-                    reason="duplicate_file_block",
-                    guidance="Group all PUT/CUT operations for one file under a single `[path#4HEX]` header.",
-                    details={"path": display_path},
-                )
-            seen_paths.add(path)
-
-            doc = _load_doc(path, display_path, "tag_edit")
-            if isinstance(doc, ToolFailure):
-                return doc
-            actual_tag = _short_tag(doc.raw)
-            if block.tag != actual_tag:
-                return _failure(
-                    "tag_edit",
-                    f"tag_edit rejected stale snapshot tag for {display_path}: expected #{block.tag}, current file tag is #{actual_tag}.",
-                    kind="stale_edit",
-                    reason="snapshot_tag_mismatch",
-                    guidance="Call `tagged_read` again to get the current `[path#4HEX]` tag and line numbers before retrying.",
-                    details={"path": display_path, "expected_tag": block.tag, "actual_tag": actual_tag},
-                )
-            updated = _apply_tag_ops(doc, block.ops)
-            if isinstance(updated, ToolFailure):
-                return updated
-            final_text, final_bytes = _render_doc(doc, updated)
-            diff_text = summarize_diff(path=display_path, before=doc.text, after=final_text)[0]
-            prepared.append(
-                _PreparedFile(
-                    doc=doc,
-                    final_bytes=final_bytes,
-                    result=_FileEditResult(
-                        path=display_path,
-                        byte_count=len(final_bytes),
-                        content_hash=hashlib.sha256(final_bytes).hexdigest(),
-                        snapshot_tag=_short_tag(final_bytes),
-                        diff=diff_text,
-                    ),
-                )
+    seen_paths: set[Path] = set()
+    prepared: list[_PreparedFile] = []
+    total_ops = 0
+    for block in blocks:
+        resolved = _resolve_existing_file(workspace, block.path, "tag_edit")
+        if isinstance(resolved, ToolFailure):
+            return resolved
+        path, display_path = resolved
+        if path in seen_paths:
+            return _failure(
+                "tag_edit",
+                f"tag_edit received duplicate file block for {display_path}.",
+                kind="tool_input_mismatch",
+                reason="duplicate_file_block",
+                guidance="Group all PUT/CUT operations for one file under a single `[path#4HEX]` header.",
+                details={"path": display_path},
             )
-            total_ops += len(block.ops)
+        seen_paths.add(path)
 
-        return _commit_prepared("tag_edit", prepared, context, f"Applied {total_ops} tag edit(s) across {len(prepared)} file(s).")
+        doc = _load_doc(path, display_path, "tag_edit")
+        if isinstance(doc, ToolFailure):
+            return doc
+        actual_tag = _short_tag(doc.raw)
+        if block.tag != actual_tag:
+            return _failure(
+                "tag_edit",
+                f"tag_edit rejected stale snapshot tag for {display_path}: expected #{block.tag}, current file tag is #{actual_tag}.",
+                kind="stale_edit",
+                reason="snapshot_tag_mismatch",
+                guidance="Call `tagged_read` again to get the current `[path#4HEX]` tag and line numbers before retrying.",
+                details={"path": display_path, "expected_tag": block.tag, "actual_tag": actual_tag},
+            )
+        updated = _apply_tag_ops(doc, block.ops)
+        if isinstance(updated, ToolFailure):
+            return updated
+        final_text, final_bytes = _render_doc(doc, updated)
+        diff_text = summarize_diff(path=display_path, before=doc.text, after=final_text)[0]
+        prepared.append(
+            _PreparedFile(
+                doc=doc,
+                final_bytes=final_bytes,
+                result=_FileEditResult(
+                    path=display_path,
+                    byte_count=len(final_bytes),
+                    content_hash=hashlib.sha256(final_bytes).hexdigest(),
+                    snapshot_tag=_short_tag(final_bytes),
+                    diff=diff_text,
+                ),
+            )
+        )
+        total_ops += len(block.ops)
+
+    return _commit_prepared("tag_edit", prepared, context, f"Applied {total_ops} tag edit(s) across {len(prepared)} file(s).")
 
 
 def create_snapshot_tag_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     del config
-    return Plugin(tools=(TaggedReadTool(), TagEditTool()))
+    return Plugin(tools=(tagged_read_tool, tag_edit_tool))
 
 
 # ---------------------------------------------------------------------------
@@ -907,77 +900,74 @@ class _ApplyPatchArgs(Arguments):
     )
 
 
-class ApplyPatchTool(PydanticTool[_ApplyPatchArgs]):
-    args_model = _ApplyPatchArgs
+@tool(
+    args=_ApplyPatchArgs,
+    name="apply_patch",
+    description=(
+        "Apply a Codex V4A-style `*** Begin Patch` / `*** Update File:` / `@@` / `-old` / `+new` / `*** End Patch` "
+        "patch atomically across one or more workspace files. Preserves CRLF/LF and BOM."
+    ),
+    effects=frozenset({ToolEffect.WRITE}),
+)
+def apply_patch_tool(args: _ApplyPatchArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    del services
+    workspace = context.require_workspace()
+    sections = _parse_apply_patch(args.patch)
+    if isinstance(sections, ToolFailure):
+        return sections
 
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="apply_patch",
-        description=(
-            "Apply a Codex V4A-style `*** Begin Patch` / `*** Update File:` / `@@` / `-old` / `+new` / `*** End Patch` "
-            "patch atomically across one or more workspace files. Preserves CRLF/LF and BOM."
-        ),
-        effects=frozenset({ToolEffect.WRITE}),
-    )
+    docs_by_path: dict[Path, _TextDoc] = {}
+    staged_lines: dict[Path, list[str]] = {}
+    cursors: dict[Path, int] = {}
+    total_hunks = 0
+    for section in sections:
+        resolved = _resolve_existing_file(workspace, section.path, "apply_patch")
+        if isinstance(resolved, ToolFailure):
+            return resolved
+        path, display_path = resolved
+        if path not in docs_by_path:
+            doc = _load_doc(path, display_path, "apply_patch")
+            if isinstance(doc, ToolFailure):
+                return doc
+            docs_by_path[path] = doc
+            staged_lines[path] = list(doc.lines)
+            cursors[path] = 0
 
-    def invoke_args(self, args: _ApplyPatchArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        del services
-        workspace = context.require_workspace()
-        sections = _parse_apply_patch(args.patch)
-        if isinstance(sections, ToolFailure):
-            return sections
+        lines_buf = staged_lines[path]
+        cursor = cursors[path]
+        for hunk_num, hunk in enumerate(section.hunks, start=1):
+            match_idx = _match_patch_hunk(display_path, lines_buf, hunk, hunk_num, cursor)
+            if isinstance(match_idx, ToolFailure):
+                return match_idx
+            lines_buf[match_idx : match_idx + len(hunk.old_lines)] = list(hunk.new_lines)
+            cursor = match_idx + len(hunk.new_lines)
+            total_hunks += 1
+        cursors[path] = cursor
 
-        docs_by_path: dict[Path, _TextDoc] = {}
-        staged_lines: dict[Path, list[str]] = {}
-        cursors: dict[Path, int] = {}
-        total_hunks = 0
-        for section in sections:
-            resolved = _resolve_existing_file(workspace, section.path, "apply_patch")
-            if isinstance(resolved, ToolFailure):
-                return resolved
-            path, display_path = resolved
-            if path not in docs_by_path:
-                doc = _load_doc(path, display_path, "apply_patch")
-                if isinstance(doc, ToolFailure):
-                    return doc
-                docs_by_path[path] = doc
-                staged_lines[path] = list(doc.lines)
-                cursors[path] = 0
-
-            lines_buf = staged_lines[path]
-            cursor = cursors[path]
-            for hunk_num, hunk in enumerate(section.hunks, start=1):
-                match_idx = _match_patch_hunk(display_path, lines_buf, hunk, hunk_num, cursor)
-                if isinstance(match_idx, ToolFailure):
-                    return match_idx
-                lines_buf[match_idx : match_idx + len(hunk.old_lines)] = list(hunk.new_lines)
-                cursor = match_idx + len(hunk.new_lines)
-                total_hunks += 1
-            cursors[path] = cursor
-
-        prepared: list[_PreparedFile] = []
-        for path, doc in docs_by_path.items():
-            final_text, final_bytes = _render_doc(doc, staged_lines[path])
-            diff_text = summarize_diff(path=doc.display_path, before=doc.text, after=final_text)[0]
-            prepared.append(
-                _PreparedFile(
-                    doc=doc,
-                    final_bytes=final_bytes,
-                    result=_FileEditResult(
-                        path=doc.display_path,
-                        byte_count=len(final_bytes),
-                        content_hash=hashlib.sha256(final_bytes).hexdigest(),
-                        snapshot_tag=_short_tag(final_bytes),
-                        diff=diff_text,
-                    ),
-                )
+    prepared: list[_PreparedFile] = []
+    for path, doc in docs_by_path.items():
+        final_text, final_bytes = _render_doc(doc, staged_lines[path])
+        diff_text = summarize_diff(path=doc.display_path, before=doc.text, after=final_text)[0]
+        prepared.append(
+            _PreparedFile(
+                doc=doc,
+                final_bytes=final_bytes,
+                result=_FileEditResult(
+                    path=doc.display_path,
+                    byte_count=len(final_bytes),
+                    content_hash=hashlib.sha256(final_bytes).hexdigest(),
+                    snapshot_tag=_short_tag(final_bytes),
+                    diff=diff_text,
+                ),
             )
+        )
 
-        return _commit_prepared("apply_patch", prepared, context, f"Applied {total_hunks} patch hunk(s) across {len(prepared)} file(s).")
+    return _commit_prepared("apply_patch", prepared, context, f"Applied {total_hunks} patch hunk(s) across {len(prepared)} file(s).")
 
 
 def create_apply_patch_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     del config
-    return Plugin(tools=(ApplyPatchTool(),))
+    return Plugin(tools=(apply_patch_tool,))
 
 
 # ---------------------------------------------------------------------------
@@ -1026,10 +1016,10 @@ def create_plugin(config=None) -> Plugin:
 
 
 __all__ = [
-    "ApplyPatchTool",
+    "apply_patch_tool",
     "EvalPluginArm",
-    "TagEditTool",
-    "TaggedReadTool",
+    "tag_edit_tool",
+    "tagged_read_tool",
     "create_apply_patch_plugin",
     "create_snapshot_tag_plugin",
     "write_eval_arm_plugin",

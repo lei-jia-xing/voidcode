@@ -6,9 +6,8 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from typing import ClassVar
 
-from voidcode.sdk.arguments import NoArguments
+from voidcode.sdk.arguments import JsonArguments, NoArguments
 from voidcode.sdk.foreground import CompositionDraft
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
@@ -22,20 +21,20 @@ from voidcode.sdk.tools import (
     OutputBounds,
     TextOutput,
     TextPart,
-    ToolCall,
+    Tool,
     ToolContribution,
-    ToolDefinition,
     ToolFailure,
     ToolResult,
     ToolSuccess,
     UnconfirmedStop,
+    tool,
 )
 from voidcode.sdk.views import MAX_VIEW_DATA_BYTES
 
 from ._content import _project_content_items
 from ._elicitation import MCP_ELICITATION_ACTION, ElicitationBridge, ElicitationMcpManager, mcp_call_failure
 from ._prompts import prompt_descriptor
-from ._tool_base import MCP_EFFECTS, MCP_READ_EFFECTS, McpProductTool
+from ._tool_base import MCP_EFFECTS, MCP_READ_EFFECTS, McpProductOperation
 from .types import (
     McpCachedServerSurface,
     McpCachedSurface,
@@ -171,30 +170,20 @@ def _read_surface_state(services: ToolSourceServices, configuration_digest: str)
     return McpCachedSurface(servers=servers)
 
 
-class McpRemoteTool:
-    """One exact remote tool binding projected with its discovered input schema."""
+def mcp_remote_tool(*, manager: McpManager, descriptor: McpToolDescriptor, name: str) -> Tool:
+    """Register one exact remote binding with its discovered schema."""
 
-    def __init__(self, *, manager: McpManager, descriptor: McpToolDescriptor, name: str) -> None:
-        self._manager = manager
-        self._descriptor = descriptor
-        self._name = name
-
-    @property
-    def definition(self) -> ToolDefinition:
-        return ToolDefinition(
-            name=self._name,
-            icon=Icon(glyph="⎔"),
-            description=(
-                f"MCP tool {self._descriptor.server_name}/{self._descriptor.tool_name}. "
-                f"{self._descriptor.description}\n"
-                "Remote operations may mutate state or execute server code; results are never replayed."
-            ),
-            input_schema=self._descriptor.input_schema,
-            effects=MCP_EFFECTS,
-            replay_policy="never",
-        )
-
-    def invoke(self, call: ToolCall, *, context: ToolContext, services: PluginServices) -> ToolResult:
+    @tool(
+        name=name,
+        icon=Icon(glyph="⎔"),
+        description=f"MCP tool {descriptor.server_name}/{descriptor.tool_name}. "
+        f"{descriptor.description}\n"
+        "Remote operations may mutate state or execute server code; results are never replayed.",
+        args=JsonArguments(descriptor.input_schema),
+        effects=MCP_EFFECTS,
+        replay_policy="never",
+    )
+    def run(args: Mapping[str, object], *, context: ToolContext, services: PluginServices) -> ToolResult:
         allow_ask = (
             context.interactive
             and context.foreground_composition_id is None
@@ -202,12 +191,12 @@ class McpRemoteTool:
             and "ask" in context.origin_visible_tools
         )
         try:
-            if allow_ask and isinstance(self._manager, ElicitationMcpManager):
-                outcome = self._manager.call_tool_or_suspend(
-                    server_name=self._descriptor.server_name,
-                    tool_name=self._descriptor.tool_name,
-                    public_tool_name=self._name,
-                    arguments=json_wire_object(call.arguments),
+            if allow_ask and isinstance(manager, ElicitationMcpManager):
+                outcome = manager.call_tool_or_suspend(
+                    server_name=descriptor.server_name,
+                    tool_name=descriptor.tool_name,
+                    public_tool_name=name,
+                    arguments=json_wire_object(args),
                     workspace=context.require_workspace(),
                     session_id=context.require_session_id(),
                     process_services=services,
@@ -218,9 +207,9 @@ class McpRemoteTool:
                         action=MCP_ELICITATION_ACTION,
                         payload={
                             "call_id": outcome.call_id,
-                            "server": self._descriptor.server_name,
-                            "tool": self._descriptor.tool_name,
-                            "public_tool": self._name,
+                            "server": descriptor.server_name,
+                            "tool": descriptor.tool_name,
+                            "public_tool": name,
                         },
                         tool_allowlist=("ask",),
                     )
@@ -228,10 +217,10 @@ class McpRemoteTool:
                     raise AssertionError("suspend_foreground_composition must unwind")
                 result = outcome
             else:
-                result = self._manager.call_tool(
-                    server_name=self._descriptor.server_name,
-                    tool_name=self._descriptor.tool_name,
-                    arguments=json_wire_object(call.arguments),
+                result = manager.call_tool(
+                    server_name=descriptor.server_name,
+                    tool_name=descriptor.tool_name,
+                    arguments=json_wire_object(args),
                     workspace=context.require_workspace(),
                     session_id=context.require_session_id(),
                     process_services=services,
@@ -240,17 +229,19 @@ class McpRemoteTool:
         except McpCallError as exc:
             return mcp_call_failure(
                 exc,
-                public_tool_name=self._name,
-                server_name=self._descriptor.server_name,
-                remote_name=self._descriptor.tool_name,
+                public_tool_name=name,
+                server_name=descriptor.server_name,
+                remote_name=descriptor.tool_name,
             )
         return _project_tool_result(
             result,
-            tool_name=self._name,
-            server_name=self._descriptor.server_name,
-            remote_name=self._descriptor.tool_name,
+            tool_name=name,
+            server_name=descriptor.server_name,
+            remote_name=descriptor.tool_name,
             services=services,
         )
+
+    return run
 
 
 def _project_tool_result(
@@ -351,7 +342,7 @@ def mcp_tool_source(manager: McpManager):
             name = _tool_name(descriptor.server_name, descriptor.tool_name, collision=counts[base] > 1)
             contributions.append(
                 ToolContribution(
-                    McpRemoteTool(manager=manager, descriptor=descriptor, name=name),
+                    mcp_remote_tool(manager=manager, descriptor=descriptor, name=name),
                     _target_id(descriptor.server_name, descriptor.tool_name),
                 )
             )
@@ -360,18 +351,8 @@ def mcp_tool_source(manager: McpManager):
     return contribute
 
 
-class McpDiscoverTool(McpProductTool[NoArguments]):
-    args_model = NoArguments
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="mcp_discover",
-        icon=Icon(glyph="⎔"),
-        description=(
-            "Discover tools from every configured MCP server. This may start stdio processes or contact remote servers and execute server code. "
-            "Discovered tools are projected natively on the next model turn."
-        ),
-        effects=MCP_READ_EFFECTS,
-        replay_policy="never",
-    )
+class _DiscoverOperation(McpProductOperation[NoArguments]):
+    tool_name = "mcp_discover"
 
     def execute_args(self, args: NoArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:
         _ = args
@@ -440,7 +421,7 @@ class McpDiscoverTool(McpProductTool[NoArguments]):
         if errors:
             text += "\nErrors:\n" + "\n".join(f"- {name}: {message}" for name, message in sorted(errors.items()))
         return ToolSuccess(
-            tool_name=self.definition.name,
+            tool_name=self.tool_name,
             output=TextOutput(text),
             body=OpaqueToolBody(
                 {
@@ -451,3 +432,17 @@ class McpDiscoverTool(McpProductTool[NoArguments]):
                 }
             ),
         )
+
+
+def mcp_discover_tool(*, manager: McpManager) -> Tool:
+    operation = _DiscoverOperation(manager=manager)
+    return tool(
+        name=operation.tool_name,
+        icon=Icon(glyph="⎔"),
+        description="Discover tools from every configured MCP server. "
+        "This may start stdio processes or contact remote servers and execute server code. "
+        "Discovered tools are projected natively on the next model turn.",
+        effects=MCP_READ_EFFECTS,
+        replay_policy="never",
+        args=NoArguments,
+    )(operation.invoke_args)

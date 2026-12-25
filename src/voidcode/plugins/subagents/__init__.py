@@ -13,20 +13,20 @@ from .lifecycle import (
     prepare_subagents_deactivation,
     prepare_subagents_fork,
 )
-from .monitor import MonitorCancelCommand, MonitorCommand, SubagentStatusView
+from .monitor import SubagentStatusView, monitor_cancel_command, monitor_command
 from .profiles.resolution import agent_definition
 from .state import SUBAGENTS_STATE_SCHEMA
-from .task_batch_tool import TaskBatchTool
-from .task_tool import TaskTool
-from .wait_tool import WaitTool
+from .task_batch_tool import task_batch_tool
+from .task_tool import task_tool
+from .wait_tool import wait_tool
 
 
 def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     strict_plugin_config(config, "subagents")
     return Plugin(
-        tools=(TaskTool(), TaskBatchTool(), WaitTool()),
+        tools=(task_tool, task_batch_tool, wait_tool),
         tool_source=subagents_tool_source,
-        commands=(MonitorCommand(), MonitorCancelCommand()),
+        commands=(monitor_command, monitor_cancel_command),
         queries=(AGENT_DEFINITIONS.bind(agent_definition),),
         views=(SubagentStatusView(),),
         resource_readers=(AGENT_READER, CONFLICT_READER),

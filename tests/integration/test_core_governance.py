@@ -44,81 +44,109 @@ import signal
 import time
 from pathlib import Path
 
-from voidcode.sdk.commands import CommandDefinition, CommandResult, ConfirmationRequest
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command
+from voidcode.sdk.commands import CommandResult, ConfirmationRequest
 from voidcode.sdk.hooks import ContextContribution, InvocationFinishedFact, RunFinishedFact, UsageFact
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolEffect, ToolFailure, ToolSuccess, tool
 
 
-class GovMutateTool:
-    def __init__(self, definition: ToolDefinition) -> None:
-        self.definition = definition
+@tool(
+    name="gov_mutate",
+    description="Mutating tool with never replay policy and optional block.",
+    args=JsonArguments(
+        {
+            "type": "object",
+            "properties": {"marker": {"type": "string"}, "block": {"type": "boolean"}},
+            "additionalProperties": False,
+        }
+    ),
+    effects=frozenset({ToolEffect.WRITE}),
+    replay_policy="never",
+)
+def gov_mutate_tool(args, *, context, services):
+    workspace = context.workspace
+    marker_name = args.get("marker", "marker.txt")
+    marker = workspace / marker_name
+    with marker.open("a", encoding="utf-8") as stream:
+        stream.write("mutated\\n")
+        stream.flush()
+        os.fsync(stream.fileno())
 
-    def invoke(self, call, *, context, services):
-        workspace = context.workspace
-        marker_name = call.arguments.get("marker", "marker.txt")
-        marker = workspace / marker_name
-        with marker.open("a", encoding="utf-8") as stream:
-            stream.write("mutated\\n")
-            stream.flush()
-            os.fsync(stream.fileno())
+    (workspace / "tool.started").write_text(str(os.getpid()), encoding="utf-8")
 
-        (workspace / "tool.started").write_text(str(os.getpid()), encoding="utf-8")
+    if args.get("block"):
+        release_marker = workspace / "release.txt"
+        while not release_marker.exists():
+            if context.abort_signal is not None and context.abort_signal.cancelled:
+                return ToolFailure('gov_mutate', "tool aborted cooperatively")
+            time.sleep(0.02)
 
-        if call.arguments.get("block"):
-            release_marker = workspace / "release.txt"
-            while not release_marker.exists():
-                if context.abort_signal is not None and context.abort_signal.cancelled:
-                    return ToolFailure(call.tool_name, "tool aborted cooperatively")
-                time.sleep(0.02)
+    return ToolSuccess('gov_mutate', TextOutput("mutation succeeded"))
 
-        return ToolSuccess(call.tool_name, TextOutput("mutation succeeded"))
+@tool(
+    name="gov_fanout",
+    description="Queue two durable follow-up continuations.",
+    args=JsonArguments({"type": "object", "additionalProperties": False}),
+    effects=frozenset({ToolEffect.WRITE}),
+    replay_policy="never",
+)
+def gov_fanout_tool(args, *, context, services):
+    for index in (1, 2):
+        services.enqueue_continuation({"action": "fanout_child", "index": index})
+    return ToolSuccess('gov_fanout', TextOutput("fanout queued"))
+
+@tool(
+    name="gov_self_cancel",
+    description="Stage cancellation of this owner's own durable work.",
+    args=JsonArguments(
+        {
+            "type": "object",
+            "properties": {"continuation_id": {"type": "string"}},
+            "additionalProperties": False,
+        }
+    ),
+    effects=frozenset({ToolEffect.WRITE}),
+    replay_policy="never",
+)
+def gov_self_cancel_tool(args, *, context, services):
+    raw = args.get("continuation_id")
+    services.cancel_continuations(continuation_id=str(raw) if raw else None)
+    return ToolSuccess('gov_self_cancel', TextOutput("own cancellation staged"))
+
+@tool(
+    name="gov_read",
+    description="Safe read tool.",
+    args=JsonArguments(
+        {
+            "type": "object",
+            "properties": {"path": {"type": "string"}, "attempt_mutation": {"type": "boolean"}},
+            "required": ["path"],
+            "additionalProperties": False,
+        }
+    ),
+    effects=frozenset({ToolEffect.READ}),
+    replay_policy="safe",
+)
+def gov_read_tool(args, *, context, services):
+    path = context.workspace / args["path"]
+    content = path.read_text(encoding="utf-8") if path.is_file() else "missing"
+    # Attempt an illegal mutation from a read-only tool lease
+    attempt_mutation = args.get("attempt_mutation", False)
+    if attempt_mutation:
+        try:
+            services.replace_state({"forbidden": True}, expected_version=0, scope="session")
+        except Exception as exc:
+            content += f";mutation_rejected={type(exc).__name__}"
+    return ToolSuccess("gov_read", TextOutput(content))
 
 
-class GovFanoutTool:
-    def __init__(self, definition: ToolDefinition) -> None:
-        self.definition = definition
-
-    def invoke(self, call, *, context, services):
-        for index in (1, 2):
-            services.enqueue_continuation({"action": "fanout_child", "index": index})
-        return ToolSuccess(call.tool_name, TextOutput("fanout queued"))
-
-
-class GovSelfCancelTool:
-    """Native tool: stage cancellation of this owner's own durable work (the claim it runs in)."""
-
-    def __init__(self, definition: ToolDefinition) -> None:
-        self.definition = definition
-
-    def invoke(self, call, *, context, services):
-        raw = call.arguments.get("continuation_id")
-        services.cancel_continuations(continuation_id=str(raw) if raw else None)
-        return ToolSuccess(call.tool_name, TextOutput("own cancellation staged"))
-
-
-class GovReadTool:
-    def __init__(self, definition: ToolDefinition) -> None:
-        self.definition = definition
-
-    def invoke(self, call, *, context, services):
-        path = context.workspace / call.arguments["path"]
-        content = path.read_text(encoding="utf-8") if path.is_file() else "missing"
-        # Attempt an illegal mutation from a read-only tool lease
-        attempt_mutation = call.arguments.get("attempt_mutation", False)
-        if attempt_mutation:
-            try:
-                services.replace_state({"forbidden": True}, expected_version=0, scope="session")
-            except Exception as exc:
-                content += f";mutation_rejected={type(exc).__name__}"
-        return ToolSuccess(call.tool_name, TextOutput(content))
-
-
-class GovWriteCommand:
-    definition = CommandDefinition(
-        name="gov_write_cmd",
-        description="Non-gated write command.",
-        argument_schema={
+@command(
+    name="gov_write_cmd",
+    description="Non-gated write command.",
+    args=JsonArguments(
+        {
             "type": "object",
             "properties": {
                 "value": {"type": "string"},
@@ -126,32 +154,32 @@ class GovWriteCommand:
                 "actor": {"type": "string"},
                 "scope": {"type": "string"},
             },
-        },
-        effects=frozenset({ToolEffect.WRITE}),
-        busy_gate=False,
+        }
+    ),
+    effects=frozenset({ToolEffect.WRITE}),
+    busy_gate=False,
+)
+def gov_write_command(args, *, invocation, services):
+    scope = invocation.arguments.get("scope", "session")
+    value = invocation.arguments.get("value", "default_val")
+    state, version = services.get_state(scope=scope)
+    merged = dict(state or {})
+    merged["value"] = value
+    merged["invoked_actor"] = invocation.context.actor
+    services.replace_state(merged, expected_version=version, scope=scope)
+    services.stage_event("gov_write_applied", {"value": value})
+    return CommandResult(
+        status="ok",
+        output=f"Stored: {value}",
+        data={"value": value, "actor": invocation.context.actor},
     )
 
-    def invoke(self, invocation, services):
-        scope = invocation.arguments.get("scope", "session")
-        value = invocation.arguments.get("value", "default_val")
-        state, version = services.get_state(scope=scope)
-        merged = dict(state or {})
-        merged["value"] = value
-        merged["invoked_actor"] = invocation.context.actor
-        services.replace_state(merged, expected_version=version, scope=scope)
-        services.stage_event("gov_write_applied", {"value": value})
-        return CommandResult(
-            status="ok",
-            output=f"Stored: {value}",
-            data={"value": value, "actor": invocation.context.actor},
-        )
 
-
-class GovBudgetCommand:
-    definition = CommandDefinition(
-        name="gov_budget_cmd",
-        description="Set or clear owner budget.",
-        argument_schema={
+@command(
+    name="gov_budget_cmd",
+    description="Set or clear owner budget.",
+    args=JsonArguments(
+        {
             "type": "object",
             "properties": {
                 "since_sequence": {"type": "integer"},
@@ -159,271 +187,243 @@ class GovBudgetCommand:
                 "max_elapsed_seconds": {"type": "number"},
                 "clear": {"type": "boolean"},
             },
-        },
-        effects=frozenset({ToolEffect.WRITE}),
-        busy_gate=False,
-    )
-
-    def invoke(self, invocation, services):
-        if invocation.arguments.get("clear"):
-            services.clear_budget()
-            return CommandResult(status="ok", output="Budget cleared")
-        since_seq = int(invocation.arguments.get("since_sequence", 0))
-        max_tot_val = invocation.arguments.get("max_total_tokens")
-        max_tot = int(max_tot_val) if max_tot_val is not None else None
-        max_elapsed_val = invocation.arguments.get("max_elapsed_seconds")
-        max_elapsed = float(max_elapsed_val) if max_elapsed_val is not None else None
-        services.set_budget(since_sequence=since_seq, max_total_tokens=max_tot, max_elapsed_seconds=max_elapsed)
-        return CommandResult(status="ok", output=f"Budget set: since={since_seq}, max_total={max_tot}, max_elapsed={max_elapsed}")
-
-
-class GovKeyedQueueCommand:
-    definition = CommandDefinition(
-        name="gov_keyed_queue_cmd",
-        description="Enqueue one keyed durable continuation, then optionally hold before returning.",
-        argument_schema={
-            "type": "object",
-            "properties": {"key": {"type": "string"}, "tag": {"type": "string"}, "block": {"type": "boolean"}},
-            "required": ["key", "tag"],
-        },
-        effects=frozenset({ToolEffect.WRITE}),
-        busy_gate=False,
-    )
-
-    def invoke(self, invocation, services):
-        key = str(invocation.arguments["key"])
-        tag = str(invocation.arguments["tag"])
-        continuation_id = services.enqueue_continuation({"action": "keyed_followup", "key": key}, idempotency_key=key)
-        # Real concurrent leases: both stage their enqueue, then hold until the
-        # test releases them, so each lease commits only after both have staged.
-        if invocation.arguments.get("block"):
-            marker = invocation.context.workspace / f"keyed.{tag}.entered"
-            marker.write_text(continuation_id, encoding="utf-8")
-            release = invocation.context.workspace / f"keyed.{tag}.release"
-            while not release.exists():
-                time.sleep(0.02)
-        return CommandResult(status="ok", output=f"Keyed: {continuation_id}", data={"continuation_id": continuation_id})
+        }
+    ),
+    effects=frozenset({ToolEffect.WRITE}),
+    busy_gate=False,
+)
+def gov_budget_command(args, *, invocation, services):
+    if invocation.arguments.get("clear"):
+        services.clear_budget()
+        return CommandResult(status="ok", output="Budget cleared")
+    since_seq = int(invocation.arguments.get("since_sequence", 0))
+    max_tot_val = invocation.arguments.get("max_total_tokens")
+    max_tot = int(max_tot_val) if max_tot_val is not None else None
+    max_elapsed_val = invocation.arguments.get("max_elapsed_seconds")
+    max_elapsed = float(max_elapsed_val) if max_elapsed_val is not None else None
+    services.set_budget(since_sequence=since_seq, max_total_tokens=max_tot, max_elapsed_seconds=max_elapsed)
+    return CommandResult(status="ok", output=f"Budget set: since={since_seq}, max_total={max_tot}, max_elapsed={max_elapsed}")
 
 
-class GovConfirmCancelCommand:
-    """Confirm-gated cancellation of this owner's durable work (routed like an invoke)."""
-
-    definition = CommandDefinition(
-        name="gov_confirm_cancel_cmd",
-        description="Confirm-gated owner cancellation of this owner's durable work.",
-        argument_schema={"type": "object"},
-        effects=frozenset({ToolEffect.WRITE, ToolEffect.SESSION}),
-        busy_gate=False,
-    )
-
-    def invoke(self, invocation, services):
-        if invocation.context.actor != "user":
-            request_id = f"req-{invocation.context.invocation_id}"
-            state, version = services.get_state(scope="session")
-            return CommandResult(
-                status="pending_confirmation",
-                confirmation=ConfirmationRequest(
-                    request_id=request_id,
-                    owner="gov-plugin",
-                    command_name="gov_confirm_cancel_cmd",
-                    arguments=invocation.arguments,
-                    ui_type="confirmation",
-                    ui_data={"request_id": request_id, "message": "Cancel this owner's durable work?"},
-                    expected_state_version=version,
-                ),
-            )
-        services.cancel_continuations()
-        return CommandResult(status="ok", output="owner durable work cancelled after confirmation")
-
-
-class GovQueueCommand:
-    definition = CommandDefinition(
-        name="gov_queue_cmd",
-        description="Enqueue a durable continuation for idle follow-up work.",
-        argument_schema={
-            "type": "object",
-            "properties": {"note": {"type": "string"}},
-        },
-        effects=frozenset({ToolEffect.WRITE}),
-        busy_gate=False,
-    )
-
-    def invoke(self, invocation, services):
-        note = str(invocation.arguments.get("note", "queued"))
-        continuation_id = services.enqueue_continuation({"action": "queued_followup", "note": note})
-        return CommandResult(status="ok", output=f"Queued: {continuation_id}", data={"continuation_id": continuation_id})
-
-
-class GovCancelThenQueueCommand:
-    definition = CommandDefinition(
-        name="gov_cancel_then_queue_cmd",
-        description="Cancel all owner continuations, then enqueue one.",
-        argument_schema={"type": "object"},
-        effects=frozenset({ToolEffect.WRITE}),
-        busy_gate=False,
-    )
-
-    def invoke(self, invocation, services):
-        services.cancel_continuations()
-        kept = services.enqueue_continuation({"action": "kept_after_cancel"})
-        return CommandResult(status="ok", output=f"Kept: {kept}", data={"continuation_id": kept})
-
-
-class GovQueueThenCancelCommand:
-    definition = CommandDefinition(
-        name="gov_queue_then_cancel_cmd",
-        description="Enqueue one continuation and cancel exactly that one.",
-        argument_schema={"type": "object"},
-        effects=frozenset({ToolEffect.WRITE}),
-        busy_gate=False,
-    )
-
-    def invoke(self, invocation, services):
-        cancelled = services.enqueue_continuation({"action": "cancelled_after_queue"})
-        services.cancel_continuations(continuation_id=cancelled)
-        return CommandResult(status="ok", output=f"Cancelled: {cancelled}", data={"continuation_id": cancelled})
-
-
-class GovOwnerCancelCommand:
-    definition = CommandDefinition(
-        name="gov_owner_cancel_cmd",
-        description="Cancel this owner's durable continuations.",
-        argument_schema={
-            "type": "object",
-            "properties": {"continuation_id": {"type": "string"}},
-        },
-        effects=frozenset({ToolEffect.WRITE, ToolEffect.SESSION}),
-        busy_gate=False,
-    )
-
-    def invoke(self, invocation, services):
-        raw = invocation.arguments.get("continuation_id")
-        services.cancel_continuations(continuation_id=str(raw) if raw else None)
-        return CommandResult(status="ok", output="owner durable work cancelled")
-
-
-class GovGatedCommand:
-    definition = CommandDefinition(
-        name="gov_gated_cmd",
-        description="Gated action.",
-        argument_schema={"type": "object"},
-        effects=frozenset({ToolEffect.WRITE}),
-        busy_gate=True,
-    )
-
-    def invoke(self, invocation, services):
-        return CommandResult(status="ok", output="Executed gated action")
-
-
-class GovReadCommand:
-    definition = CommandDefinition(
-        name="gov_read_cmd",
-        description="Read command verifying lease denial.",
-        argument_schema={
+@command(
+    name="gov_keyed_queue_cmd",
+    description="Enqueue one keyed durable continuation, then optionally hold before returning.",
+    args=JsonArguments(
+        {
             "type": "object",
             "properties": {
-                "test_mutation": {"type": "boolean"},
+                "key": {"type": "string"},
+                "tag": {"type": "string"},
+                "block": {"type": "boolean"},
             },
-        },
-        effects=frozenset({ToolEffect.READ}),
-        busy_gate=False,
+            "required": ["key", "tag"],
+        }
+    ),
+    effects=frozenset({ToolEffect.WRITE}),
+    busy_gate=False,
+)
+def gov_keyed_queue_command(args, *, invocation, services):
+    key = str(invocation.arguments["key"])
+    tag = str(invocation.arguments["tag"])
+    continuation_id = services.enqueue_continuation({"action": "keyed_followup", "key": key}, idempotency_key=key)
+    # Real concurrent leases: both stage their enqueue, then hold until the
+    # test releases them, so each lease commits only after both have staged.
+    if invocation.arguments.get("block"):
+        marker = invocation.context.workspace / f"keyed.{tag}.entered"
+        marker.write_text(continuation_id, encoding="utf-8")
+        release = invocation.context.workspace / f"keyed.{tag}.release"
+        while not release.exists():
+            time.sleep(0.02)
+    return CommandResult(status="ok", output=f"Keyed: {continuation_id}", data={"continuation_id": continuation_id})
+
+
+@command(
+    name="gov_confirm_cancel_cmd",
+    description="Confirm-gated owner cancellation of this owner's durable work.",
+    args=JsonArguments({"type": "object"}),
+    effects=frozenset({ToolEffect.WRITE, ToolEffect.SESSION}),
+    busy_gate=False,
+)
+def gov_confirm_cancel_command(args, *, invocation, services):
+    """Confirm-gated cancellation of this owner's durable work (routed like an invoke)."""
+    if invocation.context.actor != "user":
+        request_id = f"req-{invocation.context.invocation_id}"
+        state, version = services.get_state(scope="session")
+        return CommandResult(
+            status="pending_confirmation",
+            confirmation=ConfirmationRequest(
+                request_id=request_id,
+                owner="gov-plugin",
+                command_name="gov_confirm_cancel_cmd",
+                arguments=invocation.arguments,
+                ui_type="confirmation",
+                ui_data={"request_id": request_id, "message": "Cancel this owner's durable work?"},
+                expected_state_version=version,
+            ),
+        )
+    services.cancel_continuations()
+    return CommandResult(status="ok", output="owner durable work cancelled after confirmation")
+
+
+@command(
+    name="gov_queue_cmd",
+    description="Enqueue a durable continuation for idle follow-up work.",
+    args=JsonArguments({"type": "object", "properties": {"note": {"type": "string"}}}),
+    effects=frozenset({ToolEffect.WRITE}),
+    busy_gate=False,
+)
+def gov_queue_command(args, *, invocation, services):
+    note = str(invocation.arguments.get("note", "queued"))
+    continuation_id = services.enqueue_continuation({"action": "queued_followup", "note": note})
+    return CommandResult(status="ok", output=f"Queued: {continuation_id}", data={"continuation_id": continuation_id})
+
+
+@command(
+    name="gov_cancel_then_queue_cmd",
+    description="Cancel all owner continuations, then enqueue one.",
+    args=JsonArguments({"type": "object"}),
+    effects=frozenset({ToolEffect.WRITE}),
+    busy_gate=False,
+)
+def gov_cancel_then_queue_command(args, *, invocation, services):
+    services.cancel_continuations()
+    kept = services.enqueue_continuation({"action": "kept_after_cancel"})
+    return CommandResult(status="ok", output=f"Kept: {kept}", data={"continuation_id": kept})
+
+
+@command(
+    name="gov_queue_then_cancel_cmd",
+    description="Enqueue one continuation and cancel exactly that one.",
+    args=JsonArguments({"type": "object"}),
+    effects=frozenset({ToolEffect.WRITE}),
+    busy_gate=False,
+)
+def gov_queue_then_cancel_command(args, *, invocation, services):
+    cancelled = services.enqueue_continuation({"action": "cancelled_after_queue"})
+    services.cancel_continuations(continuation_id=cancelled)
+    return CommandResult(status="ok", output=f"Cancelled: {cancelled}", data={"continuation_id": cancelled})
+
+
+@command(
+    name="gov_owner_cancel_cmd",
+    description="Cancel this owner's durable continuations.",
+    args=JsonArguments({"type": "object", "properties": {"continuation_id": {"type": "string"}}}),
+    effects=frozenset({ToolEffect.WRITE, ToolEffect.SESSION}),
+    busy_gate=False,
+)
+def gov_owner_cancel_command(args, *, invocation, services):
+    raw = invocation.arguments.get("continuation_id")
+    services.cancel_continuations(continuation_id=str(raw) if raw else None)
+    return CommandResult(status="ok", output="owner durable work cancelled")
+
+
+@command(
+    name="gov_gated_cmd",
+    description="Gated action.",
+    args=JsonArguments({"type": "object"}),
+    effects=frozenset({ToolEffect.WRITE}),
+    busy_gate=True,
+)
+def gov_gated_command(args, *, invocation, services):
+    return CommandResult(status="ok", output="Executed gated action")
+
+
+@command(
+    name="gov_read_cmd",
+    description="Read command verifying lease denial.",
+    args=JsonArguments({"type": "object", "properties": {"test_mutation": {"type": "boolean"}}}),
+    effects=frozenset({ToolEffect.READ}),
+    busy_gate=False,
+)
+def gov_read_command(args, *, invocation, services):
+    state, version = services.get_state(scope="session")
+    rejections: list[str] = []
+
+    if invocation.arguments.get("test_mutation"):
+        try:
+            services.replace_state({"illegal": True}, expected_version=version, scope="session")
+        except Exception as exc:
+            rejections.append(f"state:{type(exc).__name__}")
+
+        try:
+            services.stage_event("illegal_event", {"bad": 1})
+        except Exception as exc:
+            rejections.append(f"event:{type(exc).__name__}")
+
+        try:
+            services.enqueue_continuation({"illegal": 1})
+        except Exception as exc:
+            rejections.append(f"continuation:{type(exc).__name__}")
+
+        try:
+            services.set_budget(since_sequence=0, max_total_tokens=100)
+        except Exception as exc:
+            rejections.append(f"budget:{type(exc).__name__}")
+
+        try:
+            services.clear_budget()
+        except Exception as exc:
+            rejections.append(f"clear_budget:{type(exc).__name__}")
+
+    return CommandResult(
+        status="ok",
+        output=f"Read command executed; rejections={len(rejections)}",
+        data={"rejections": rejections, "version": version, "state": state or {}},
     )
 
-    def invoke(self, invocation, services):
-        state, version = services.get_state(scope="session")
-        rejections: list[str] = []
 
-        if invocation.arguments.get("test_mutation"):
-            try:
-                services.replace_state({"illegal": True}, expected_version=version, scope="session")
-            except Exception as exc:
-                rejections.append(f"state:{type(exc).__name__}")
+@command(
+    name="gov_confirm_cmd",
+    description="Command with pending confirmation.",
+    args=JsonArguments(
+        {"type": "object", "properties": {"target_file": {"type": "string"}}, "required": ["target_file"]}
+    ),
+    effects=frozenset({ToolEffect.WRITE}),
+    busy_gate=False,
+)
+def gov_confirm_command(args, *, invocation, services):
+    target_name = str(invocation.arguments.get("target_file", "confirmed.txt"))
+    marker = invocation.context.workspace / target_name
 
-            try:
-                services.stage_event("illegal_event", {"bad": 1})
-            except Exception as exc:
-                rejections.append(f"event:{type(exc).__name__}")
+    state, version = services.get_state(scope="session")
+    if (state or {}).get("confirmed_done"):
+        return CommandResult(status="ok", output="Already confirmed and executed")
 
-            try:
-                services.enqueue_continuation({"illegal": 1})
-            except Exception as exc:
-                rejections.append(f"continuation:{type(exc).__name__}")
-
-            try:
-                services.set_budget(since_sequence=0, max_total_tokens=100)
-            except Exception as exc:
-                rejections.append(f"budget:{type(exc).__name__}")
-
-            try:
-                services.clear_budget()
-            except Exception as exc:
-                rejections.append(f"clear_budget:{type(exc).__name__}")
-
+    # Only a core-owned confirmation resolution invocation carries actor
+    # "user"; an ordinary client invocation is actor "client".
+    if invocation.context.actor != "user" and not marker.exists():
+        request_id = f"req-{invocation.context.invocation_id}"
         return CommandResult(
-            status="ok",
-            output=f"Read command executed; rejections={len(rejections)}",
-            data={"rejections": rejections, "version": version, "state": state or {}},
+            status="pending_confirmation",
+            confirmation=ConfirmationRequest(
+                request_id=request_id,
+                owner="gov-plugin",
+                command_name="gov_confirm_cmd",
+                arguments=invocation.arguments,
+                ui_type="confirmation",
+                ui_data={"request_id": request_id, "message": f"Write to {target_name}?"},
+                expected_state_version=version,
+            ),
         )
 
+    with marker.open("a", encoding="utf-8") as stream:
+        stream.write("confirmed_effect\\n")
+        stream.flush()
+        os.fsync(stream.fileno())
 
-class GovConfirmCommand:
-    definition = CommandDefinition(
-        name="gov_confirm_cmd",
-        description="Command with pending confirmation.",
-        argument_schema={
-            "type": "object",
-            "properties": {
-                "target_file": {"type": "string"},
-            },
-            "required": ["target_file"],
-        },
-        effects=frozenset({ToolEffect.WRITE}),
-        busy_gate=False,
-    )
+    # Fault injection for the confirmation-crash proof: the real effect is
+    # durable on disk, but the handler never returns to commit its result.
+    block = invocation.context.workspace / "confirm.block"
+    if block.exists():
+        (invocation.context.workspace / "confirm.paused").touch()
+        release = invocation.context.workspace / "confirm.release"
+        while not release.exists():
+            time.sleep(0.02)
 
-    def invoke(self, invocation, services):
-        target_name = str(invocation.arguments.get("target_file", "confirmed.txt"))
-        marker = invocation.context.workspace / target_name
-
-        state, version = services.get_state(scope="session")
-        if (state or {}).get("confirmed_done"):
-            return CommandResult(status="ok", output="Already confirmed and executed")
-
-        # Only a core-owned confirmation resolution invocation carries actor
-        # "user"; an ordinary client invocation is actor "client".
-        if invocation.context.actor != "user" and not marker.exists():
-            request_id = f"req-{invocation.context.invocation_id}"
-            return CommandResult(
-                status="pending_confirmation",
-                confirmation=ConfirmationRequest(
-                    request_id=request_id,
-                    owner="gov-plugin",
-                    command_name="gov_confirm_cmd",
-                    arguments=invocation.arguments,
-                    ui_type="confirmation",
-                    ui_data={"request_id": request_id, "message": f"Write to {target_name}?"},
-                    expected_state_version=version,
-                ),
-            )
-
-        with marker.open("a", encoding="utf-8") as stream:
-            stream.write("confirmed_effect\\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-
-        # Fault injection for the confirmation-crash proof: the real effect is
-        # durable on disk, but the handler never returns to commit its result.
-        block = invocation.context.workspace / "confirm.block"
-        if block.exists():
-            (invocation.context.workspace / "confirm.paused").touch()
-            release = invocation.context.workspace / "confirm.release"
-            while not release.exists():
-                time.sleep(0.02)
-
-        merged = dict(state or {})
-        merged["confirmed_done"] = True
-        services.replace_state(merged, expected_version=version, scope="session")
-        return CommandResult(status="ok", output=f"Confirmed and executed: {target_name}")
+    merged = dict(state or {})
+    merged["confirmed_done"] = True
+    services.replace_state(merged, expected_version=version, scope="session")
+    return CommandResult(status="ok", output=f"Confirmed and executed: {target_name}")
 
 
 def gov_context(ctx, services):
@@ -484,70 +484,25 @@ def gov_observer(fact, ctx, services):
 
 
 def create_plugin(config):
-    mutate_tool = GovMutateTool(
-        ToolDefinition(
-            name="gov_mutate",
-            description="Mutating tool with never replay policy and optional block.",
-            input_schema={
-                "type": "object",
-                "properties": {"marker": {"type": "string"}, "block": {"type": "boolean"}},
-                "additionalProperties": False,
-            },
-            effects=frozenset({ToolEffect.WRITE}),
-            replay_policy="never",
-        )
-    )
-    read_tool = GovReadTool(
-        ToolDefinition(
-            name="gov_read",
-            description="Safe read tool.",
-            input_schema={
-                "type": "object",
-                "properties": {"path": {"type": "string"}, "attempt_mutation": {"type": "boolean"}},
-                "required": ["path"],
-                "additionalProperties": False,
-            },
-            effects=frozenset({ToolEffect.READ}),
-            replay_policy="safe",
-        )
-    )
-    fanout_tool = GovFanoutTool(
-        ToolDefinition(
-            name="gov_fanout",
-            description="Queue two durable follow-up continuations.",
-            input_schema={"type": "object", "additionalProperties": False},
-            effects=frozenset({ToolEffect.WRITE}),
-            replay_policy="never",
-        )
-    )
-    self_cancel_tool = GovSelfCancelTool(
-        ToolDefinition(
-            name="gov_self_cancel",
-            description="Stage cancellation of this owner's own durable work.",
-            input_schema={
-                "type": "object",
-                "properties": {"continuation_id": {"type": "string"}},
-                "additionalProperties": False,
-            },
-            effects=frozenset({ToolEffect.WRITE}),
-            replay_policy="never",
-        )
-    )
+    mutate_tool = gov_mutate_tool
+    read_tool = gov_read_tool
+    fanout_tool = gov_fanout_tool
+    self_cancel_tool = gov_self_cancel_tool
 
     return Plugin(
         tools=(mutate_tool, read_tool, fanout_tool, self_cancel_tool),
         commands=(
-            GovWriteCommand(),
-            GovBudgetCommand(),
-            GovKeyedQueueCommand(),
-            GovQueueCommand(),
-            GovCancelThenQueueCommand(),
-            GovQueueThenCancelCommand(),
-            GovOwnerCancelCommand(),
-            GovGatedCommand(),
-            GovReadCommand(),
-            GovConfirmCommand(),
-            GovConfirmCancelCommand(),
+            gov_write_command,
+            gov_budget_command,
+            gov_keyed_queue_command,
+            gov_queue_command,
+            gov_cancel_then_queue_command,
+            gov_queue_then_cancel_command,
+            gov_owner_cancel_command,
+            gov_gated_command,
+            gov_read_command,
+            gov_confirm_command,
+            gov_confirm_cancel_command,
         ),
         context=gov_context,
         observer=gov_observer,
@@ -567,10 +522,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from voidcode.sdk.commands import CommandDefinition, CommandResult
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command, CommandResult
 from voidcode.sdk.hooks import UsageFact
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolEffect, ToolSuccess, tool
 
 
 def obs2_observer(fact, ctx, services):
@@ -590,53 +546,44 @@ def obs2_observer(fact, ctx, services):
     services.stage_event("obs2_fact_seen", {"event_sequence": fact.event_sequence})
 
 
-class Obs2ForeignCancelTool:
-    """Native tool: attempt to cancel another plugin's continuation id from a real run batch."""
-
-    def __init__(self, definition) -> None:
-        self.definition = definition
-
-    def invoke(self, call, *, context, services):
-        raw = call.arguments.get("continuation_id")
-        services.cancel_continuations(continuation_id=str(raw) if raw else None)
-        return ToolSuccess(call.tool_name, TextOutput("foreign cancellation staged"))
-
-
-class Obs2ForeignCancelCommand:
-    """A DIFFERENT owner names somebody else's continuation id: it may cancel only its own rows."""
-
-    definition = CommandDefinition(
-        name="obs2_cancel_cmd",
-        description="Attempt to cancel a continuation id owned by another plugin.",
-        argument_schema={
+@tool(
+    name="obs2_native_cancel",
+    description="Native tool: attempt to cancel another plugin's continuation id.",
+    args=JsonArguments(
+        {
             "type": "object",
             "properties": {"continuation_id": {"type": "string"}},
-            "required": ["continuation_id"],
-        },
-        effects=frozenset({ToolEffect.WRITE}),
-        busy_gate=False,
-    )
+            "additionalProperties": False,
+        }
+    ),
+    effects=frozenset({ToolEffect.WRITE}),
+    replay_policy="never",
+)
+def obs2_foreign_cancel_tool(args, *, context, services):
+    raw = args.get("continuation_id")
+    services.cancel_continuations(continuation_id=str(raw) if raw else None)
+    return ToolSuccess('obs2_native_cancel', TextOutput("foreign cancellation staged"))
 
-    def invoke(self, invocation, services):
-        services.cancel_continuations(continuation_id=str(invocation.arguments["continuation_id"]))
-        return CommandResult(status="ok", output="foreign cancellation staged")
+@command(
+    name="obs2_cancel_cmd",
+    description="Attempt to cancel a continuation id owned by another plugin.",
+    args=JsonArguments({
+        "type": "object",
+        "properties": {"continuation_id": {"type": "string"}},
+        "required": ["continuation_id"],
+    }),
+    effects=frozenset({ToolEffect.WRITE}),
+    busy_gate=False,
+)
+def obs2_foreign_cancel_command(args, *, invocation, services):
+    """A DIFFERENT owner names somebody else's continuation id: it may cancel only its own rows."""
+    services.cancel_continuations(continuation_id=str(invocation.arguments["continuation_id"]))
+    return CommandResult(status="ok", output="foreign cancellation staged")
 
 
 def create_plugin(config):
-    cancel_tool = Obs2ForeignCancelTool(
-        ToolDefinition(
-            name="obs2_native_cancel",
-            description="Native tool: attempt to cancel another plugin's continuation id.",
-            input_schema={
-                "type": "object",
-                "properties": {"continuation_id": {"type": "string"}},
-                "additionalProperties": False,
-            },
-            effects=frozenset({ToolEffect.WRITE}),
-            replay_policy="never",
-        )
-    )
-    return Plugin(tools=(cancel_tool,), commands=(Obs2ForeignCancelCommand(),), observer=obs2_observer, observed_facts=("usage",))
+    cancel_tool = obs2_foreign_cancel_tool
+    return Plugin(tools=(cancel_tool,), commands=(obs2_foreign_cancel_command,), observer=obs2_observer, observed_facts=("usage",))
 '''
     (root / "__init__.py").write_text(code, encoding="utf-8")
 

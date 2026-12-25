@@ -283,22 +283,20 @@ def test_busy_command_serializes_with_reload_without_sequence_mismatch(tmp_path:
     plugin_dir.mkdir()
     (plugin_dir / "__init__.py").write_text(
         "from voidcode.sdk.arguments import NoArguments\n"
-        "from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand\n"
+        "from voidcode.sdk.commands import command, CommandResult\n"
         "from voidcode.sdk.plugin import Plugin\n"
         "from voidcode.sdk.tools import ToolEffect\n"
         "import pathlib, time\n"
-        "class SlowBusy(PydanticCommand[NoArguments]):\n"
-        "    args_model = NoArguments\n"
-        "    definition = CommandDefinition(name='slowbusy', description='Slow', effects=frozenset({ToolEffect.SESSION}), busy_gate=True)\n"
-        "    def invoke_args(self, args, invocation, services):\n"
-        "        marker = pathlib.Path(__file__).with_name('started')\n"
-        "        marker.touch()\n"
-        "        gate = pathlib.Path(__file__).with_name('release')\n"
-        "        while not gate.exists():\n"
-        "            time.sleep(0.01)\n"
-        "        return CommandResult(status='ok', output='done')\n"
+        "@command(name='slowbusy', description='Slow', args=NoArguments, effects={ToolEffect.SESSION}, busy_gate=True)\n"
+        "def slowbusy(args, *, invocation, services):\n"
+        "    marker = pathlib.Path(__file__).with_name('started')\n"
+        "    marker.touch()\n"
+        "    gate = pathlib.Path(__file__).with_name('release')\n"
+        "    while not gate.exists():\n"
+        "        time.sleep(0.01)\n"
+        "    return CommandResult(status='ok', output='done')\n"
         "def create_plugin(_config):\n"
-        "    return Plugin(commands=(SlowBusy(),))\n",
+        "    return Plugin(commands=(slowbusy,))\n",
         encoding="utf-8",
     )
     workspace = tmp_path / "workspace"

@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import ClassVar
 
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments, NoArguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult, PydanticCommand, SlashEntry
+from voidcode.sdk.commands import Command, CommandInvocation, CommandResult, SlashEntry, command
 from voidcode.sdk.json_values import canonical_json, json_wire_object
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
@@ -17,24 +16,20 @@ from voidcode.sdk.tools import ToolEffect
 from .types import McpCallError, McpManager, McpPromptResult
 
 
-class McpPromptsCommand(PydanticCommand[NoArguments]):
-    args_model = NoArguments
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
+def mcp_prompts_command(manager: McpManager) -> Command:
+    @command(
         name="mcp.prompts",
         description="List prompts exposed by configured MCP servers without starting a model turn.",
         effects=frozenset({ToolEffect.WRITE, ToolEffect.NETWORK}),
+        args=NoArguments,
     )
-
-    def __init__(self, manager: McpManager) -> None:
-        self._manager = manager
-
-    def invoke_args(self, args: NoArguments, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def run(args: NoArguments, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = args
         lines: list[str] = []
         errors: list[str] = []
-        for server_name in sorted(self._manager.configuration.servers):
+        for server_name in sorted(manager.configuration.servers):
             try:
-                prompts = self._manager.list_prompts(
+                prompts = manager.list_prompts(
                     server_name=server_name,
                     workspace=invocation.context.require_workspace(),
                     session_id=invocation.context.require_session_id(),
@@ -58,6 +53,8 @@ class McpPromptsCommand(PydanticCommand[NoArguments]):
             lines.append("No MCP prompts are configured.")
         return CommandResult(status="error" if errors and not any(line.startswith("# ") for line in lines) else "ok", output="\n".join(lines))
 
+    return run
+
 
 class _McpPromptArgs(Arguments):
     server: str = Field(min_length=1)
@@ -65,21 +62,17 @@ class _McpPromptArgs(Arguments):
     arguments: dict[str, str] = Field(default_factory=dict)
 
 
-class McpPromptCommand(PydanticCommand[_McpPromptArgs]):
-    args_model = _McpPromptArgs
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
+def mcp_prompt_command(manager: McpManager) -> Command:
+    @command(
         name="mcp.prompt",
         description="Render one MCP prompt and enqueue it as a user message for the next model turn.",
         entry=SlashEntry(hint='{"server":"…","prompt":"…","arguments":{}}'),
         effects=frozenset({ToolEffect.WRITE, ToolEffect.NETWORK, ToolEffect.SESSION}),
+        args=_McpPromptArgs,
     )
-
-    def __init__(self, manager: McpManager) -> None:
-        self._manager = manager
-
-    def invoke_args(self, args: _McpPromptArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def run(args: _McpPromptArgs, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         try:
-            result = self._manager.get_prompt(
+            result = manager.get_prompt(
                 server_name=args.server,
                 prompt_name=args.prompt,
                 arguments=args.arguments,
@@ -95,6 +88,8 @@ class McpPromptCommand(PydanticCommand[_McpPromptArgs]):
         rendered = f"[Full MCP prompt result: {artifact.uri}]\n\n{_render_prompt(result)}"
         services.enqueue_continuation({"text": rendered}, role="user")
         return CommandResult(status="ok", output=f"Rendered MCP prompt {args.server}/{args.prompt} and queued it for the next turn.")
+
+    return run
 
 
 def _render_prompt(result: McpPromptResult) -> str:

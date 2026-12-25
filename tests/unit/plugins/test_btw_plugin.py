@@ -15,13 +15,14 @@ from voidcode.plugins.btw.btw_plugin import (
     MAX_OUTPUT_TOKENS,
     MAX_QUESTION_BYTES,
     MAX_QUESTION_CHARS,
-    BtwCommand,
     BtwErrorCode,
+    btw_command,
     clip_answer,
     wrap_side_question,
 )
 from voidcode.sdk.commands import CommandInvocation, CommandResult, SlashEntry
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.provider import ProviderExecutionError
 from voidcode.sdk.services import (
     ModelQueryBudgetExhausted,
@@ -99,7 +100,7 @@ def _invoke(
 ) -> CommandResult:
     if services.answer is None and services.model_answer is None and services.failure is None:
         services.answer = "because the sky scatters blue light"
-    return BtwCommand().invoke(
+    return btw_command.invoke(
         CommandInvocation(context=_context(tmp_path, abort_signal), name="btw", arguments=arguments),
         services,
     )
@@ -287,7 +288,7 @@ def test_create_plugin_registers_the_btw_command_with_its_bounds() -> None:
     definition = commands[0]
     assert definition.description == "ask a quick side question without interrupting the main conversation"
     assert definition.entry == SlashEntry(argument="question")
-    schema = BtwCommand.args_model.model_json_schema()
+    schema = json_wire_object(btw_command.definition.argument_schema)
     assert schema["required"] == ["question"]
     question_schema = schema["properties"]["question"]
     assert question_schema["maxLength"] == MAX_QUESTION_CHARS

@@ -9,7 +9,8 @@ from typing import NoReturn, cast
 import pytest
 from jsonschema import Draft202012Validator, ValidationError
 
-from voidcode.plugins.ask import AskTool, create_plugin
+from voidcode.plugins.ask import ask_tool, create_plugin
+from voidcode.plugins.ask.tool import _AskArguments
 from voidcode.sdk._ask_models import (
     AskContextBlock,
     AskMultiSelect,
@@ -95,11 +96,11 @@ def test_create_plugin_registers_typed_session_tool_and_answer_schema() -> None:
     plugin = create_plugin()
     assert len(plugin.tools) == 1
     tool = plugin.tools[0]
-    assert isinstance(tool, AskTool)
+    assert tool is ask_tool
     assert tool.definition.effects == frozenset({ToolEffect.SESSION})
     assert tool.definition.effective_replay_policy == "never"
     assert tool.definition.deferred is True
-    assert json_wire_object(tool.definition.input_schema) == json_wire_object(tool.argument_schema())
+    assert json_wire_object(tool.definition.input_schema) == _AskArguments.model_json_schema()
     Draft202012Validator.check_schema(json_wire_object(tool.definition.input_schema))
 
     output_schema = tool.definition.output_schema
@@ -113,7 +114,7 @@ def test_create_plugin_registers_typed_session_tool_and_answer_schema() -> None:
 def test_ask_tool_preserves_full_draft_and_checks_media_before_suspending(tmp_path: Path) -> None:
     artifact = ArtifactReference(sha256="a" * 64, bytes=1, media_type="image/png")
     services = _AskServices(artifact)
-    tool = AskTool()
+    tool = ask_tool
 
     with pytest.raises(SuspendAsk) as suspended:
         tool.invoke(_call(_arguments(artifact)), context=_context(tmp_path), services=cast(PluginServices, services))
@@ -145,7 +146,7 @@ def test_ask_tool_rejects_malformed_args_before_media_read_or_suspend(tmp_path: 
     services = _AskServices(artifact)
     invalid = {**_arguments(artifact), "unexpected": True}
 
-    result = AskTool().invoke(_call(invalid), context=_context(tmp_path), services=cast(PluginServices, services))
+    result = ask_tool.invoke(_call(invalid), context=_context(tmp_path), services=cast(PluginServices, services))
 
     assert isinstance(result, ToolFailure)
     assert services.operations == []
@@ -167,7 +168,7 @@ def test_ask_tool_maps_recommended_option_into_draft(tmp_path: Path) -> None:
     }
 
     with pytest.raises(SuspendAsk) as suspended:
-        AskTool().invoke(_call(arguments), context=_context(tmp_path), services=cast(PluginServices, services))
+        ask_tool.invoke(_call(arguments), context=_context(tmp_path), services=cast(PluginServices, services))
 
     multi = suspended.value.draft.questions[0]
     assert isinstance(multi, AskMultiSelect)
@@ -191,7 +192,7 @@ def test_ask_tool_rejects_two_recommended_options(tmp_path: Path) -> None:
         ],
     }
 
-    result = AskTool().invoke(_call(arguments), context=_context(tmp_path), services=cast(PluginServices, services))
+    result = ask_tool.invoke(_call(arguments), context=_context(tmp_path), services=cast(PluginServices, services))
 
     assert isinstance(result, ToolFailure)
     assert "recommended" in (result.error or "")
@@ -203,6 +204,6 @@ def test_missing_ask_media_stops_before_suspension(tmp_path: Path) -> None:
     services = _MissingArtifactServices(artifact)
 
     with pytest.raises(FileNotFoundError):
-        AskTool().invoke(_call(_arguments(artifact)), context=_context(tmp_path), services=cast(PluginServices, services))
+        ask_tool.invoke(_call(_arguments(artifact)), context=_context(tmp_path), services=cast(PluginServices, services))
 
     assert services.operations == ["read_artifact"]

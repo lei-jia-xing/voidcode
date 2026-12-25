@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, TypeAdapter, model_validator
+from pydantic import Field, model_validator
 
 from voidcode.sdk._ask_models import (
     AskContextBlock,
@@ -17,7 +17,7 @@ from voidcode.sdk._ask_models import (
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import ArtifactReference, PluginServices
-from voidcode.sdk.tools import PydanticTool, ToolDefinition, ToolEffect, ToolResult
+from voidcode.sdk.tools import ToolEffect, ToolResult, tool
 from voidcode.sdk.views import ChoiceOption, FormField, FormFieldType
 
 
@@ -87,7 +87,6 @@ class _AskArguments(Arguments):
     timeout_ms: int | None = Field(default=None, description="Optional timeout in milliseconds before the ask expires.")
 
 
-_ASK_INPUT_SCHEMA: Mapping[str, object] = {"type": "object", **TypeAdapter(_AskArguments).json_schema()}
 _ASK_OUTPUT_SCHEMA: Mapping[str, object] = {
     "type": "object",
     "properties": {
@@ -124,38 +123,33 @@ def _question(question: _AskFieldQuestion | _AskMultiSelect) -> AskQuestion:
     )
 
 
-class AskTool(PydanticTool[_AskArguments]):
+@tool(
+    args=_AskArguments,
+    name="ask",
+    description="Ask the user for missing info/preferences via a structured form (not for tool approval/confirmation).",
+    output_schema=_ASK_OUTPUT_SCHEMA,
+    effects=frozenset({ToolEffect.SESSION}),
+    replay_policy="never",
+    deferred=True,
+)
+def ask_tool(args: _AskArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:
     """Open one durable, typed user ask and let Core resume this tool on settlement."""
-
-    args_model = _AskArguments
-
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="ask",
-        description="Ask the user for missing info/preferences via a structured form (not for tool approval/confirmation).",
-        input_schema=_ASK_INPUT_SCHEMA,
-        output_schema=_ASK_OUTPUT_SCHEMA,
-        effects=frozenset({ToolEffect.SESSION}),
-        replay_policy="never",
-        deferred=True,
+    context.require_session_id()
+    questions = tuple(_question(question) for question in args.questions)
+    context_blocks = tuple(AskContextBlock(view_type=block.view_type, data=block.data) for block in args.context)
+    media = tuple(ArtifactReference(sha256=item.sha256, bytes=item.bytes, media_type=item.media_type) for item in args.media)
+    draft = AskRequestDraft(
+        title=args.title,
+        questions=questions,
+        context=context_blocks,
+        media=media,
+        timeout_ms=args.timeout_ms,
     )
-
-    def invoke_args(self, args: _AskArguments, *, context: ToolContext, services: PluginServices) -> ToolResult:
-        context.require_session_id()
-        questions = tuple(_question(question) for question in args.questions)
-        context_blocks = tuple(AskContextBlock(view_type=block.view_type, data=block.data) for block in args.context)
-        media = tuple(ArtifactReference(sha256=item.sha256, bytes=item.bytes, media_type=item.media_type) for item in args.media)
-        draft = AskRequestDraft(
-            title=args.title,
-            questions=questions,
-            context=context_blocks,
-            media=media,
-            timeout_ms=args.timeout_ms,
-        )
-        for reference in draft.media:
-            page = services.read_artifact(reference.sha256, offset=0, limit=1)
-            if page.artifact != reference:
-                raise ValueError("ask media metadata does not match the stored artifact")
-        services.suspend_for_ask(draft)
+    for reference in draft.media:
+        page = services.read_artifact(reference.sha256, offset=0, limit=1)
+        if page.artifact != reference:
+            raise ValueError("ask media metadata does not match the stored artifact")
+    services.suspend_for_ask(draft)
 
 
-__all__ = ["AskTool"]
+__all__ = ["ask_tool"]

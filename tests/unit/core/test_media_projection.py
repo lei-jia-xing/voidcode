@@ -24,7 +24,8 @@ from tests.fixtures.seam_plugin import PLUGIN_ID, PROBE_TOOL, write_seam_plugin
 from tests.unit.core.test_nested_tools import _call, _turn
 from tests.unit.plugins.test_providers_auth_catalog import _JsonLoopback, _provider, _request
 from voidcode.bootstrap import BUNDLED_PLUGIN_IDS, open_core
-from voidcode.capabilities.files.read_tool import ReadResultBody, ReadTool
+from voidcode.capabilities.files.read_tool import ReadResultBody
+from voidcode.capabilities.files.read_tool import read as READ_TOOL
 from voidcode.config import dumps_toml
 from voidcode.core.artifacts import MAX_PAGE_BYTES, ArtifactNotFoundError, ArtifactStore
 from voidcode.core.coverage import MODEL_PROJECTION_MARKER, ProjectionRequiresReference, project_tool_result, read_artifact_content
@@ -190,7 +191,7 @@ def test_reference_text_pages_only_explicit_out_of_line_empty_output(tmp_path: P
     prior_reads = list(services.reads)
     page_path = tmp_path / "page.txt"
     page_path.write_text("first-line\n" + "x" * 3000 + "\nlast-line\n", encoding="utf-8")
-    selected_page = ReadTool().invoke(
+    selected_page = READ_TOOL.invoke(
         ToolCall("read", {"path": page_path.name, "offset": 2, "limit": 1}),
         context=ToolContext(workspace=tmp_path, session_id="s", run_id="r", invocation_id="i", revision_id="v", actor="model"),
         services=services,
@@ -219,7 +220,7 @@ def test_read_raster_streams_original_and_projection_reads_every_page(tmp_path: 
     assert (width, height, len(pixels)) == (384, 300, 384 * 300 * 3)
     assert len(png) > MAX_PAGE_BYTES
     (tmp_path / filename).write_bytes(png)
-    result = ReadTool().invoke(
+    result = READ_TOOL.invoke(
         ToolCall("read", {"path": filename}),
         context=ToolContext(workspace=tmp_path, session_id="s", run_id="r", invocation_id="i", revision_id="v", actor="model"),
         services=services,
@@ -483,7 +484,7 @@ def test_near_budget_whole_file_read_is_not_projection_clipped(tmp_path: Path) -
         revision_id="revision",
         actor="model",
     )
-    result = ReadTool().invoke(
+    result = READ_TOOL.invoke(
         ToolCall(tool_name="read", arguments={"path": "document.txt"}),
         context=context,
         services=services,
@@ -669,18 +670,23 @@ def test_real_core_persists_canonical_original_before_compacting_large_result(tm
     source = tmp_path / "result_plugin"
     source.mkdir()
     (source / "__init__.py").write_text(
-        "from voidcode.sdk.plugin import Plugin\n"
-        "from voidcode.sdk.services import ArtifactReference\n"
-        "from voidcode.sdk.tools import ToolDefinition, ToolFailure, TextOutput, OpaqueToolBody, ToolDiagnostics\n"
-        "class Result:\n"
-        "    definition = ToolDefinition('large_result', 'Return a large structured failure')\n"
-        "    def invoke(self, call, *, context, services):\n"
-        "        return ToolFailure(call.tool_name, '原因' * 20000 + 'LATE_ROOT_CAUSE', TextOutput('recoverable preview'),\n"
-        "            OpaqueToolBody({'original': 'x' * 500000, 'tail': 'ORIGINAL_BODY_END'}),\n"
-        "            diagnostics=ToolDiagnostics(summary='diagnostic' * 1000),\n"
-        "            result_reference=ArtifactReference('0' * 64, 0, 'application/json'))\n"
-        "def create_plugin(config):\n"
-        "    return Plugin(tools=(Result(),))\n",
+        """from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.services import ArtifactReference
+from voidcode.sdk.tools import ToolFailure, TextOutput, OpaqueToolBody, ToolDiagnostics
+from voidcode.sdk import JsonArguments, tool
+@tool(
+    name='large_result',
+    description='Return a large structured failure',
+    args=JsonArguments({}),
+)
+def result(args, *, context, services):
+    return ToolFailure('large_result', '原因' * 20000 + 'LATE_ROOT_CAUSE', TextOutput('recoverable preview'),
+        OpaqueToolBody({'original': 'x' * 500000, 'tail': 'ORIGINAL_BODY_END'}),
+        diagnostics=ToolDiagnostics(summary='diagnostic' * 1000),
+        result_reference=ArtifactReference('0' * 64, 0, 'application/json'))
+def create_plugin(config):
+    return Plugin(tools=(result,))
+""",
         encoding="utf-8",
     )
     with loopback_server([_turn(_call("large", "large_result")), _turn(output="recovery identity received")]) as server:

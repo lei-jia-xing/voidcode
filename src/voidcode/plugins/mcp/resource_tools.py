@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import ClassVar
-
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments
@@ -11,7 +9,7 @@ from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import own_json_object
 from voidcode.sdk.services import ArtifactReference, PluginServices
-from voidcode.sdk.tools import ContentPart, MediaPart, TextPart, ToolDefinition, ToolResult
+from voidcode.sdk.tools import ContentPart, MediaPart, TextPart, Tool, ToolResult, tool
 
 from ._content import (
     _resource_list_preview,
@@ -19,9 +17,9 @@ from ._content import (
     _spill_media_bytes,
     _text_resource_part,
 )
-from ._tool_base import MCP_READ_EFFECTS, McpProductTool
+from ._tool_base import MCP_READ_EFFECTS, McpProductOperation
 from ._validation import MAX_RESOURCE_URI_CHARS
-from .types import McpBlobResourceContents, McpResourceReadResult, McpTextResourceContents
+from .types import McpBlobResourceContents, McpManager, McpResourceReadResult, McpTextResourceContents
 
 _MAX_RESOURCE_CONTENT_PREVIEWS = 64
 _RESOURCE_READ_PREVIEW_BYTES = 256 * 1024
@@ -31,16 +29,8 @@ class _ServerArgs(Arguments):
     server: str = Field(min_length=1)
 
 
-class McpListResourcesTool(McpProductTool[_ServerArgs]):
-    args_model = _ServerArgs
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="mcp_list_resources",
-        icon=Icon(glyph="⎔"),
-        description="List the complete paginated concrete resource surface exposed by one configured MCP server.",
-        effects=MCP_READ_EFFECTS,
-        replay_policy="never",
-        deferred=True,
-    )
+class _ListResourcesOperation(McpProductOperation[_ServerArgs]):
+    tool_name = "mcp_list_resources"
 
     def execute_args(self, args: _ServerArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         resources = self.manager.list_resources(
@@ -75,24 +65,26 @@ class McpListResourcesTool(McpProductTool[_ServerArgs]):
         )
 
 
+def mcp_list_resources_tool(*, manager: McpManager) -> Tool:
+    operation = _ListResourcesOperation(manager=manager)
+    return tool(
+        name=operation.tool_name,
+        icon=Icon(glyph="⎔"),
+        description="List the complete paginated concrete resource surface exposed by one configured MCP server.",
+        effects=MCP_READ_EFFECTS,
+        replay_policy="never",
+        deferred=True,
+        args=_ServerArgs,
+    )(operation.invoke_args)
+
+
 class _ReadResourceArgs(Arguments):
     server: str = Field(min_length=1)
     uri: str = Field(min_length=1, max_length=MAX_RESOURCE_URI_CHARS)
 
 
-class McpReadResourceTool(McpProductTool[_ReadResourceArgs]):
-    args_model = _ReadResourceArgs
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="mcp_read_resource",
-        icon=Icon(glyph="⎔"),
-        description=(
-            "Read one exact opaque URI from a configured MCP server. The URI is sent only to that server and is never opened locally. "
-            "Resource reads may execute server code, so approval may be required and uncertain outcomes are never replayed."
-        ),
-        effects=MCP_READ_EFFECTS,
-        replay_policy="never",
-        deferred=True,
-    )
+class _ReadResourceOperation(McpProductOperation[_ReadResourceArgs]):
+    tool_name = "mcp_read_resource"
 
     def execute_args(self, args: _ReadResourceArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         result = self.manager.read_resource(
@@ -191,18 +183,22 @@ class McpReadResourceTool(McpProductTool[_ReadResourceArgs]):
         )
 
 
-class McpListResourceTemplatesTool(McpProductTool[_ServerArgs]):
-    args_model = _ServerArgs
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="mcp_list_resource_templates",
+def mcp_read_resource_tool(*, manager: McpManager) -> Tool:
+    operation = _ReadResourceOperation(manager=manager)
+    return tool(
+        name=operation.tool_name,
         icon=Icon(glyph="⎔"),
-        description=(
-            "List the complete paginated URI-template surface exposed by one configured MCP server. Templates are descriptors, not readable URIs."
-        ),
+        description="Read one exact opaque URI from a configured MCP server. The URI is sent only to that server and is never opened locally. "
+        "Resource reads may execute server code, so approval may be required and uncertain outcomes are never replayed.",
         effects=MCP_READ_EFFECTS,
         replay_policy="never",
         deferred=True,
-    )
+        args=_ReadResourceArgs,
+    )(operation.invoke_args)
+
+
+class _ListResourceTemplatesOperation(McpProductOperation[_ServerArgs]):
+    tool_name = "mcp_list_resource_templates"
 
     def execute_args(self, args: _ServerArgs, *, context: ToolContext, services: PluginServices) -> ToolResult:
         templates = self.manager.list_resource_templates(
@@ -235,3 +231,18 @@ class McpListResourceTemplatesTool(McpProductTool[_ServerArgs]):
             source=f"mcp:{args.server}/resources/templates/list",
             truncated=truncated,
         )
+
+
+def mcp_list_resource_templates_tool(*, manager: McpManager) -> Tool:
+    operation = _ListResourceTemplatesOperation(manager=manager)
+    return tool(
+        name=operation.tool_name,
+        icon=Icon(glyph="⎔"),
+        description=(
+            "List the complete paginated URI-template surface exposed by one configured MCP server. Templates are descriptors, not readable URIs."
+        ),
+        effects=MCP_READ_EFFECTS,
+        replay_policy="never",
+        deferred=True,
+        args=_ServerArgs,
+    )(operation.invoke_args)

@@ -39,7 +39,7 @@ Takes no plugin config; `create_plugin` ignores it. See
   `partial` status.
 - `find` owns no workspace reader. It asks the files plugin through the typed
   `workspace.find_grep` and `workspace.find_read` queries; the handlers wrap the
-  same `GrepTool`/`ReadTool` implementations exposed to the model. If files is
+  same `grep`/`read` implementations exposed to the model. If files is
   disabled or unavailable, find returns a typed `find_files_unavailable` failure
   and performs no fallback read. A malformed query answer is a typed
   `find_query_contract` failure.

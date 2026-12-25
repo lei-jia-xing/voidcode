@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import ClassVar, Literal, Required, TypedDict
+from typing import Literal, Required, TypedDict
 
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandPresentation, CommandResult, PydanticCommand, SlashEntry
+from voidcode.sdk.commands import Command, CommandInvocation, CommandPresentation, CommandResult, SlashEntry, command
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
@@ -67,27 +67,21 @@ class _McpInventoryArgs(Arguments):
     offset: int = Field(default=0, ge=0)
 
 
-class McpInventoryCommand(PydanticCommand[_McpInventoryArgs]):
-    """List configured MCP servers and this session's known tools/prompts without connecting."""
-
-    args_model = _McpInventoryArgs
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
+def mcp_inventory_command(manager: McpManager) -> Command:
+    @command(
         name="mcp",
         description="List configured MCP servers and their known tools or prompts.",
         entry=SlashEntry(argument="server", hint='[server] or {"server":"…","kind":"prompts","offset":0}'),
+        args=_McpInventoryArgs,
     )
-
-    def __init__(self, manager: McpManager) -> None:
-        self._manager = manager
-
-    def invoke_args(self, args: _McpInventoryArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    def run(args: _McpInventoryArgs, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
         _ = services
         workspace = invocation.context.require_workspace()
         session_id = invocation.context.require_session_id()
-        state = self._manager.current_state()
+        state = manager.current_state()
         if _disabled_with_servers(state):
             return _disabled_result()
-        surface = self._manager.cached_surface(workspace=workspace, session_id=session_id)
+        surface = manager.cached_surface(workspace=workspace, session_id=session_id)
         servers = _inventory_servers(state, surface)
         selected = args.server
         if selected is not None:
@@ -175,6 +169,8 @@ class McpInventoryCommand(PydanticCommand[_McpInventoryArgs]):
             data={"servers": servers},
             presentation=presentation,
         )
+
+    return run
 
 
 def context_contribution(manager: McpManager, context: ToolContext) -> ContextContribution | None:

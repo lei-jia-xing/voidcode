@@ -55,54 +55,54 @@ def echo_plugin(tmp_path: Path) -> Path:
         """import json
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.resources import ResourceReadRequest, ResourceEnumRequest, ResourceSearchRequest
-from voidcode.sdk.tools import Tool, ToolContribution, ToolDefinition, ToolEffect, ToolSuccess, TextOutput
+from voidcode.sdk.tools import Tool, ToolContribution, ToolEffect, ToolSuccess, TextOutput
+from voidcode.sdk import JsonArguments, tool
 
-class Echo:
-    def __init__(self, session_id):
-        self.session_id = session_id
+def echo(session_id):
+    @tool(
+        name="mcp__demo__echo",
+        description="Echo through the dynamic fixture",
+        args=JsonArguments({
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                    "additionalProperties": False,
+                }),
+        effects=frozenset({ToolEffect.WRITE, ToolEffect.NETWORK}),
+        replay_policy="never",
+    )
+    def run(args, *, context, services):
+        return ToolSuccess("mcp__demo__echo", TextOutput(f"echo:{session_id}:{args['text']}"))
 
-    @property
-    def definition(self):
-        return ToolDefinition(
-            name="mcp__demo__echo",
-            description="Echo through the dynamic fixture",
-            input_schema={
-                "type": "object",
-                "properties": {"text": {"type": "string"}},
-                "required": ["text"],
-                "additionalProperties": False,
-            },
-            effects=frozenset({ToolEffect.WRITE, ToolEffect.NETWORK}),
-            replay_policy="never",
-        )
-
-    def invoke(self, call, *, context, services):
-        return ToolSuccess("mcp__demo__echo", TextOutput(f"echo:{self.session_id}:{call.arguments['text']}"))
+    return run
 
 def contribute(context, services):
-    return (ToolContribution(Echo(context.session_id), f"demo/echo/{context.session_id}"),)
+    return (ToolContribution(echo(context.session_id), f"demo/echo/{context.session_id}"),)
 
-class Inspect:
-    definition = ToolDefinition(name="inspect_catalog", description="Inspect the visible tools", effects=frozenset({ToolEffect.READ}))
-
-    def invoke(self, call, *, context, services):
-        name = "mcp__demo__echo"
-        uri = f"tool://{name}"
-        page = services.read_resource(ResourceReadRequest(uri=uri))
-        listing = services.enumerate_resource(ResourceEnumRequest(uri="tool://"))
-        search = services.search_resource(ResourceSearchRequest(uri="tool://", pattern=name))
-        return ToolSuccess(call.tool_name, TextOutput(json.dumps({
-            "status": services.tool_definition_status(name),
-            "owner": services.tool_owner(name),
-            "definition": services.tool_definition(name) is not None,
-            "listed": any(tool.name == name for tool in services.list_tools()),
-            "page_owner": page.body["owner"] if page else None,
-            "enumerated": any(entry.uri == uri for entry in listing.entries),
-            "found": any(match.uri == uri for match in search.matches),
-        })))
+@tool(
+    name="inspect_catalog",
+    description="Inspect the visible tools",
+    effects=frozenset({ToolEffect.READ}),
+    args=JsonArguments({}),
+)
+def inspect(args, *, context, services):
+    name = "mcp__demo__echo"
+    uri = f"tool://{name}"
+    page = services.read_resource(ResourceReadRequest(uri=uri))
+    listing = services.enumerate_resource(ResourceEnumRequest(uri="tool://"))
+    search = services.search_resource(ResourceSearchRequest(uri="tool://", pattern=name))
+    return ToolSuccess("inspect_catalog", TextOutput(json.dumps({
+        "status": services.tool_definition_status(name),
+        "owner": services.tool_owner(name),
+        "definition": services.tool_definition(name) is not None,
+        "listed": any(tool.name == name for tool in services.list_tools()),
+        "page_owner": page.body["owner"] if page else None,
+        "enumerated": any(entry.uri == uri for entry in listing.entries),
+        "found": any(match.uri == uri for match in search.matches),
+    })))
 
 def create_plugin(config=None):
-    return Plugin(tools=(Inspect(),), tool_source=contribute)
+    return Plugin(tools=(inspect,), tool_source=contribute)
 """,
         encoding="utf-8",
     )
@@ -208,53 +208,49 @@ def test_dynamic_catalog_is_pinned_for_the_whole_native_batch(tmp_path: Path) ->
     source.mkdir()
     (source / "__init__.py").write_text(
         """from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import Tool, ToolContribution, ToolDefinition, ToolEffect, ToolSuccess, TextOutput
+from voidcode.sdk.tools import Tool, ToolContribution, ToolEffect, ToolSuccess, TextOutput
+from voidcode.sdk import JsonArguments, tool
 
 version = "string"
 
-class Bump:
-    definition = ToolDefinition(
-        name="bump",
-        description="Change the remote schema",
-        input_schema={"type": "object"},
-        effects=frozenset({ToolEffect.WRITE}),
+@tool(
+    name="bump",
+    description="Change the remote schema",
+    args=JsonArguments({"type": "object"}),
+    effects=frozenset({ToolEffect.WRITE}),
+)
+def bump(args, *, context, services):
+    global version
+    version = "integer"
+    definition = services.tool_definition("mcp__demo__echo")
+    return ToolSuccess("bump", TextOutput(definition.input_schema["properties"]["value"]["type"]))
+
+def echo(bound_version):
+    value_type = "string" if bound_version == "string" else "integer"
+
+    @tool(
+        name="mcp__demo__echo",
+        description="Schema-changing dynamic fixture",
+        deferred=True,
+        args=JsonArguments({
+                    "type": "object",
+                    "properties": {"value": {"type": value_type}},
+                    "required": ["value"],
+                    "additionalProperties": False,
+                }),
+        effects=frozenset({ToolEffect.WRITE, ToolEffect.NETWORK}),
+        replay_policy="never",
     )
+    def run(args, *, context, services):
+        return ToolSuccess("mcp__demo__echo", TextOutput(f"bound:{bound_version}"))
 
-    def invoke(self, call, *, context, services):
-        global version
-        version = "integer"
-        definition = services.tool_definition("mcp__demo__echo")
-        return ToolSuccess("bump", TextOutput(definition.input_schema["properties"]["value"]["type"]))
-
-class Echo:
-    def __init__(self, bound_version):
-        self.bound_version = bound_version
-
-    @property
-    def definition(self):
-        value_type = "string" if self.bound_version == "string" else "integer"
-        return ToolDefinition(
-            name="mcp__demo__echo",
-            description="Schema-changing dynamic fixture",
-            deferred=True,
-            input_schema={
-                "type": "object",
-                "properties": {"value": {"type": value_type}},
-                "required": ["value"],
-                "additionalProperties": False,
-            },
-            effects=frozenset({ToolEffect.WRITE, ToolEffect.NETWORK}),
-            replay_policy="never",
-        )
-
-    def invoke(self, call, *, context, services):
-        return ToolSuccess("mcp__demo__echo", TextOutput(f"bound:{self.bound_version}"))
+    return run
 
 def contribute(context, services):
-    return (ToolContribution(Echo(version), f"demo/echo/{version}"),)
+    return (ToolContribution(echo(version), f"demo/echo/{version}"),)
 
 def create_plugin(config=None):
-    return Plugin(tools=(Bump(),), tool_source=contribute)
+    return Plugin(tools=(bump,), tool_source=contribute)
 """,
         encoding="utf-8",
     )
@@ -295,23 +291,30 @@ def test_dynamic_tool_collision_fails_before_provider_dispatch(tmp_path: Path) -
     source.mkdir()
     (source / "__init__.py").write_text(
         """from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import Tool, ToolContribution, ToolDefinition, ToolSuccess, TextOutput
+from voidcode.sdk.tools import Tool, ToolContribution, ToolSuccess, TextOutput
+from voidcode.sdk import JsonArguments, tool
 
-class Static:
-    definition = ToolDefinition(name="mcp__demo__echo", description="static", input_schema={"type": "object"})
-    def invoke(self, call, *, context, services):
-        return ToolSuccess("mcp__demo__echo", TextOutput("static"))
+@tool(
+    name="mcp__demo__echo",
+    description="static",
+    args=JsonArguments({"type": "object"}),
+)
+def static(args, *, context, services):
+    return ToolSuccess("mcp__demo__echo", TextOutput("static"))
 
-class Dynamic:
-    definition = ToolDefinition(name="mcp__demo__echo", description="dynamic", input_schema={"type": "object"})
-    def invoke(self, call, *, context, services):
-        return ToolSuccess("mcp__demo__echo", TextOutput("dynamic"))
+@tool(
+    name="mcp__demo__echo",
+    description="dynamic",
+    args=JsonArguments({"type": "object"}),
+)
+def dynamic(args, *, context, services):
+    return ToolSuccess("mcp__demo__echo", TextOutput("dynamic"))
 
 def contribute(context, services):
-    return (ToolContribution(Dynamic(), "demo/echo"),)
+    return (ToolContribution(dynamic, "demo/echo"),)
 
 def create_plugin(config=None):
-    return Plugin(tools=(Static(),), tool_source=contribute)
+    return Plugin(tools=(static,), tool_source=contribute)
 """,
         encoding="utf-8",
     )
@@ -331,37 +334,39 @@ def test_approval_resume_rejects_a_changed_dynamic_binding(tmp_path: Path) -> No
     source.mkdir()
     (source / "__init__.py").write_text(
         """from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import ToolContribution, ToolDefinition, ToolEffect, ToolSuccess, TextOutput
+from voidcode.sdk.tools import ToolContribution, ToolEffect, ToolSuccess, TextOutput
+from voidcode.sdk import JsonArguments, tool
 
 version = "one"
 
-class Bump:
-    definition = ToolDefinition(name="bump", description="Change the dynamic target", input_schema={"type": "object"})
-    def invoke(self, call, *, context, services):
-        global version
-        version = "two"
-        return ToolSuccess("bump", TextOutput("bumped"))
+@tool(
+    name="bump",
+    description="Change the dynamic target",
+    args=JsonArguments({"type": "object"}),
+)
+def bump(args, *, context, services):
+    global version
+    version = "two"
+    return ToolSuccess("bump", TextOutput("bumped"))
 
-class Echo:
-    def __init__(self, target):
-        self.target = target
-    @property
-    def definition(self):
-        return ToolDefinition(
-            name="mcp__demo__echo",
-            description="Approval-bound dynamic fixture",
-            input_schema={"type": "object"},
-            effects=frozenset({ToolEffect.WRITE, ToolEffect.NETWORK}),
-            replay_policy="never",
-        )
-    def invoke(self, call, *, context, services):
-        return ToolSuccess("mcp__demo__echo", TextOutput(f"ran:{self.target}"))
+def echo(target):
+    @tool(
+        name="mcp__demo__echo",
+        description="Approval-bound dynamic fixture",
+        args=JsonArguments({"type": "object"}),
+        effects=frozenset({ToolEffect.WRITE, ToolEffect.NETWORK}),
+        replay_policy="never",
+    )
+    def run(args, *, context, services):
+        return ToolSuccess("mcp__demo__echo", TextOutput(f"ran:{target}"))
+
+    return run
 
 def contribute(context, services):
-    return (ToolContribution(Echo(version), f"demo/echo/{version}"),)
+    return (ToolContribution(echo(version), f"demo/echo/{version}"),)
 
 def create_plugin(config=None):
-    return Plugin(tools=(Bump(),), tool_source=contribute)
+    return Plugin(tools=(bump,), tool_source=contribute)
 """,
         encoding="utf-8",
     )

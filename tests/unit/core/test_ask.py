@@ -42,10 +42,11 @@ from __future__ import annotations
 
 from voidcode.sdk._ask_models import AskMultiSelect, AskRequestDraft
 from voidcode.sdk._ask_validation import SuspendAsk
-from voidcode.sdk.commands import CommandDefinition, CommandResult
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command, CommandResult
 from voidcode.sdk.foreground import CompositionDraft
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import tool, TextOutput, ToolEffect, ToolFailure, ToolSuccess
 from voidcode.sdk.views import ChoiceOption, FormField
 
 
@@ -78,79 +79,59 @@ def _draft(arguments):
     )
 
 
-class AskProbe:
-    @property
-    def definition(self):
-        return ToolDefinition(name="ask_probe", description="ask fixture", effects=frozenset({ToolEffect.SESSION}))
-
-    def invoke(self, call, *, context, services):
-        services.suspend_for_ask(_draft(call.arguments))
-        raise AssertionError("suspend_for_ask returned")
+@tool(name="ask_probe", description="ask fixture", effects=frozenset({ToolEffect.SESSION}), args=JsonArguments({}))
+def ask_probe(args, *, context, services):
+    services.suspend_for_ask(_draft(args))
+    raise AssertionError("suspend_for_ask returned")
 
 
-class AskTwice:
-    @property
-    def definition(self):
-        return ToolDefinition(name="ask_twice", description="double suspend", effects=frozenset({ToolEffect.SESSION}))
-
-    def invoke(self, call, *, context, services):
-        try:
-            services.suspend_for_ask(_draft(call.arguments))
-        except SuspendAsk:
-            services.suspend_for_ask(_draft(call.arguments))
-        raise AssertionError("second suspend_for_ask returned")
+@tool(name="ask_twice", description="double suspend", effects={ToolEffect.SESSION}, args=JsonArguments({}))
+def ask_twice(args, *, context, services):
+    try:
+        services.suspend_for_ask(_draft(args))
+    except SuspendAsk:
+        services.suspend_for_ask(_draft(args))
+    raise AssertionError("second suspend_for_ask returned")
 
 
-class SwallowAsk:
-    @property
-    def definition(self):
-        return ToolDefinition(name="swallow_ask", description="swallowed suspend", effects=frozenset({ToolEffect.SESSION}))
-
-    def invoke(self, call, *, context, services):
-        if call.arguments.get("raise_directly"):
-            raise SuspendAsk(_draft(call.arguments))
-        try:
-            services.suspend_for_ask(_draft(call.arguments))
-        except SuspendAsk:
-            if call.arguments.get("raise_replacement"):
-                raise SuspendAsk(_draft(call.arguments)) from None
-            return ToolSuccess("swallow_ask", TextOutput("swallowed"))
-        raise AssertionError("suspend_for_ask returned")
+@tool(name="swallow_ask", description="swallowed suspend", effects={ToolEffect.SESSION}, args=JsonArguments({}))
+def swallow_ask(args, *, context, services):
+    if args.get("raise_directly"):
+        raise SuspendAsk(_draft(args))
+    try:
+        services.suspend_for_ask(_draft(args))
+    except SuspendAsk:
+        if args.get("raise_replacement"):
+            raise SuspendAsk(_draft(args)) from None
+        return ToolSuccess("swallow_ask", TextOutput("swallowed"))
+    raise AssertionError("suspend_for_ask returned")
 
 
-class ComposeProbe:
-    @property
-    def definition(self):
-        return ToolDefinition(name="compose_probe", description="composition probe", effects=frozenset({ToolEffect.EXECUTE}))
-
-    def invoke(self, call, *, context, services):
-        allowlist = call.arguments.get("tool_allowlist")
-        if allowlist is not None and not isinstance(allowlist, (list, tuple)):
-            return ToolFailure("compose_probe", "tool_allowlist must be a list or tuple")
-        action = (
-            "hold"
-            if call.arguments.get("hold")
-            else "call_write"
-            if call.arguments.get("call_write")
-            else "call_hidden"
-            if call.arguments.get("call_hidden")
-            else "complete"
-        )
-        draft = CompositionDraft(
-            action=action,
-            tool_allowlist=None if allowlist is None else tuple(allowlist),
-        )
-        services.suspend_foreground_composition(draft)
-        raise AssertionError("suspend_foreground_composition returned")
+@tool(name="compose_probe", description="composition probe", effects={ToolEffect.EXECUTE}, args=JsonArguments({}))
+def compose_probe(args, *, context, services):
+    allowlist = args.get("tool_allowlist")
+    if allowlist is not None and not isinstance(allowlist, (list, tuple)):
+        return ToolFailure("compose_probe", "tool_allowlist must be a list or tuple")
+    action = (
+        "hold"
+        if args.get("hold")
+        else "call_write"
+        if args.get("call_write")
+        else "call_hidden"
+        if args.get("call_hidden")
+        else "complete"
+    )
+    draft = CompositionDraft(
+        action=action,
+        tool_allowlist=None if allowlist is None else tuple(allowlist),
+    )
+    services.suspend_foreground_composition(draft)
+    raise AssertionError("suspend_foreground_composition returned")
 
 
-class HiddenProbe:
-    @property
-    def definition(self):
-        return ToolDefinition(name="hidden_probe", description="nested tool probe", effects=frozenset({ToolEffect.READ}))
-
-    def invoke(self, call, *, context, services):
-        return ToolSuccess("hidden_probe", TextOutput("nested tool ran"))
+@tool(name="hidden_probe", description="nested tool probe", effects={ToolEffect.READ}, args=JsonArguments({}))
+def hidden_probe(args, *, context, services):
+    return ToolSuccess("hidden_probe", TextOutput("nested tool ran"))
 
 
 def _composition_driver(context):
@@ -179,30 +160,22 @@ def _composition_driver(context):
     context.stage_terminal(result, for_tool="compose_probe")
 
 
-class WriteProbe:
-    @property
-    def definition(self):
-        return ToolDefinition(name="write_probe", description="approval probe", effects=frozenset({ToolEffect.WRITE}))
-
-    def invoke(self, call, *, context, services):
-        return ToolSuccess("write_probe", TextOutput("wrote"))
+@tool(name="write_probe", description="approval probe", effects=frozenset({ToolEffect.WRITE}), args=JsonArguments({}))
+def write_probe(args, *, context, services):
+    return ToolSuccess("write_probe", TextOutput("wrote"))
 
 
-class AskSuspendCommand:
-    @property
-    def definition(self):
-        return CommandDefinition(name="ask_suspend_cmd", description="suspend from command")
-
-    def invoke(self, invocation, services):
-        draft = AskRequestDraft(title="cmd", questions=(FormField(name="q", label="Q"),))
-        services.suspend_for_ask(draft)
-        return CommandResult(status="ok", output="unreachable")
+@command(name="ask_suspend_cmd", description="suspend from command", args=JsonArguments({}))
+def ask_suspend_command(args, *, invocation, services):
+    draft = AskRequestDraft(title="cmd", questions=(FormField(name="q", label="Q"),))
+    services.suspend_for_ask(draft)
+    return CommandResult(status="ok", output="unreachable")
 
 
 def create_plugin(config):
     return Plugin(
-        tools=(AskProbe(), AskTwice(), SwallowAsk(), ComposeProbe(), HiddenProbe(), WriteProbe()),
-        commands=(AskSuspendCommand(),),
+        tools=(ask_probe, ask_twice, swallow_ask, compose_probe, hidden_probe, write_probe),
+        commands=(ask_suspend_command,),
         foreground_composition=_composition_driver,
     )
 """

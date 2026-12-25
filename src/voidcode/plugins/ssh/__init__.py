@@ -11,7 +11,7 @@ from voidcode.sdk.services import PluginServices
 
 from .config import SshPluginConfig, parse_ssh_config
 from .reader import make_ssh_reader
-from .tool import SshExecTool
+from .tool import create_ssh_exec_tool
 from .transport import SshSessionPool
 
 
@@ -35,7 +35,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     parsed = parse_ssh_config(config)
     pool = SshSessionPool(parsed)
     return Plugin(
-        tools=(SshExecTool(parsed, pool=pool),),
+        tools=(create_ssh_exec_tool(parsed, pool=pool),),
         resource_readers=(make_ssh_reader(parsed, pool=pool),),
         context=_ssh_context(parsed),
         close=pool.close,

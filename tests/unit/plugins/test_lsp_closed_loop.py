@@ -11,6 +11,7 @@ import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.lsp import create_plugin
+from voidcode.plugins.lsp.apply_tool import create_lsp_apply_tool
 from voidcode.plugins.lsp.diagnostics_ledger import DiagnosticsLedger, diagnostic_identity
 from voidcode.plugins.lsp.edits import (
     WorkspaceTextOp,
@@ -20,7 +21,7 @@ from voidcode.plugins.lsp.edits import (
     plan_document_changes,
 )
 from voidcode.plugins.lsp.lsp_manager import DisabledLspManager, LspRequest, LspRequestResult
-from voidcode.plugins.lsp.lsp_tool import LspApplyTool, LspTool
+from voidcode.plugins.lsp.lsp_tool import create_lsp_tool
 from voidcode.plugins.lsp.lsp_types import DiagnosticsBySource, LspDocumentState
 from voidcode.plugins.lsp.protocol import encode_lsp_message, try_read_lsp_frame
 from voidcode.plugins.lsp.server_registry import RunningLspServer
@@ -105,7 +106,7 @@ def test_lsp_tool_rename_and_code_action_emit_machine_applicable_workspace_edit_
             _ = session_id, workspace
             return self._docs.get(file_path.resolve())
 
-    result = LspTool(_FakeManager()).invoke(
+    result = create_lsp_tool(_FakeManager()).invoke(
         ToolCall("lsp", {"operation": "rename", "path": "mod.py", "line": 1, "character": 1, "newName": "new_name"}),
         context=_ctx(tmp_path),
         services=_Services(),
@@ -363,8 +364,8 @@ def test_diagnostics_ledger_deduplicates_shifted_lines_and_plugin_hook_reports_w
     # Second identical hook pass produces no repeat noise
     assert hook_fn(outcome, _ctx(tmp_path), _Services()) is None
 
-    # LspApplyTool end-to-end with reconciled diagnostics
-    apply_tool = LspApplyTool(_HookManager(), DiagnosticsLedger())
+    # create_lsp_apply_tool end-to-end with reconciled diagnostics
+    apply_tool = create_lsp_apply_tool(_HookManager(), DiagnosticsLedger())
     edit_res = apply_tool.invoke(
         ToolCall(
             "lsp_apply",

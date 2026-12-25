@@ -8,8 +8,8 @@ from pathlib import Path
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.plugins.subagents.state import _store
-from voidcode.plugins.subagents.task_batch_tool import TaskBatchTool
-from voidcode.plugins.subagents.task_tool import TaskTool
+from voidcode.plugins.subagents.task_batch_tool import task_batch_tool
+from voidcode.plugins.subagents.task_tool import task_tool
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import BudgetExhaustion, ChildOutcome
 from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolResult, ToolSuccess
@@ -36,12 +36,12 @@ def _context(workspace: Path) -> ToolContext:
 
 def _task(services: FakeServices, tmp_path: Path, arguments: Mapping[str, object]) -> ToolResult:
     call = ToolCall(tool_name="task", arguments=arguments, tool_call_id="call-1")
-    return TaskTool().invoke(call, context=_context(tmp_path), services=services)
+    return task_tool.invoke(call, context=_context(tmp_path), services=services)
 
 
 def _batch(services: FakeServices, tmp_path: Path, arguments: Mapping[str, object]) -> ToolResult:
     call = ToolCall(tool_name="task_batch", arguments=arguments, tool_call_id="call-2")
-    return TaskBatchTool().invoke(call, context=_context(tmp_path), services=services)
+    return task_batch_tool.invoke(call, context=_context(tmp_path), services=services)
 
 
 def _payload(result: ToolResult) -> dict[str, object]:

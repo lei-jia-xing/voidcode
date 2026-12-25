@@ -8,8 +8,8 @@ import pytest
 
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_mapping, as_sequence
-from voidcode.capabilities.files.glob_tool import GlobTool
-from voidcode.capabilities.files.grep_tool import GrepTool
+from voidcode.capabilities.files.glob_tool import glob as GLOB_TOOL
+from voidcode.capabilities.files.grep_tool import grep as GREP_TOOL
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.provider import AbortSignal
 from voidcode.sdk.testing import make_tool_context
@@ -18,17 +18,17 @@ from voidcode.sdk.tools import ToolCall, ToolFailure
 
 def invoke(tool, workspace, arguments):
     context = ToolContext(workspace=workspace, session_id="session", run_id="run", invocation_id="inv", revision_id="rev", actor="model")
-    return tool.invoke(ToolCall(tool.definition.name, arguments), context=context, services=None)
+    return tool.invoke(ToolCall(tool.definition.name, arguments), context=context, services=FakeServices())
 
 
-@pytest.mark.parametrize("tool", [GlobTool(), GrepTool()])
+@pytest.mark.parametrize("tool", [GLOB_TOOL, GREP_TOOL])
 def test_search_invalid_path_is_typed(tmp_path: Path, tool) -> None:
     result = invoke(tool, tmp_path, {"pattern": "example", "path": "bad\x00path"})
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None and result.diagnostics.details["reason"] == "invalid_path"
 
 
-@pytest.mark.parametrize("tool", [GlobTool(), GrepTool()])
+@pytest.mark.parametrize("tool", [GLOB_TOOL, GREP_TOOL])
 @pytest.mark.parametrize(
     "extra",
     [
@@ -51,7 +51,7 @@ def test_glob_defaults_to_workspace_and_returns_nested_matches(tmp_path: Path):
     (tmp_path / "root.txt").write_text("root")
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "nested.txt").write_text("nested")
-    result = invoke(GlobTool(), tmp_path, {"pattern": "**/*.txt"})
+    result = invoke(GLOB_TOOL, tmp_path, {"pattern": "**/*.txt"})
     assert result.status == "ok"
     payload = result.body.as_payload()
     assert set(payload["matches"]) == {"root.txt", "src/nested.txt"}
@@ -65,7 +65,7 @@ def test_glob_requires_directory_search_path(tmp_path: Path, external: bool):
     workspace.mkdir()
     target = (tmp_path if external else workspace) / "file.txt"
     target.write_text("text")
-    result = invoke(GlobTool(), workspace, {"pattern": "*", "path": str(target)})
+    result = invoke(GLOB_TOOL, workspace, {"pattern": "*", "path": str(target)})
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None and result.diagnostics.details["reason"] == "search_path_not_directory"
     assert "path must be a directory" in result.error
@@ -78,7 +78,7 @@ def test_glob_external_directory_returns_absolute_matches(tmp_path: Path):
     external.mkdir()
     target = external / "file.txt"
     target.write_text("text")
-    result = invoke(GlobTool(), workspace, {"pattern": "*", "path": str(external)})
+    result = invoke(GLOB_TOOL, workspace, {"pattern": "*", "path": str(external)})
     assert result.status == "ok"
     assert result.body.as_payload()["matches"] == [str(target)]
 
@@ -88,19 +88,19 @@ def test_grep_default_path_and_immutable_filters_work(tmp_path: Path):
     (tmp_path / "other.py").write_text("needle\n")
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "skip.txt").write_text("needle\n")
-    result = invoke(GrepTool(), tmp_path, {"pattern": "needle", "include": ["*.txt"], "exclude": ["src/*"]})
+    result = invoke(GREP_TOOL, tmp_path, {"pattern": "needle", "include": ["*.txt"], "exclude": ["src/*"]})
     assert result.status == "ok"
     payload = result.body.as_payload()
     assert [match["file"] for match in payload["matches"]] == ["root.txt"]
     assert payload["path"] == "."
-    input_schema = as_mapping(GrepTool.definition.input_schema, what="grep input_schema")
+    input_schema = as_mapping(GREP_TOOL.definition.input_schema, what="grep input_schema")
     required = as_sequence(input_schema["required"], what="required")
     assert "path" not in required
 
 
 def test_grep_offset_pages_matching_lines(tmp_path: Path) -> None:
     (tmp_path / "matches.txt").write_text("needle first\nskip\nneedle second\nneedle third\n", encoding="utf-8")
-    result = invoke(GrepTool(), tmp_path, {"pattern": "needle", "offset": 2, "limit": 1})
+    result = invoke(GREP_TOOL, tmp_path, {"pattern": "needle", "offset": 2, "limit": 1})
     assert result.status == "ok"
     payload = result.body.as_payload()
     assert payload["matches"][0]["line"] == 3
@@ -112,7 +112,7 @@ def test_grep_offset_pages_matching_lines(tmp_path: Path) -> None:
 @pytest.mark.parametrize("context", [0, 2])
 def test_grep_zero_width_columns_and_overlapping_context(tmp_path: Path, context: int) -> None:
     (tmp_path / "lines.txt").write_bytes("one\r\n文aa\ra\nlast".encode())
-    result = invoke(GrepTool(), tmp_path, {"pattern": "(?=a)|a", "regex": True, "context": context})
+    result = invoke(GREP_TOOL, tmp_path, {"pattern": "(?=a)|a", "regex": True, "context": context})
     assert result.status == "ok"
     first, second, last = result.body.matches
     assert [(m.line, m.columns) for m in result.body.matches] == [(2, (2, 2, 3, 3)), (3, (1, 1)), (4, (2, 2))]
@@ -143,12 +143,12 @@ def test_grep_cancel_during_lookahead_does_not_return_partial_success(tmp_path: 
     monkeypatch.setattr(Path, "open", open_file)
     ctx = make_tool_context(workspace=tmp_path, abort_signal=signal)
     call = ToolCall("grep", {"pattern": "hit", "context": 2})
-    result = GrepTool().invoke(call, context=ctx, services=None)
+    result = GREP_TOOL.invoke(call, context=ctx, services=FakeServices())
     assert isinstance(result, ToolFailure) and result.execution is not None
     assert result.output.bounds.partial
 
 
-@pytest.mark.parametrize("tool,pattern", [(GlobTool(), "*.txt"), (GrepTool(), "needle")])
+@pytest.mark.parametrize("tool,pattern", [(GLOB_TOOL, "*.txt"), (GREP_TOOL, "needle")])
 def test_search_limit_reports_an_incomplete_page(tmp_path: Path, tool, pattern):
     for name in ("first.txt", "second.txt"):
         (tmp_path / name).write_text("needle\n")
@@ -179,7 +179,7 @@ def test_grep_reports_io_failure_instead_of_empty_search(tmp_path: Path, monkeyp
             return original_open(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "open", failed_open)
-    result = invoke(GrepTool(), tmp_path, {"pattern": "needle"})
+    result = invoke(GREP_TOOL, tmp_path, {"pattern": "needle"})
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None and result.diagnostics.details["reason"] == "search_io_error"
     assert "grep search failed" in result.error
@@ -191,7 +191,7 @@ def test_glob_standard_path_patterns_and_ignored_directories(tmp_path: Path, pat
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("content", encoding="utf-8")
-    result = invoke(GlobTool(), tmp_path, {"pattern": pattern})
+    result = invoke(GLOB_TOOL, tmp_path, {"pattern": pattern})
     assert set(result.body.matches) == expected
 
 
@@ -201,7 +201,7 @@ def test_glob_reports_directory_scan_failure(tmp_path: Path, monkeypatch: pytest
         return iter(())
 
     monkeypatch.setattr(Path, "walk", failed_walk)
-    result = invoke(GlobTool(), tmp_path, {"pattern": "**/*.py"})
+    result = invoke(GLOB_TOOL, tmp_path, {"pattern": "**/*.py"})
     assert isinstance(result, ToolFailure)
     assert "unreadable directory" in result.error
     assert result.output.bounds.partial is True
@@ -220,7 +220,7 @@ def test_glob_preserves_best_partial_matches_on_walk_failure(tmp_path: Path, mon
         on_error(PermissionError("unreadable subdirectory"))
 
     monkeypatch.setattr(Path, "walk", partial_walk)
-    result = invoke(GlobTool(), tmp_path, {"pattern": "**/*.py", "path": "src", "limit": 2})
+    result = invoke(GLOB_TOOL, tmp_path, {"pattern": "**/*.py", "path": "src", "limit": 2})
     assert isinstance(result, ToolFailure)
     assert result.output.bounds.partial and result.output.bounds.truncated
     assert result.body.matches == ("src/a/x.py", "src/y.py")
@@ -243,14 +243,14 @@ def test_glob_cancellation_during_scan_stops_before_the_next_file(tmp_path: Path
 
     monkeypatch.setattr(Path, "stat", cancel_on_stat)
     context = make_tool_context(workspace=tmp_path, abort_signal=signal)
-    result = GlobTool().invoke(ToolCall("glob", {"pattern": "*.py"}), context=context, services=FakeServices(workspace_root=tmp_path))
+    result = GLOB_TOOL.invoke(ToolCall("glob", {"pattern": "*.py"}), context=context, services=FakeServices(workspace_root=tmp_path))
     assert isinstance(result, ToolFailure) and result.execution is not None
     assert result.output.bounds.partial and "cancelled" in result.error
 
 
 @pytest.mark.parametrize("pattern", ["../*.py", "/tmp/*.py"])
 def test_glob_requires_patterns_relative_to_search_directory(tmp_path: Path, pattern: str) -> None:
-    result = invoke(GlobTool(), tmp_path, {"pattern": pattern})
+    result = invoke(GLOB_TOOL, tmp_path, {"pattern": pattern})
     assert isinstance(result, ToolFailure)
     assert result.diagnostics is not None and result.diagnostics.kind == "tool_input_validation"
     assert "must be relative" in result.error
@@ -261,7 +261,7 @@ def test_grep_and_glob_do_not_prematurely_truncate_on_output_bytes(tmp_path: Pat
     lines = [f"{long_line} line {i}" for i in range(80)]
     (tmp_path / "large.txt").write_text("\n".join(lines), encoding="utf-8")
 
-    grep_result = invoke(GrepTool(), tmp_path, {"pattern": "needle", "limit": 80})
+    grep_result = invoke(GREP_TOOL, tmp_path, {"pattern": "needle", "limit": 80})
     assert grep_result.status == "ok"
     assert len(grep_result.body.matches) == 80
     assert grep_result.output.bounds.truncated is False
@@ -275,21 +275,21 @@ def test_grep_and_glob_do_not_prematurely_truncate_on_output_bytes(tmp_path: Pat
     for i in range(100):
         (nested_dir / f"file_{i:03d}.txt").write_text("data")
 
-    glob_result = invoke(GlobTool(), glob_dir, {"pattern": "**/*.txt", "limit": 100})
+    glob_result = invoke(GLOB_TOOL, glob_dir, {"pattern": "**/*.txt", "limit": 100})
     assert glob_result.status == "ok"
     assert len(glob_result.body.matches) == 100
     assert glob_result.output.bounds.truncated is False
     assert glob_result.body.truncated is False
 
     # When limit is smaller than total results, both truncate at limit:
-    grep_limited = invoke(GrepTool(), tmp_path, {"pattern": "needle", "limit": 79})
+    grep_limited = invoke(GREP_TOOL, tmp_path, {"pattern": "needle", "limit": 79})
     assert grep_limited.status == "ok"
     assert len(grep_limited.body.matches) == 79
     assert grep_limited.output.bounds.truncated is True
     assert grep_limited.body.truncated is True
     assert "[TRUNCATED]" not in grep_limited.output.text
 
-    glob_limited = invoke(GlobTool(), glob_dir, {"pattern": "**/*.txt", "limit": 99})
+    glob_limited = invoke(GLOB_TOOL, glob_dir, {"pattern": "**/*.txt", "limit": 99})
     assert glob_limited.status == "ok"
     assert len(glob_limited.body.matches) == 99
     assert glob_limited.output.bounds.truncated is True
@@ -307,8 +307,8 @@ def test_glob_and_grep_skip_the_same_default_directories(tmp_path: Path) -> None
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "keep.txt").write_text("needle\n", encoding="utf-8")
 
-    glob_payload = invoke(GlobTool(), tmp_path, {"pattern": "**/*.txt"}).body.as_payload()
-    grep_payload = invoke(GrepTool(), tmp_path, {"pattern": "needle"}).body.as_payload()
+    glob_payload = invoke(GLOB_TOOL, tmp_path, {"pattern": "**/*.txt"}).body.as_payload()
+    grep_payload = invoke(GREP_TOOL, tmp_path, {"pattern": "needle"}).body.as_payload()
 
     assert glob_payload["matches"] == ["src/keep.txt"]
     assert [match["file"] for match in grep_payload["matches"]] == ["src/keep.txt"]
@@ -320,8 +320,8 @@ def test_explicit_path_searches_a_default_ignored_directory(tmp_path: Path, dire
     (tmp_path / directory / "sub" / "kept.txt").write_text("needle\n", encoding="utf-8")
     (tmp_path / directory / "top.txt").write_text("needle\n", encoding="utf-8")
 
-    glob_payload = invoke(GlobTool(), tmp_path, {"pattern": "**/*.txt", "path": directory}).body.as_payload()
-    grep_payload = invoke(GrepTool(), tmp_path, {"pattern": "needle", "path": directory}).body.as_payload()
+    glob_payload = invoke(GLOB_TOOL, tmp_path, {"pattern": "**/*.txt", "path": directory}).body.as_payload()
+    grep_payload = invoke(GREP_TOOL, tmp_path, {"pattern": "needle", "path": directory}).body.as_payload()
 
     expected = {f"{directory}/sub/kept.txt", f"{directory}/top.txt"}
     assert set(glob_payload["matches"]) == expected
@@ -334,7 +334,7 @@ def test_glob_limit_keeps_the_newest_matches(tmp_path: Path) -> None:
         target.write_text("data", encoding="utf-8")
         os.utime(target, (modified, modified))
 
-    result = invoke(GlobTool(), tmp_path, {"pattern": "*.txt", "limit": 2})
+    result = invoke(GLOB_TOOL, tmp_path, {"pattern": "*.txt", "limit": 2})
     assert result.status == "ok"
     payload = result.body.as_payload()
     assert payload["matches"] == ["c_new.txt", "b_mid.txt"]
@@ -347,18 +347,18 @@ def test_glob_and_grep_share_matcher_and_hidden_defaults(tmp_path: Path) -> None
     (tmp_path / "sub" / "nested.py").write_text("needle\n", encoding="utf-8")
     (tmp_path / ".hidden.py").write_text("needle\n", encoding="utf-8")
 
-    glob_default = set(invoke(GlobTool(), tmp_path, {"pattern": "**/*.py"}).body.matches)
-    grep_default = {match.file for match in invoke(GrepTool(), tmp_path, {"pattern": "needle", "include": ["*.py"]}).body.matches}
+    glob_default = set(invoke(GLOB_TOOL, tmp_path, {"pattern": "**/*.py"}).body.matches)
+    grep_default = {match.file for match in invoke(GREP_TOOL, tmp_path, {"pattern": "needle", "include": ["*.py"]}).body.matches}
     assert glob_default == {"visible.py", "sub/nested.py"}
     assert grep_default == glob_default
 
-    glob_all = set(invoke(GlobTool(), tmp_path, {"pattern": "**/*.py", "include_hidden": True}).body.matches)
-    grep_all = {match.file for match in invoke(GrepTool(), tmp_path, {"pattern": "needle", "include": ["*.py"], "include_hidden": True}).body.matches}
+    glob_all = set(invoke(GLOB_TOOL, tmp_path, {"pattern": "**/*.py", "include_hidden": True}).body.matches)
+    grep_all = {match.file for match in invoke(GREP_TOOL, tmp_path, {"pattern": "needle", "include": ["*.py"], "include_hidden": True}).body.matches}
     assert glob_all == {"visible.py", "sub/nested.py", ".hidden.py"}
     assert grep_all == glob_all
 
     # One dialect: an anchored pattern matches only the directory's direct children.
-    anchored = invoke(GrepTool(), tmp_path, {"pattern": "needle", "include": ["sub/*.py"]})
+    anchored = invoke(GREP_TOOL, tmp_path, {"pattern": "needle", "include": ["sub/*.py"]})
     assert {match.file for match in anchored.body.matches} == {"sub/nested.py"}
 
 
@@ -366,7 +366,7 @@ def test_grep_reports_undecodable_files_instead_of_hiding_them(tmp_path: Path) -
     (tmp_path / "a_good.txt").write_text("needle\n", encoding="utf-8")
     (tmp_path / "b_binary.bin").write_bytes(b"needle \xff\xfe\n")
 
-    result = invoke(GrepTool(), tmp_path, {"pattern": "needle"})
+    result = invoke(GREP_TOOL, tmp_path, {"pattern": "needle"})
     assert result.status == "ok"
     payload = result.body.as_payload()
     assert [match["file"] for match in payload["matches"]] == ["a_good.txt"]
@@ -377,11 +377,11 @@ def test_grep_reports_undecodable_files_instead_of_hiding_them(tmp_path: Path) -
 def test_glob_and_grep_accept_explicit_null_path_as_workspace_root(tmp_path: Path) -> None:
     (tmp_path / "sample.txt").write_text("needle\n", encoding="utf-8")
 
-    glob_res = invoke(GlobTool(), tmp_path, {"pattern": "*.txt", "path": None})
+    glob_res = invoke(GLOB_TOOL, tmp_path, {"pattern": "*.txt", "path": None})
     assert glob_res.status == "ok"
     assert glob_res.body.matches == ("sample.txt",)
 
-    grep_res = invoke(GrepTool(), tmp_path, {"pattern": "needle", "path": None})
+    grep_res = invoke(GREP_TOOL, tmp_path, {"pattern": "needle", "path": None})
     assert grep_res.status == "ok"
     assert [match.file for match in grep_res.body.matches] == ["sample.txt"]
 
@@ -394,21 +394,21 @@ def test_subdirectory_search_keeps_glob_and_grep_filter_roots_distinct(tmp_path:
         (src / "nested" / name).write_text("needle\n")
 
     scope = {"path": "src", "respect_gitignore": True, "include_hidden": False}
-    glob = invoke(GlobTool(), tmp_path, {**scope, "pattern": "nested/*.py"})
-    grep = invoke(GrepTool(), tmp_path, {**scope, "pattern": "needle", "include": ["src/nested/*.py"]})
+    glob = invoke(GLOB_TOOL, tmp_path, {**scope, "pattern": "nested/*.py"})
+    grep = invoke(GREP_TOOL, tmp_path, {**scope, "pattern": "needle", "include": ["src/nested/*.py"]})
     assert glob.body.matches == ("src/nested/keep.py",)
     assert [match.file for match in grep.body.matches] == ["src/nested/keep.py"]
-    assert invoke(GlobTool(), tmp_path, {**scope, "pattern": "src/nested/*.py"}).body.matches == ()
-    assert invoke(GrepTool(), tmp_path, {**scope, "pattern": "needle", "include": ["nested/*.py"]}).body.matches == ()
+    assert invoke(GLOB_TOOL, tmp_path, {**scope, "pattern": "src/nested/*.py"}).body.matches == ()
+    assert invoke(GREP_TOOL, tmp_path, {**scope, "pattern": "needle", "include": ["nested/*.py"]}).body.matches == ()
 
 
 def test_grep_explicit_file_bypasses_directory_rules_and_obeys_filters(tmp_path: Path) -> None:
     (tmp_path / ".gitignore").write_text("*.py\n")
     (tmp_path / ".sample.py").write_text("needle\n")
     args = {"path": ".sample.py", "pattern": "needle", "respect_gitignore": True, "include_hidden": False}
-    result = invoke(GrepTool(), tmp_path, args)
+    result = invoke(GREP_TOOL, tmp_path, args)
     assert [match.file for match in result.body.matches] == [".sample.py"]
-    assert invoke(GrepTool(), tmp_path, {**args, "exclude": ["*.py"]}).body.matches == ()
+    assert invoke(GREP_TOOL, tmp_path, {**args, "exclude": ["*.py"]}).body.matches == ()
 
 
 def test_glob_pattern_with_explicit_ignored_directory_prefix_finds_matches(tmp_path: Path) -> None:
@@ -418,12 +418,12 @@ def test_glob_pattern_with_explicit_ignored_directory_prefix_finds_matches(tmp_p
     (tmp_path / "logs" / "node_modules" / "skip.jsonl").write_text("{}\n", encoding="utf-8")
 
     # Generic recursive glob still skips default-ignored directories.
-    generic = invoke(GlobTool(), tmp_path, {"pattern": "**/*.jsonl"})
+    generic = invoke(GLOB_TOOL, tmp_path, {"pattern": "**/*.jsonl"})
     assert generic.body.matches == ()
 
     # Explicitly naming the directory prefix in pattern descends into it, while still skipping nested ignored dirs.
-    direct = invoke(GlobTool(), tmp_path, {"pattern": "logs/run1.jsonl"})
+    direct = invoke(GLOB_TOOL, tmp_path, {"pattern": "logs/run1.jsonl"})
     assert direct.body.matches == ("logs/run1.jsonl",)
 
-    under_logs = invoke(GlobTool(), tmp_path, {"pattern": "logs/**/*.jsonl"})
+    under_logs = invoke(GLOB_TOOL, tmp_path, {"pattern": "logs/**/*.jsonl"})
     assert under_logs.body.matches == ("logs/run1.jsonl",)

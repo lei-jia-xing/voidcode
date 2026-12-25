@@ -131,26 +131,22 @@ def test_command_emits_typed_progress_and_tui_clears_on_completion(tmp_path: Pat
     plugin_dir.mkdir(parents=True)
     (plugin_dir / "__init__.py").write_text(
         """
-from voidcode.sdk.commands import CommandDefinition, CommandInvocation, CommandResult
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.commands import command, CommandInvocation, CommandResult
 from voidcode.sdk.invocation import ToolProgress
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import ToolEffect
 
 
-class _SlowCommand:
-    @property
-    def definition(self):
-        return CommandDefinition(name="demo.scan", description="Scan workspace", effects=frozenset({ToolEffect.READ}))
-
-    def invoke(self, invocation: CommandInvocation, services):
-        assert invocation.context.emit_tool_progress is not None
-        invocation.context.emit_tool_progress(ToolProgress(phase="Step 1", current=1, total=2))
-        invocation.context.emit_tool_progress(ToolProgress(phase="Step 2", current=2, total=2, text="done\\n"))
-        return CommandResult(status="ok", output="scan finished")
-
+@command(name="demo.scan", description="Scan workspace", effects=frozenset({ToolEffect.READ}), args=JsonArguments({}))
+def _slow_command(args, *, invocation: CommandInvocation, services):
+    assert invocation.context.emit_tool_progress is not None
+    invocation.context.emit_tool_progress(ToolProgress(phase="Step 1", current=1, total=2))
+    invocation.context.emit_tool_progress(ToolProgress(phase="Step 2", current=2, total=2, text="done\\n"))
+    return CommandResult(status="ok", output="scan finished")
 
 def create_plugin(config):
-    return Plugin(commands=(_SlowCommand(),))
+    return Plugin(commands=(_slow_command,))
 """.lstrip(),
         encoding="utf-8",
     )

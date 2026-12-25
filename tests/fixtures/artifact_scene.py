@@ -17,26 +17,26 @@ from voidcode.config import dumps_toml
 _PLUGIN = """from pathlib import Path
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.services import ArtifactReference
-from voidcode.sdk.tools import EmptyOutput, OpaqueToolBody, OutputBounds, ToolDefinition, ToolSuccess
+from voidcode.sdk.tools import EmptyOutput, OpaqueToolBody, OutputBounds, ToolSuccess
+from voidcode.sdk import JsonArguments, tool
 
-class Scene:
-    definition = ToolDefinition(
-        "artifact_scene",
-        "Produce immutable artifact viewer sources",
-        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-    )
-    def invoke(self, call, *, context, services):
-        text = services.spill_artifact(b"a" * 65535 + "🎯 complete later page\\n".encode(), media_type="text/plain; charset=utf-8")
-        stderr = services.spill_artifact("stderr is independent", media_type="text/plain; charset=utf-8")
-        binary = services.spill_artifact(b"binary\\x00\\xff\\x80original", media_type="application/octet-stream")
-        corrupt = services.spill_artifact(Path(__file__).with_name("corrupt.png").read_bytes(), media_type="image/png")
-        missing = ArtifactReference("f" * 64, 10, "text/plain")
-        return ToolSuccess(call.tool_name, EmptyOutput("SELECTED_INLINE_SUMMARY", bounds=OutputBounds(reference=text)),
-            OpaqueToolBody({"stdout": text.as_payload(), "stderr": stderr.as_payload(), "binary": binary.as_payload(),
-                "corrupt_png": corrupt.as_payload(), "missing": missing.as_payload(), "metadata": "WHOLE_STRUCTURED_RECORD"}))
+@tool(
+    name="artifact_scene",
+    description="Produce immutable artifact viewer sources",
+    args=JsonArguments({"type": "object", "properties": {}, "additionalProperties": False}),
+)
+def scene(args, *, context, services):
+    text = services.spill_artifact(b"a" * 65535 + "🎯 complete later page\\n".encode(), media_type="text/plain; charset=utf-8")
+    stderr = services.spill_artifact("stderr is independent", media_type="text/plain; charset=utf-8")
+    binary = services.spill_artifact(b"binary\\x00\\xff\\x80original", media_type="application/octet-stream")
+    corrupt = services.spill_artifact(Path(__file__).with_name("corrupt.png").read_bytes(), media_type="image/png")
+    missing = ArtifactReference("f" * 64, 10, "text/plain")
+    return ToolSuccess("artifact_scene", EmptyOutput("SELECTED_INLINE_SUMMARY", bounds=OutputBounds(reference=text)),
+        OpaqueToolBody({"stdout": text.as_payload(), "stderr": stderr.as_payload(), "binary": binary.as_payload(),
+            "corrupt_png": corrupt.as_payload(), "missing": missing.as_payload(), "metadata": "WHOLE_STRUCTURED_RECORD"}))
 
 def create_plugin(config):
-    return Plugin(tools=(Scene(),))
+    return Plugin(tools=(scene,))
 """
 
 

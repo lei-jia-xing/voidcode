@@ -4,16 +4,15 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, ClassVar
+from typing import Any
 
 from pydantic import Field
 
-from voidcode.sdk.arguments import Arguments
+from voidcode.sdk.arguments import Arguments, ModelArguments
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
-from voidcode.sdk.tools import PydanticTool, TextOutput, ToolDefinition, ToolEffect, ToolFailure, ToolResult, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolEffect, ToolFailure, ToolResult, ToolSuccess, tool
 
 from . import limits
 from .models import TodoPhase, TodoSummary, todo_summary
@@ -64,18 +63,10 @@ class _TodoToolArgs(Arguments):
     content: Any = None
 
 
-class TodoTool(PydanticTool[_TodoToolArgs]):
-    args_model = _TodoToolArgs
-
-    def argument_schema(self) -> dict[str, Any]:
-        return json_wire_object(self.definition.input_schema)
-
-    definition: ClassVar[ToolDefinition] = ToolDefinition(
-        name="todo",
-        icon=Icon(glyph="☑"),
-        description=TODO_DESCRIPTION,
-        manual=TODO_MANUAL,
-        input_schema={
+@tool(
+    args=ModelArguments(
+        _TodoToolArgs,
+        schema={
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": [op.value for op in TodoOp]},
@@ -145,36 +136,39 @@ class TodoTool(PydanticTool[_TodoToolArgs]):
             "required": ["op"],
             "additionalProperties": False,
         },
-        effects=frozenset({ToolEffect.SESSION}),
-        replay_policy="never",
+    ),
+    name="todo",
+    icon=Icon(glyph="☑"),
+    description=TODO_DESCRIPTION,
+    manual=TODO_MANUAL,
+    effects=frozenset({ToolEffect.SESSION}),
+    replay_policy="never",
+)
+def todo_tool(
+    args: _TodoToolArgs,
+    *,
+    context: ToolContext,
+    services: PluginServices,
+) -> ToolResult:
+    context.require_session_id()
+    try:
+        parsed = parse_args(args.model_dump(by_alias=True))
+        change = apply_and_store(parsed, services)
+    except ValueError as exc:
+        message = str(exc)
+        return ToolFailure(tool_name=todo_tool.definition.name, error=message, output=TextOutput(text=message))
+    if isinstance(change, TodoMutationConflict):
+        message = change.message
+        return ToolFailure(tool_name=todo_tool.definition.name, error=message, output=TextOutput(text=message))
+
+    phases = list(change.state.phases)
+    return ToolSuccess(
+        tool_name=todo_tool.definition.name,
+        output=TextOutput(render_phases(phases, parsed.op, original=change.original, format="tool")),
+        body=TodoResultBody(
+            phases=tuple(phases),
+            summary=todo_summary(phases),
+            op=parsed.op,
+            mutated=change.mutated,
+        ),
     )
-
-    def invoke_args(
-        self,
-        args: _TodoToolArgs,
-        *,
-        context: ToolContext,
-        services: PluginServices,
-    ) -> ToolResult:
-        context.require_session_id()
-        try:
-            parsed = parse_args(args.model_dump(by_alias=True))
-            change = apply_and_store(parsed, services)
-        except ValueError as exc:
-            message = str(exc)
-            return ToolFailure(tool_name=self.definition.name, error=message, output=TextOutput(text=message))
-        if isinstance(change, TodoMutationConflict):
-            message = change.message
-            return ToolFailure(tool_name=self.definition.name, error=message, output=TextOutput(text=message))
-
-        phases = list(change.state.phases)
-        return ToolSuccess(
-            tool_name=self.definition.name,
-            output=TextOutput(render_phases(phases, parsed.op, original=change.original, format="tool")),
-            body=TodoResultBody(
-                phases=tuple(phases),
-                summary=todo_summary(phases),
-                op=parsed.op,
-                mutated=change.mutated,
-            ),
-        )

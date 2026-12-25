@@ -196,38 +196,38 @@ def _counter_plugin(source: Path, *, safe: bool = False) -> None:
 import os
 import time
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import ToolDefinition, ToolEffect, ToolFailure, ToolSuccess, TextOutput
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool, ToolEffect, ToolFailure, ToolSuccess, TextOutput
 
-class Counter:
-    definition = ToolDefinition(
+@tool(
         name="counter",
         description="gated read" if {safe!r} else "write once then wait for cancellation",
-        input_schema={{"type": "object", "properties": {{"path": {{"type": "string"}}}}, "required": ["path"], "additionalProperties": False}},
+        args=JsonArguments({{"type": "object", "properties": {{"path": {{"type": "string"}}}}, "required": ["path"], "additionalProperties": False}}),
         effects=frozenset({{ToolEffect.{effects}}}),
         replay_policy="safe" if {safe!r} else "never",
     )
-    def invoke(self, call, *, context, services):
-        target = context.workspace / call.arguments["path"]
-        if {safe!r}:
-            with (context.workspace / "read.invocations").open("a") as stream:
-                stream.write(context.invocation_id + "\\n")
-            (context.workspace / "read.entered").touch()
-            while not (context.workspace / "release").exists():
-                if context.abort_signal.cancelled:
-                    return ToolFailure(call.tool_name, "read cancelled")
-                time.sleep(0.01)
-            return ToolSuccess(call.tool_name, TextOutput(target.read_text()))
-        with target.open("a", encoding="utf-8") as stream:
-            stream.write("effect\\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        (context.workspace / "tool.started").touch()
-        while not context.abort_signal.cancelled:
+def counter(args, *, context, services):
+    target = context.workspace / args["path"]
+    if {safe!r}:
+        with (context.workspace / "read.invocations").open("a") as stream:
+            stream.write(context.invocation_id + "\\n")
+        (context.workspace / "read.entered").touch()
+        while not (context.workspace / "release").exists():
+            if context.abort_signal.cancelled:
+                return ToolFailure("counter", "read cancelled")
             time.sleep(0.01)
-        return ToolFailure(call.tool_name, "cooperatively stopped after the effect")
+        return ToolSuccess("counter", TextOutput(target.read_text()))
+    with target.open("a", encoding="utf-8") as stream:
+        stream.write("effect\\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    (context.workspace / "tool.started").touch()
+    while not context.abort_signal.cancelled:
+        time.sleep(0.01)
+    return ToolFailure("counter", "cooperatively stopped after the effect")
 
 def create_plugin(config):
-    return Plugin(tools=(Counter(),))
+    return Plugin(tools=(counter,))
 """
     (source / "__init__.py").write_text(code, encoding="utf-8")
 

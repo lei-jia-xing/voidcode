@@ -16,32 +16,34 @@ _PLUGIN_SOURCE = '''"""Fixture: one deferred probe tool loaded via tool:// docum
 
 from __future__ import annotations
 
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool
 from voidcode.sdk.plugin import Plugin
-from voidcode.sdk.tools import TextOutput, ToolDefinition, ToolEffect, ToolSuccess
+from voidcode.sdk.tools import TextOutput, ToolEffect, ToolSuccess
 
 
-class _Probe:
-    definition = ToolDefinition(
-        name="probe_tool",
-        description="Probe with a word.",
-        input_schema={
+@tool(
+    name="probe_tool",
+    description="Probe with a word.",
+    args=JsonArguments(
+        {
             "type": "object",
             "properties": {"word": {"type": "string"}},
             "required": ["word"],
             "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.READ}),
-        deferred=True,
-    )
-
-    def invoke(self, call, *, context, services):
-        _ = context, services
-        return ToolSuccess(call.tool_name, TextOutput(f"probe:{call.arguments['word']}"))
+        }
+    ),
+    effects=frozenset({ToolEffect.READ}),
+    deferred=True,
+)
+def _probe(args, *, context, services):
+    _ = context, services
+    return ToolSuccess('probe_tool', TextOutput(f"probe:{args['word']}"))
 
 
 def create_plugin(config=None):
     _ = config
-    return Plugin(tools=(_Probe(),))
+    return Plugin(tools=(_probe,))
 '''
 
 

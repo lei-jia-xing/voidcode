@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Literal
 
 from pydantic import Field
 
@@ -13,12 +13,11 @@ from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.capabilities.plan_queries import ACTIVE_PLAN
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import (
-    CommandDefinition,
     CommandInvocation,
     CommandPresentation,
     CommandResult,
-    PydanticCommand,
     SlashEntry,
+    command,
 )
 from voidcode.sdk.hooks import InvocationFinishedFact
 from voidcode.sdk.provider import ProviderMessage, ProviderTurnResult
@@ -312,83 +311,78 @@ def _distill_handoff(services: PluginServices, evidence: _HandoffEvidence) -> tu
     return _render_model_brief(evidence, cleaned), "model"
 
 
-class HandoffCommand(PydanticCommand[_HandoffArgs]):
-    """``/handoff [goal]``: distill current context, files, and plans into a fresh-session prompt."""
-
-    args_model = _HandoffArgs
-
-    definition: ClassVar[CommandDefinition] = CommandDefinition(
-        name="handoff",
-        description="Distill current goal, modified files, and local plans into a handoff prompt for a fresh session.",
-        effects=frozenset({ToolEffect.READ, ToolEffect.NETWORK}),
-        busy_gate=False,
-        entry=SlashEntry(argument="goal", hint="[next goal]"),
+@command(
+    args=_HandoffArgs,
+    name="handoff",
+    description="Distill current goal, modified files, and local plans into a handoff prompt for a fresh session.",
+    effects=frozenset({ToolEffect.READ, ToolEffect.NETWORK}),
+    busy_gate=False,
+    entry=SlashEntry(argument="goal", hint="[next goal]"),
+)
+def handoff_command(args: _HandoffArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
+    _ = invocation
+    info = services.session_info()
+    records, _reached_end = _read_window(services)
+    modified_files, read_files = _collect_touched_files(services)
+    plans = _collect_plans(services)
+    recent_turns = _render_recent_turns(records)
+    evidence = _HandoffEvidence(
+        source_session_id=info.session_id,
+        turn=info.turn,
+        goal=args.goal.strip(),
+        recent_turns=recent_turns,
+        modified_files=modified_files,
+        read_files=read_files,
+        plans=plans,
     )
-
-    def invoke_args(self, args: _HandoffArgs, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
-        _ = invocation
-        info = services.session_info()
-        records, _reached_end = _read_window(services)
-        modified_files, read_files = _collect_touched_files(services)
-        plans = _collect_plans(services)
-        recent_turns = _render_recent_turns(records)
-        evidence = _HandoffEvidence(
-            source_session_id=info.session_id,
-            turn=info.turn,
-            goal=args.goal.strip(),
-            recent_turns=recent_turns,
-            modified_files=modified_files,
-            read_files=read_files,
-            plans=plans,
-        )
-        if evidence.is_empty:
-            return CommandResult(
-                status="ok",
-                output="Nothing to hand off yet: this session has no conversation history, plans, or goal.",
-                data={
-                    "empty": True,
-                    "source_session_id": info.session_id,
-                    "summary_source": "none",
-                    "handoff_prompt": "",
-                    "modified_files": [],
-                    "read_files": [],
-                    "plans": [],
-                },
-            )
-
-        try:
-            brief, summary_source = _distill_handoff(services, evidence)
-        except (ModelQueryError, ValueError) as exc:
-            return CommandResult(status="error", error=f"handoff failed: {exc}")
-
-        actions = (
-            ViewAction(label="New session with draft", kind="new_session", arguments={"draft": brief}),
-            ViewAction(label="New session & send now", kind="new_session", arguments={"draft": brief, "submit": True}),
-            ViewAction(label="Load into current composer", kind="seed_draft", arguments={"draft": brief}),
-        )
-        preview_note = (
-            f"*Source: `{info.session_id[:8]}` · turn {info.turn} · {summary_source} summary"
-            f" · {len(modified_files)} modified file(s) · {len(plans)} plan(s)*"
-        )
-        presentation = CommandPresentation(
-            title="Session Handoff",
-            view_type="markdown",
-            data={
-                "content": f"{preview_note}\n\n{brief}",
-                "actions": [action.as_payload() for action in actions],
-            },
-        )
+    if evidence.is_empty:
         return CommandResult(
             status="ok",
-            output=brief,
+            output="Nothing to hand off yet: this session has no conversation history, plans, or goal.",
             data={
-                "empty": False,
+                "empty": True,
                 "source_session_id": info.session_id,
-                "summary_source": summary_source,
-                "handoff_prompt": brief,
-                "modified_files": list(modified_files),
-                "read_files": list(read_files),
-                "plans": [{"uri": p.uri, "title": p.title} for p in plans],
+                "summary_source": "none",
+                "handoff_prompt": "",
+                "modified_files": [],
+                "read_files": [],
+                "plans": [],
             },
-            presentation=presentation,
         )
+
+    try:
+        brief, summary_source = _distill_handoff(services, evidence)
+    except (ModelQueryError, ValueError) as exc:
+        return CommandResult(status="error", error=f"handoff failed: {exc}")
+
+    actions = (
+        ViewAction(label="New session with draft", kind="new_session", arguments={"draft": brief}),
+        ViewAction(label="New session & send now", kind="new_session", arguments={"draft": brief, "submit": True}),
+        ViewAction(label="Load into current composer", kind="seed_draft", arguments={"draft": brief}),
+    )
+    preview_note = (
+        f"*Source: `{info.session_id[:8]}` · turn {info.turn} · {summary_source} summary"
+        f" · {len(modified_files)} modified file(s) · {len(plans)} plan(s)*"
+    )
+    presentation = CommandPresentation(
+        title="Session Handoff",
+        view_type="markdown",
+        data={
+            "content": f"{preview_note}\n\n{brief}",
+            "actions": [action.as_payload() for action in actions],
+        },
+    )
+    return CommandResult(
+        status="ok",
+        output=brief,
+        data={
+            "empty": False,
+            "source_session_id": info.session_id,
+            "summary_source": summary_source,
+            "handoff_prompt": brief,
+            "modified_files": list(modified_files),
+            "read_files": list(read_files),
+            "plans": [{"uri": p.uri, "title": p.title} for p in plans],
+        },
+        presentation=presentation,
+    )

@@ -53,8 +53,10 @@ from tests.fixtures.core_factory import governance_host, tool_snapshot
 
 from hashlib import sha256
 
-from voidcode.plugins.mcp.remote_tools import McpRemoteTool
+from voidcode.plugins.mcp.remote_tools import mcp_remote_tool
 from voidcode.plugins.mcp.types import McpToolCallResult, McpToolDescriptor
+from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.tools import tool
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import (
     Change,
@@ -66,7 +68,6 @@ from voidcode.sdk.tools import (
     TablePart,
     TextOutput,
     TextPart,
-    ToolDefinition,
     ToolEffect,
     ToolSuccess,
 )
@@ -83,49 +84,49 @@ class _Manager:
 
 def _remote_tool():
     descriptor = McpToolDescriptor(server_name="server", tool_name="remote", description="", input_schema={"type": "object"})
-    return McpRemoteTool(manager=_Manager(), descriptor=descriptor, name="mcp_remote")
+    return mcp_remote_tool(manager=_Manager(), descriptor=descriptor, name="mcp_remote")
 
 
-class _Shapes:
-    definition = ToolDefinition(
-        name="shape_probe",
-        description="Return the result shape named by action.",
-        input_schema={
+@tool(
+    name="shape_probe",
+    description="Return the result shape named by action.",
+    args=JsonArguments(
+        {
             "type": "object",
             "properties": {"action": {"enum": ["web", "text"]}},
             "required": ["action"],
             "additionalProperties": False,
-        },
-        effects=frozenset({ToolEffect.READ}),
-    )
-
-    def invoke(self, call, *, context, services):
-        action = str(call.arguments["action"])
-        reference = services.spill_artifact(b"typed body", media_type="text/plain; charset=utf-8")
-        coverage = (ReadObservation("note.txt", sha256(b"note").hexdigest(), (1,), 1, True, False),)
-        changes = (Change("note.txt", "update"),)
-        if action == "web":
-            output = EmptyOutput(
-                "Fetched https://example.test/",
-                bounds=OutputBounds(reference=reference, source="https://example.test/"),
-            )
-            body = OpaqueToolBody({"url": "https://example.test/", "bytes": 10})
-        else:
-            output = TextOutput(
-                "plain text result",
-                presentation="text presentation",
-                bounds=OutputBounds(reference=reference),
-            )
-            body = OpaqueToolBody({"kind": "text"})
-        return ToolSuccess(
-            call.tool_name,
-            output,
-            body,
-            coverage,
-            changes,
-            steering_context=f"steer-{action}",
-            result_reference=reference,
+        }
+    ),
+    effects=frozenset({ToolEffect.READ}),
+)
+def _shapes(args, *, context, services):
+    action = str(args["action"])
+    reference = services.spill_artifact(b"typed body", media_type="text/plain; charset=utf-8")
+    coverage = (ReadObservation("note.txt", sha256(b"note").hexdigest(), (1,), 1, True, False),)
+    changes = (Change("note.txt", "update"),)
+    if action == "web":
+        output = EmptyOutput(
+            "Fetched https://example.test/",
+            bounds=OutputBounds(reference=reference, source="https://example.test/"),
         )
+        body = OpaqueToolBody({"url": "https://example.test/", "bytes": 10})
+    else:
+        output = TextOutput(
+            "plain text result",
+            presentation="text presentation",
+            bounds=OutputBounds(reference=reference),
+        )
+        body = OpaqueToolBody({"kind": "text"})
+    return ToolSuccess(
+        'shape_probe',
+        output,
+        body,
+        coverage,
+        changes,
+        steering_context=f"steer-{action}",
+        result_reference=reference,
+    )
 
 
 def _post(outcome, context, services):
@@ -136,7 +137,7 @@ def _post(outcome, context, services):
 def create_plugin(config=None):
     _ = config
     return Plugin(
-        tools=(_remote_tool(), _Shapes()),
+        tools=(_remote_tool(), _shapes),
         post_tool=_post,
         post_tool_match=("*",),
     )

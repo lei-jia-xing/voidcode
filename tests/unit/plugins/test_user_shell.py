@@ -17,10 +17,10 @@ from voidcode.plugins.user_shell.user_shell import (
     PREVIEW_BYTES,
     ShellErrorCode,
 )
-from voidcode.plugins.user_shell.user_shell_plugin import ShellCommand
+from voidcode.plugins.user_shell.user_shell_plugin import shell_command
 from voidcode.sdk.commands import CommandInvocation, PrefixEntry
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.json_values import canonical_json_size
+from voidcode.sdk.json_values import canonical_json_size, json_wire_object
 from voidcode.sdk.services import (
     ArtifactPage,
     ArtifactReference,
@@ -152,7 +152,7 @@ def _invoke(
         logical_turn="turn",
         abort_signal=abort,  # type: ignore[arg-type]
     )
-    return ShellCommand().invoke(CommandInvocation(context=context, name="shell", arguments=arguments), services)
+    return shell_command.invoke(CommandInvocation(context=context, name="shell", arguments=arguments), services)
 
 
 def _sha(value: str | bytes) -> str:
@@ -168,13 +168,13 @@ def _event(services: ProcessServices) -> Mapping[str, object]:
 
 
 def test_definition_declares_execute_timeout_and_cancellation_opt_in() -> None:
-    definition = ShellCommand.definition
+    definition = shell_command.definition
 
     assert definition.effects == frozenset({ToolEffect.EXECUTE})
     assert definition.busy_gate is False
     assert definition.entry == PrefixEntry("!", "command", "Shell", dialect="cmd" if os.name == "nt" else "posix")
     assert definition.preserve_cancelled_result is True
-    schema = ShellCommand.args_model.model_json_schema()
+    schema = json_wire_object(shell_command.definition.argument_schema)
     assert schema["properties"]["timeout"]["maximum"] == 600
     assert schema["properties"]["timeout"]["default"] == DEFAULT_TIMEOUT_SECONDS
 
