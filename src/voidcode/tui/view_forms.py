@@ -13,6 +13,7 @@ from voidcode.sdk._ask_models import (
     AskMultiSelect,
     AskRequest,
 )
+from voidcode.sdk._ask_validation import AskValidationError, validate_ask_answer
 from voidcode.sdk.views import FormField, FormViewData, parse_view_data, validate_form_submission
 
 from .composer_text import (
@@ -27,7 +28,7 @@ from .composer_text import (
 )
 from .keys import Key
 from .styles import Styles, resolve_component
-from .term import cell_len, clamp_row, escape_terminal_controls
+from .term import cell_len, clamp_row, escape_terminal_controls, render_lines
 from .view_outcomes import AskAnswered, AskCancelled, AskValue, FormValue, OverlayActionSelected, OverlayCancelled
 from .view_overlays import frame_overlay_panel, scroll_offset_for_key
 from .view_renderers import _styles_arg, render_static_view
@@ -499,23 +500,18 @@ class InteractiveAsk:
         return None
 
     def _submit(self) -> AskAnswered | None:
-        for q in self.questions:
-            if isinstance(q, AskMultiSelect):
-                chosen = self._selections(q.name)
-                if q.required and not chosen:
-                    self.validation_error = f"'{q.label}' requires at least 1 selection"
-                    return None
-                if len(chosen) < q.min_selections:
-                    self.validation_error = f"'{q.label}' requires at least {q.min_selections} selections"
-                    return None
-                if q.max_selections is not None and len(chosen) > q.max_selections:
-                    self.validation_error = f"'{q.label}' allows at most {q.max_selections} selections"
-                    return None
-            else:
-                val = self.values.get(q.name)
-                if q.required and (val is None or val == ""):
-                    self.validation_error = f"'{q.label}' is required"
-                    return None
+        # Validate the same raw draft the Core will validate. Do not replace it
+        # with normalized numeric values: the Core remains authoritative.
+        try:
+            validate_ask_answer(self.request, self.values)
+        except AskValidationError as exc:
+            self.validation_error = exc.reason
+            self.active_index = next((i for i, q in enumerate(self.questions) if q.name == exc.field), self.active_index)
+            return None
+        except ValueError:
+            # E.g. a numeric input too large for the runtime's integer parser.
+            self.validation_error = "Answer could not be validated. Check the supplied values."
+            return None
         return AskAnswered(request_id=self.request_id, values=self.values)
 
     def _time_limit(self) -> str | None:
@@ -662,7 +658,11 @@ class InteractiveAsk:
             hints.append("←/→ Home/End edit")
             if current.field_type == "multiline":
                 hints.append("↑/↓ line · Enter newline")
-        errors = _wrap_display_line(self.validation_error, body_width)[0] if self.validation_error else []
+        errors = (
+            [Text.from_ansi(row).plain for row in render_lines(Text(escape_terminal_controls(self.validation_error)), body_width)]
+            if self.validation_error
+            else []
+        )
         header: list[str] = []
         if (time_limit := self._time_limit()) is not None:
             header.append(time_limit)

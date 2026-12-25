@@ -123,3 +123,43 @@ def test_ask_answer_editors_keep_unicode_carets_and_missing_values_distinct() ->
     answer = ask.handle_key(Key("ctrl+s"))
     assert isinstance(answer, AskAnswered)
     assert answer.values == {"explanation": "x\nfirst\nsecond\n你"}
+
+
+def test_ask_validation_reuses_core_contract_and_preserves_the_raw_draft() -> None:
+    from voidcode.sdk._ask_models import AskMultiSelect, AskRequest
+    from voidcode.sdk._ask_validation import validate_ask_answer
+    from voidcode.tui.view_forms import InteractiveAsk
+    from voidcode.tui.view_outcomes import AskAnswered
+
+    request = AskRequest(
+        request_id="req-1",
+        session_id="s1",
+        revision_id="rev-1",
+        owner="ask",
+        title="Clarify",
+        questions=(
+            FormField(name="count", label="Count", field_type="integer"),
+            AskMultiSelect(
+                name="optional",
+                label="Optional choices",
+                options=(ChoiceOption("a", "A"), ChoiceOption("b", "B")),
+                required=False,
+                min_selections=2,
+            ),
+        ),
+        context=(),
+        media=(),
+        timeout_ms=None,
+    )
+    ask = InteractiveAsk(request)
+    ask.handle_key(Key("paste", text=" "))
+    ask.handle_key(Key("tab"))
+    assert ask.handle_key(Key("ctrl+s")) is None
+    assert ask.active_index == 0 and "required" in (ask.validation_error or "")
+    ask.handle_key(Key("paste", text="42 "))
+    answer = ask.handle_key(Key("ctrl+s"))
+    assert isinstance(answer, AskAnswered)
+    assert answer.values["count"] == " 42 "  # UI doesn't trim/coerce numeric input.
+    # Optional empty multiselect is omitted by Core even if its nonempty
+    # selection min is two; the UI must no longer reject what Core accepts.
+    assert validate_ask_answer(request, answer.values) == {"count": 42}
