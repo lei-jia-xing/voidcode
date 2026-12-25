@@ -401,6 +401,8 @@ class CoreLifecycle:
         self.ensure_open()
         if session_id is None:
             session_id = uuid4().hex
+        else:
+            validated_session_id(session_id)
         for _attempt in range(3):
             recorded = self.store.workspace_current(str(self.workspace)) or self.revision_id
             try:

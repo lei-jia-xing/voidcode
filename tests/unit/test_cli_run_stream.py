@@ -14,10 +14,11 @@ from tests.fixtures.cli import run_cli
 from tests.fixtures.core_factory import bundled_plugin_config, loopback_server
 from tests.provider_loopback import openai_response
 from voidcode import cli
+from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
 from voidcode.core.engine import CoreResult
 from voidcode.core.storage._values import SessionStatus
-from voidcode.core.storage.store import StoredEvent, UnknownSession
+from voidcode.core.storage.store import SqliteStore, StoredEvent, UnknownSession
 
 
 def _write_loopback_config(workspace: Path, port: int) -> None:
@@ -240,3 +241,74 @@ def test_run_stream_jsonl_preserves_terminal_exit_codes(
     assert lines[0]["type"] == "core.user_message"
     assert lines[1]["type"] == "run_result"
     assert lines[1]["result"]["status"] == run_status.value
+
+
+@pytest.mark.parametrize("mode", ["text", "json", "jsonl"])
+def test_real_named_session_creation_and_continuation_in_every_output_mode(tmp_path: Path, mode: str) -> None:
+    workspace, other, state = tmp_path / "workspace", tmp_path / "other", tmp_path / "state"
+    workspace.mkdir()
+    other.mkdir()
+    replies = [openai_response(message={"role": "assistant", "content": response}, finish="stop") for response in ("FIRST-OK", "SECOND-OK")]
+    with loopback_server(replies) as server:
+        _write_loopback_config(workspace, server.server_port)
+        command = [
+            sys.executable,
+            "-m",
+            "voidcode",
+            "-C",
+            str(workspace),
+            "--state-dir",
+            str(state),
+            "--text" if mode == "text" else "--json",
+            "run",
+        ]
+        if mode == "jsonl":
+            command.append("--stream-jsonl")
+
+        def run(session_id: str, prompt: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([*command, prompt, "--session", session_id], input="", capture_output=True, text=True, timeout=30)
+
+        first = run("named-session", "named first")
+        assert first.returncode == 0, (first.stdout, first.stderr)
+        assert "FIRST-OK" in first.stdout
+        second = run("named-session", "named second")
+        assert second.returncode == 0, (second.stdout, second.stderr)
+        assert "SECOND-OK" in second.stdout
+        assert len(server.requests) == 2
+        messages = server.requests[1]["messages"]
+        assert isinstance(messages, list)
+        assert [message["content"] for message in messages if message["role"] == "user"] == ["named first", "named second"]
+        if mode == "jsonl":
+            event_batches = [[json.loads(line) for line in result.stdout.splitlines()] for result in (first, second)]
+            assert all(batch[-1]["result"]["session_id"] == "named-session" for batch in event_batches)
+            assert all(sum(event["type"] == "core.user_message" for event in batch[:-1]) == 1 for batch in event_batches)
+            assert event_batches[1][0]["sequence"] > event_batches[0][-2]["sequence"]
+        with open_core(workspace, state_dir=state) as core:
+            core.store.record_workspace_revision(str(other), core.revision_id)
+            core.store.create_session("foreign-session", str(other), core.revision_id)
+        foreign = run("foreign-session", "must not send")
+        assert foreign.returncode != 0
+        assert "workspace" in foreign.stdout + foreign.stderr
+        for invalid_id in ("invalid/session", "x" * 129):
+            invalid = run(invalid_id, "must not send")
+            assert invalid.returncode != 0
+        assert len(server.requests) == 2
+
+    with SqliteStore(state / "voidcode.db") as store:
+        assert store.session_row("named-session").turn == 2
+        assert store.session_row("foreign-session").turn == 0
+        assert [row.session_id for row in store.session_rows(str(workspace), limit=100)] == ["named-session"]
+
+
+def test_core_create_session_uses_shared_identifier_admission_before_any_row(tmp_path: Path) -> None:
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    workspace.mkdir()
+    (workspace / "voidcode.toml").write_text(dumps_toml({"plugins": bundled_plugin_config()}))
+    with open_core(workspace, state_dir=state) as core:
+        for invalid_id in ("", "invalid/session", "bad\0session", "x" * 129):
+            with pytest.raises(ValueError):
+                core.create_session(invalid_id)
+            with pytest.raises(ValueError):
+                core.run("not admitted", session_id=invalid_id)
+        assert core.store.session_rows(str(workspace), limit=100) == ()
+        assert core.create_session("valid-user_named%id").session_id == "valid-user_named%id"

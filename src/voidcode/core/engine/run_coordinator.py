@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from typing import Literal
 from uuid import uuid4
 
+from ...sdk._client_common import validated_session_id
 from ...sdk._client_run_models import (
     CLIENT_PROMPT_MAX_BYTES,
     ResumeSpec,
@@ -136,9 +137,8 @@ class RunCoordinator:
             raise ValueError("inherited root action id must be nonempty text without NUL")
         if _root_id is not None and root_action_budget is not None:
             raise ValueError("a child cannot assign a new root action budget")
-        if session_id is not None and (not isinstance(session_id, str) or not session_id or len(session_id) > 128 or "\0" in session_id):
-            raise ValueError("session_id must be nonempty text within 128 characters without NUL")
         if session_id is not None:
+            validated_session_id(session_id)
             try:
                 active_sess = self._host.store.session(session_id)
                 if active_sess.status in (SessionStatus.RUNNING, SessionStatus.WAITING):
