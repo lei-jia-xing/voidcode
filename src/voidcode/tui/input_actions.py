@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from voidcode.sdk._client_protocol import ClientCapability
 from voidcode.sdk._client_run_models import MAX_PROMPT_BYTES, MAX_PROMPT_CHARS
 from voidcode.sdk.provider import ImageAttachment
 
@@ -201,6 +202,17 @@ class InputRouter:
             if len(app.state.pending_images) and not line:
                 app.status_line = "Attached images are not sent alone — write a prompt; images kept"
                 return
+            if line and not line.startswith("/") and prefix_match is None and not draft.startswith(SHELL_ESCAPE_PREFIX):
+                if app.state.model_switch_in_flight:
+                    app.status_line = "Model switch in progress · draft kept"
+                    return
+                if app.terminal.is_tty and app.state.upgrade is None and app.client.capabilities.supports(ClientCapability.MODEL_SWITCH):
+                    app.status_line = "Checking model readiness · draft kept"
+                    app._streams.refresh_health_async()
+                    return
+                if app.model_missing:
+                    app._commands.show_model_setup()
+                    return
             if line and not line.startswith("/"):
                 nchars = len(line)
                 nbytes = len(line.encode("utf-8"))

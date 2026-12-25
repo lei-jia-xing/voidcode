@@ -122,6 +122,7 @@ def test_catalog_ensure_runs_only_when_a_slash_token_exists(monkeypatch: Any) ->
         "/effort",
         "/export",
         "/hotkeys",
+        "/login",
         "/model",
         "/new",
         "/palette",

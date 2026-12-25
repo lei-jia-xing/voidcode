@@ -302,7 +302,11 @@ def _handle_model_choices_loaded(app: CoreTuiApp, frame: ModelChoicesLoadedEvent
     if frame.error is not None:
         rows.extend(prefixed_rows("Cannot load model catalog:", frame.error, app.styles, slot="error"))
     else:
-        rows.append(app.styles.fg("warning", "No shipped models for configured providers. Use /model <provider/model> for a custom model."))
+        rows.append(
+            app.styles.fg(
+                "warning", "No models available. Use /login to sign in, then /model; use /model <provider/model> for a configured custom endpoint."
+            )
+        )
     app.state.overlays.clear_active()
     app._present_queued_confirmation()
 

@@ -242,6 +242,19 @@ class CoreTuiApp:
             self.status_line = ""
 
     @property
+    def model_missing(self) -> bool:
+        """An absent default is not proof of absence of a session model override."""
+        health = self.state.upgrade
+        return (
+            health is not None
+            and not health.fenced
+            and health.model is not None
+            and health.model.raw is None
+            and not self.state.working.run_active
+            and self.client.model_missing_for(self.state.session_id) is True
+        )
+
+    @property
     def _generation(self) -> int:
         """Session epoch, owned by the follower (read-only here)."""
         return self._follower.epoch

@@ -582,7 +582,10 @@ def render_frame(app: CoreTuiApp) -> None:
     snap = app.begin_render_frame(width=width)
     context = render_statusline_row(snap.statusline, width=width, styles=app.styles)
     context_row = (context,) if context else ()
-    notice = app.styles.fg("dim", app.status_line) if app.status_line else ""
+    notice_text = app.status_line
+    if not notice_text and app.model_missing and app.active_overlay is None and app.pending_approval is None:
+        notice_text = "No model selected · /model to choose · /login to sign in"
+    notice = app.styles.fg("dim", notice_text) if notice_text else ""
     notice_rows = tuple(wrap_row(notice, width, color_system=app.terminal.color_system)) if notice else ()
     show_quit_hint = snap.quit_hint_active and "ctrl+c again to exit" not in app.status_line.lower()
     quit_hint = app.styles.fg("dim", "Press Ctrl+C again to exit") if show_quit_hint else ""
