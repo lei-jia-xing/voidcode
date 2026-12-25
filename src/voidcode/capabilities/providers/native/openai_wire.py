@@ -95,7 +95,6 @@ def api_error_payload(exc: OpenAIAPIError) -> dict[str, object]:
         if url.port is not None:
             authority = f"{authority}:{url.port}"
         timeout = isinstance(exc, OpenAIAPITimeoutError)
-        phase, action = "connect", "connecting to"
         if timeout:
             phases = (
                 (httpx2.ConnectTimeout, "connect", "connecting to"),
@@ -104,14 +103,17 @@ def api_error_payload(exc: OpenAIAPIError) -> dict[str, object]:
                 (httpx2.PoolTimeout, "pool", "waiting for a connection to"),
             )
             phase, action = next(((key, verb) for kind, key, verb in phases if isinstance(exc.__cause__, kind)), ("", "contacting"))
-        settings = exc.request.extensions.get("timeout")
-        limit = settings.get(phase) if isinstance(settings, Mapping) else None
-        if timeout:
+            settings = exc.request.extensions.get("timeout")
+            limit = settings.get(phase) if isinstance(settings, Mapping) else None
             budget = f" ({limit:g}s)" if type(limit) in (int, float) else ""
             message = f"Timed out{budget} {action} {authority}. Check server responsiveness and the provider timeout_seconds setting."
+        elif isinstance(exc.__cause__, httpx2.ConnectError):
+            message = f"Could not connect to {authority}. Check that the server is listening and the provider base_url and proxy are correct."
         else:
-            budget = f" (connect timeout: {limit:g}s)" if type(limit) in (int, float) else ""
-            message = f"Could not connect to {authority}{budget}. Check that the server is listening and the provider base_url and proxy are correct."
+            # SDK connection errors also wrap failures after the request was
+            # sent, including protocol errors and disconnects. Do not imply
+            # that no connection was established or that a timeout expired.
+            message = f"Transport failed while contacting {authority}. Check the server and proxy logs for interrupted connections or HTTP errors."
         # No full URL, raw SDK exception text, header or response body crosses this boundary.
         return {"message": message, "network_failure": True, "exception_type": type(exc).__name__}
     payload: dict[str, object] = {}
