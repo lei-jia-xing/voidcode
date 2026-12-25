@@ -345,7 +345,8 @@ class CoreLifecycle:
     def cancel(self, reason: str = "user cancellation", *, cause: StopCause = "user_stop") -> None:
         self._abort.set_cancelled(True, reason=reason, stop_cause=cause)
         for session_id in self._cancellations.session_ids():
-            self.store.cancel_pending_continuations(session_id, "core")
+            if self.store.cancel_pending_continuations(session_id, "core"):
+                self.notify_commit()
         self._cancellations.signal_all(reason=reason, cause=cause)
         self._delegation.notify_child_state_changed()
 

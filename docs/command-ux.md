@@ -61,8 +61,8 @@ Do not replace the catalog with a client-side list of plugin command names.
 
 The client-owned routes include `/session [id]`, `/new`, `/rewind [turn|last]`, `/model
 [provider/model]`, `/effort [level|off]`, `/permissions`, `/theme [name]`,
-`/palette`, `/edit [path]`, `/hotkeys`, `/trace`, `/thinking [on|off|toggle]`, `/copy`, `/export [md|markdown|jsonl] [path]`, and `/quit`.
-Use `/session archive [id]` to archive a settled branch, `/session unarchive [id]` to restore it, and `/session prune-plan [id]` to inspect pruning blockers. `/session --include-archived` includes archived branches in the picker. Multi-argument completion offers root session IDs (filtered by archive status) for `/session archive|unarchive|prune-plan <id>` and workspace paths for `/export <fmt> <path>` and `/edit <path>`.
+`/palette`, `/edit [path]`, `/hotkeys`, `/trace`, `/thinking [on|off|toggle]`, `/copy`, `/export [md|markdown|jsonl] [path]`, and `/quit`. The reasoning-effort picker and completion use the admitted model's declared levels; `off` is available only when a known ladder includes it. When the ladder is unknown, an explicit named effort can still be set for a custom model.
+An in-process session switch keeps each session's unsent editor draft, caret, recoverable edits, and pending image attachments separate; returning restores them. Drafts not submitted to the model are not persisted across process exit. Session references accept a full ID, an unambiguous ID prefix, or `latest` (most recently updated eligible root conversation, not a delegated child); ambiguous prefixes fail without changing the current session. Explicit delegated child IDs and unique prefixes are still usable for inspection. Use `/session archive [id]` to archive a settled branch, `/session unarchive [id]` to restore it, and `/session prune-plan [id]` to inspect pruning blockers. `/session --include-archived` includes archived branches in the picker. Multi-argument completion offers root session IDs (filtered by archive status) for `/session archive|unarchive|prune-plan <id>` and workspace paths for `/export <fmt> <path>` and `/edit <path>`.
 
 Bare
 `/rewind` lists committed user turns and forks back before the selected prompt into a new idle session (restoring that prompt and its attachments into the composer while keeping the original branch, its subagents, processes, and worktrees intact): Core reconstructs and `prepare_fork`-transforms root session plugin states from immutable `session_state_history`, drops pre-rewind `subagents` ownership so old child sessions stay isolated/read-only on the source branch, surfaces any post-cut `execute`/`network` irreversible effects, and shows a read-only reminder if the source branch still has active subagents or background processes. When state adjustments, active source-branch work, irreversible effects, or `snapshots`-tracked workspace files exist past the cut, `/rewind` previews them so the user can either undo parent-tracked workspace files safely (subagent writes stay outside tracked snapshots) or leave disk untouched; `/rewind <turn>` or `/rewind last` jumps directly to preview/fork, and CLI `voidcode session rewind --plan` previews effects as JSON without forking. Bare
@@ -73,12 +73,16 @@ truncation-recovery overlay over `session.trace`, `/copy` browses and copies
 code blocks, diffs, or replies to OSC 52 clipboard, and `/export` writes the
 committed transcript as Markdown or JSONL without overwriting existing files. Artifact browsing stays on `Ctrl+O` (paging newest-first across session tool artifacts with `Tab`/`Shift+Tab`); reasoning expansion toggles on `Ctrl+T` (with `/thinking` opening the full scrollable session reasoning trace); image attachment uses
 `Alt+I`/`Alt+V`, with `Alt+R` removing the last pending image, `Alt+P` opening the command palette, `Ctrl+G` editing the composer draft in `$VISUAL`/`$EDITOR`, `Alt+Up` recalling a queued text follow-up (follow-ups with images or an explicit step limit stay queued), and `Alt+L` opening a live plugin view (customizable via
-`[tui.keys]`). `Ctrl+C` clears idle input; `Up` recovers it without submitting. `Ctrl+-` (or `Ctrl+_` on legacy terminals) undoes draft edits; `Ctrl+Y` redoes. Neither changes the session or workspace. `Esc` cancels active work. Live plugin views continue to refresh
+`[tui.keys]`). `Ctrl+C` clears idle input; `Up` recovers it without submitting. `Ctrl+-` (or `Ctrl+_` on legacy terminals) undoes draft edits; `Ctrl+Y` redoes. Neither changes the session or workspace. `Esc` cancels active work. Any cancelled queued follow-ups have durable not-sent receipts and their text stays in prompt history. With an empty composer, `Alt+Up` recalls the most recent available cancelled follow-up, including its verified retained image bytes; it is not sent until Enter. Explicit step-capped items need to be resubmitted with their original limit. Live plugin views continue to refresh
 through admitted activity; they do not need an explicit `/views` request.
 
 ### First-run model setup
 
 An unset local model shows /model and /login in the composer. Enter on a draft opens setup, not a failed model turn: choose an existing credential's model or explicitly sign in first. Esc keeps the draft. /login opens the provider picker; /login provider [--api-key|--no-browser] uses the existing CLI credential flow in a suspended terminal. Credentials are not composer input. A successful login does not send any prompt or implicitly replace an admitted model: choose /model to adopt it, or /reload to retain the current model.
+
+### Getting help and correcting commands
+
+Use /help followed by the public command name (for example /help model or /help goal set). Tab completes help topics from the current slash catalog. Canonical plugin IDs remain accepted for detailed help. Commands with no arguments reject extra text; malformed command arguments remain editable rather than being dispatched. Declared command schemas remain authoritative.
 
 ## Completion acceptance
 
@@ -101,14 +105,23 @@ An unset local model shows /model and /login in the composer. Enter on a draft o
   Paths are always relative to the server workspace (the local client queries
   the same contract), never to the client process. A disabled files plugin or
   malformed answer is named in the transcript; the TUI never falls back to
-  reading its own file system.
+  reading its own file system. Selecting a path with spaces or other delimiters
+  inserts a quoted literal; a selected directory keeps the caret inside the
+  closing quote so its children can be completed immediately. The same
+  literal-path insertion works for `/export` and `/edit`, while shell prefixes
+  retain dialect-specific quoting. Absolute or home-relative literal paths
+  stay as typed; workspace suggestions are not offered for them, and local
+  command targets can still be entered manually. Explicit `@/path` continues
+  to refer to the workspace root.
 - Recursion is explicit: a `**` path segment (`@src/**`, `@src/**/frag`, or
   `@**/frag`) searches up to six directory levels below the named base; no
   marker keeps the existing one-directory prefix behavior. Prefix hits always
   win; when prefix matching returns nothing, one fuzzy pass over the path below
   the requested directory fills the popup (so `@**/srm` can find
   `src/deep/main.py`). Both modes keep the 50-candidate and workspace-symlink
-  bounds.
+  bounds. The popup shows when no matching existing path was found or the
+  result list was limited by its bounds; @ lookups surface the recursive
+  marker without adding transcript rows or preventing literal submission.
 - Catalog refresh removes disabled capabilities; pending actions retain their
   displayed revision and never silently retry under another revision.
 

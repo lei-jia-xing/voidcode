@@ -184,38 +184,65 @@ def edit_in_external_editor(app: CoreTuiApp, target: str = "") -> None:
         app.terminal.commit_rows([app.styles.fg("error", "External editor command is empty.")])
         return
 
+    temp_dir: Path | None = None
     temp_path: Path | None = None
-    if target:
-        candidate = Path(target).expanduser()
-        if not candidate.is_absolute():
-            base = Path(app._workspace_dir) if app._workspace_dir is not None else Path.cwd()
-            candidate = base / candidate
-        edit_file_path = candidate.resolve()
-    else:
-        fd, raw_path = tempfile.mkstemp(prefix="voidcode-draft-", suffix=".md")
-        temp_path = Path(raw_path)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(app.composer.value)
-        edit_file_path = temp_path
-
+    keep_edited_file = False
     try:
+        if target:
+            candidate = Path(target).expanduser()
+            if not candidate.is_absolute():
+                base = Path(app._workspace_dir) if app._workspace_dir is not None else Path.cwd()
+                candidate = base / candidate
+            edit_file_path = candidate.resolve()
+        else:
+            # A private directory also keeps editor-created backups (or atomic
+            # replacements with a different file mode) out of public temp paths.
+            temp_dir = Path(tempfile.mkdtemp(prefix="voidcode-draft-"))
+            fd, raw_path = tempfile.mkstemp(dir=temp_dir, prefix="draft-", suffix=".md")
+            temp_path = Path(raw_path)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(app.composer.value)
+            edit_file_path = temp_path
+
         with app._terminal_read_lock, app.terminal.suspend_for_child():
             completed = subprocess.run([*argv, str(edit_file_path)], check=False)
         if completed.returncode != 0:
-            app.status_line = f"Editor exited with code {completed.returncode}"
+            suffix = " · draft kept" if temp_path is not None else ""
+            app.status_line = f"Editor exited with code {completed.returncode}{suffix}"
             return
         if temp_path is not None:
-            updated = temp_path.read_text(encoding="utf-8")
-            app.composer.set_text(updated)
-            app._sync_input_completion()
-            app.status_line = f"Draft updated from {argv[0]} ({len(updated)} chars)"
+            try:
+                updated = temp_path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                keep_edited_file = True
+                app.terminal.commit_rows(
+                    [
+                        app.styles.fg("error", "Editor result is not UTF-8 · original draft kept"),
+                        app.styles.fg("dim", f"Edited file retained at {_safe(str(temp_path))}; save it as UTF-8 to recover."),
+                    ]
+                )
+                return
+            except FileNotFoundError:
+                app.terminal.commit_rows([app.styles.fg("error", "Editor removed the draft file · original draft kept")])
+                return
+            except OSError as exc:
+                keep_edited_file = True
+                app.terminal.commit_rows(
+                    [
+                        app.styles.fg("error", f"Cannot read edited draft: {_safe(exc)} · original draft kept"),
+                        app.styles.fg("dim", f"Recovery directory retained at {_safe(str(temp_dir))}."),
+                    ]
+                )
+                return
+            if app.composer.replace_draft_as_edit(updated):
+                app._sync_input_completion()
+                app.status_line = f"Draft updated from {_safe(argv[0])} ({len(updated)} chars) · undo available"
+            else:
+                app.status_line = "Draft unchanged"
         else:
             app.status_line = f"Closed {argv[0]} on {_safe(str(edit_file_path))}"
     except OSError as exc:
         app.terminal.commit_rows([app.styles.fg("error", f"Failed to launch editor {_safe(argv[0])}: {_safe(exc)}")])
     finally:
-        if temp_path is not None:
-            try:
-                temp_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        if temp_dir is not None and not keep_edited_file:
+            shutil.rmtree(temp_dir, ignore_errors=True)

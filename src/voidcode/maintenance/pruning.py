@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from contextlib import ExitStack
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from ..core.local_store import LOCAL_DIRECTORY, delete_session_local_dir
+from ..core.local_store import LOCAL_DIRECTORY, prepare_session_local_cleanup
 from ..core.state_lock import state_directory_lease
 from ..core.storage import DATABASE_FILENAME
 from ..core.storage._database import atomic_transaction
@@ -36,6 +37,7 @@ class PruneReceipt:
     session_count: int
     event_count: int
     event_payload_bytes: int
+    scratch_cleanup_warning: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,32 +66,52 @@ _MEMBERS = "SELECT session_id FROM sessions WHERE root_session_id = ?"
 
 
 def prune_branch(connection: sqlite3.Connection, *, directory: Path, workspace: str, session_id: str) -> PruneReceipt:
-    """Recheck the plan and remove its branch in one write transaction."""
-    member_ids: tuple[str, ...] = ()
-    with atomic_transaction(connection):
-        previous = connection.execute(
-            """
-            SELECT workspace, session_id, archived_at, pruned_at, session_count, event_count, event_payload_bytes
-            FROM pruned_branches WHERE session_id = ?
-            """,
-            (session_id,),
-        ).fetchone()
-        if previous is not None:
-            owner, *receipt = previous
-            if owner != workspace:
-                raise ValueError("session belongs to another workspace")
-            result = PruneReceipt(*receipt)
-        else:
-            plan = read_prune_plan(connection, directory=directory, workspace=workspace, session_id=session_id)
-            if plan.known_blockers:
-                raise PruneBlocked(plan)
-            member_ids = tuple(str(row[0]) for row in connection.execute(_MEMBERS, (plan.session_id,)).fetchall())
-            result = _remove_branch(connection, workspace, plan)
-    if member_ids:
-        local_root = directory / LOCAL_DIRECTORY
-        for member_id in member_ids:
-            delete_session_local_dir(local_root, member_id)
-    return result
+    """Recheck the plan, prune history atomically, then clean only its pinned scratch."""
+    local_root = directory / LOCAL_DIRECTORY
+    with ExitStack() as resources:
+        prepared = None
+        member_ids: set[str] = set()
+        with atomic_transaction(connection):
+            previous = connection.execute(
+                """
+                SELECT workspace, session_id, archived_at, pruned_at, session_count, event_count, event_payload_bytes
+                FROM pruned_branches WHERE session_id = ?
+                """,
+                (session_id,),
+            ).fetchone()
+            if previous is not None:
+                owner, *receipt = previous
+                if owner != workspace:
+                    raise ValueError("session belongs to another workspace")
+                result = PruneReceipt(*receipt)
+                member_ids = {
+                    str(row[0]) for row in connection.execute("SELECT session_id FROM pruned_sessions WHERE root_session_id = ?", (session_id,))
+                }
+            else:
+                plan = read_prune_plan(connection, directory=directory, workspace=workspace, session_id=session_id)
+                if plan.known_blockers:
+                    raise PruneBlocked(plan)
+                member_ids = {str(row[0]) for row in connection.execute(_MEMBERS, (plan.session_id,))}
+                # Hold the original directory identities through the durable
+                # history transaction. A replacement after commit is not the
+                # branch's previously selected scratch directory.
+                prepared = resources.enter_context(prepare_session_local_cleanup(local_root, member_ids))
+                result = _remove_branch(connection, workspace, plan)
+        try:
+            if prepared is not None:
+                prepared.collect(apply=True)
+            elif member_ids:
+                # A retry reports residue; it must not silently clear a new
+                # object occupying an already pruned session ID.
+                with prepare_session_local_cleanup(local_root, member_ids) as remaining:
+                    if remaining.candidates:
+                        return replace(result, scratch_cleanup_warning="Local scratch remains. Preview `voidcode state gc` before cleanup.")
+        except (OSError, ValueError) as exc:
+            return replace(
+                result,
+                scratch_cleanup_warning=f"Local scratch cleanup incomplete: {str(exc)!r}. Inspect the scratch paths and preview `voidcode state gc`.",
+            )
+        return result
 
 
 def _remove_branch(connection: sqlite3.Connection, workspace: str, plan: PrunePlan) -> PruneReceipt:

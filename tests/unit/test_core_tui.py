@@ -275,14 +275,26 @@ def test_interactive_choices_navigation_and_selection() -> None:
     assert choices.handle_key(Key("esc")) == OverlayCancelled()
 
     conf = InteractiveConfirmation(ConfirmationViewData(request_id="req-abc", message="Are you sure?", actions=("allow", "deny")))
-    assert conf.selected_index == 0
+    assert conf.selected_index is None
+    assert conf.handle_key(Key("enter")) is None
 
-    # Enter on first action allows
+    # Selection alone is not enough: keyboard input coalesced in one batch
+    # cannot commit until the chosen action was visibly painted.
+    conf.handle_key(Key("tab"))
+    assert conf.handle_key(Key("enter")) is None
+    conf.render_rows(90)
+    conf.acknowledge_painted()
     assert conf.handle_key(Key("enter")) == ConfirmationDecided(request_id="req-abc", decision="allow")
 
-    # Navigate right to deny
-    conf.handle_key(Key("right"))
+    conf.handle_key(Key("tab"))
+    conf.render_rows(90)
+    conf.acknowledge_painted()
+    assert conf.handle_key(Key("h", "h")) is None
+    assert conf.handle_key(Key("enter")) is None
+    conf.handle_key(Key("shift+tab"))
     assert conf.selected_index == 1
+    conf.render_rows(90)
+    conf.acknowledge_painted()
     assert conf.handle_key(Key("enter")) == ConfirmationDecided(request_id="req-abc", decision="deny")
 
     # Esc automatically denies
@@ -1284,17 +1296,33 @@ def test_approval_gate_shows_full_args_with_diff_and_scrolls() -> None:
 def test_approval_keys_decide_without_truncation_path() -> None:
     gate = ApprovalGate(call=ToolCall(tool_name="exec", arguments={"cmd": "ls"}), request_id="r1", run_id="run-1", revision_id="rev-1")
     approval = InteractiveApproval(gate)
-    assert approval.handle_key(Key("a")) == ApprovalDecided(request_id="r1", decision="allow")
+    assert approval.handle_key(Key("a")) is None
+    assert approval.handle_key(Key("enter")) is None
+    approval.handle_key(Key("tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) == ApprovalDecided(request_id="r1", decision="allow")
-    assert approval.handle_key(Key("s")) is None
-    assert approval.confirm_session_grant is True
+    approval.handle_key(Key("tab"))
+    approval.handle_key(Key("tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
+    assert approval.handle_key(Key("enter")) is None
     assert "Grant session-wide allow" in "\n".join(approval.render_rows(100))
     assert approval.handle_key(Key("esc")) is None
-    assert approval.confirm_session_grant is False
-    assert approval.handle_key(Key("s")) is None
+    assert approval.handle_key(Key("enter")) is None
+    approval.handle_key(Key("tab"))
+    approval.handle_key(Key("tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
+    assert approval.handle_key(Key("enter")) is None
+    approval.render_rows(100)
+    approval.acknowledge_painted()
     assert approval.handle_key(Key("enter")) == ApprovalDecided(request_id="r1", decision="allow", grant_session_policy=True)
     # Grapheme backspace removes a combining character cluster in one step and long input shows overflow marker.
-    approval.handle_key(Key("r"))
+    approval.handle_key(Key("shift+tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
+    approval.handle_key(Key("enter"))
     approval.reason_input = "ok " + "e\u0301"
     approval.handle_key(Key("backspace"))
     assert approval.reason_input == "ok "
@@ -1302,7 +1330,11 @@ def test_approval_keys_decide_without_truncation_path() -> None:
     reason_rendered = "\n".join(approval.render_rows(40))
     assert "«" in reason_rendered
     approval.handle_key(Key("esc"))
-    assert approval.handle_key(Key("d")) == ApprovalDecided(request_id="r1", decision="deny")
+    approval.handle_key(Key("shift+tab"))
+    approval.handle_key(Key("shift+tab"))
+    approval.render_rows(100)
+    approval.acknowledge_painted()
+    assert approval.handle_key(Key("enter")) == ApprovalDecided(request_id="r1", decision="deny")
     assert approval.handle_key(Key("esc")) == ApprovalDecided(request_id="r1", decision="deny")
     assert approval.handle_key(Key("down")) is None
     assert approval.scroll == 1

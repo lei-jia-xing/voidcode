@@ -22,6 +22,7 @@ from ._database import (
     DATABASE_FILENAME,
     SCHEMA_VERSION,
     ForeignDatabaseError,
+    SessionWorkspaceMismatch,
     StorageError,
     inspect_existing_workspace,
     open_read_only,
@@ -121,6 +122,7 @@ __all__ = [
     "SessionRecord",
     "SessionStateSnapshotRow",
     "SessionStatus",
+    "SessionWorkspaceMismatch",
     "StagedBudgetUpdate",
     "StagedCancellation",
     "StagedConfirmation",
@@ -158,6 +160,21 @@ class SqliteStore(
     """Concrete SQLite store for core sessions, revisions, events, and checkpoints."""
 
     _path: Path
+
+    def admit_workspace_session(self, workspace: str, revision_id: str, session_id: str) -> None:
+        """Adopt the workspace and claim an explicit initial session in one transaction.
+
+        Different workspaces can share a state directory. Their workspace leases
+        do not serialize each other's session IDs, so this exact ownership check
+        and reservation must be part of the same write transaction as adoption.
+        """
+        with self._lock:
+            self._check_open()
+            with self._atomic():
+                exists = _database.existing_session_for_workspace(self._connection, workspace, session_id)
+                self.record_workspace_revision(workspace, revision_id)
+                if not exists:
+                    self.create_session(session_id, workspace, revision_id)
 
     def __init__(self, path: Path | str, *, create: bool = True, clock: Clock | None = None) -> None:
         self._clock = clock if clock is not None else SYSTEM_CLOCK

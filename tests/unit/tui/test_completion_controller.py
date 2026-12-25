@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import queue
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 from tests.fixtures.tui_stubs import StubClient
 from voidcode.capabilities.files.path_queries import PathCompletionEntry, PathCompletionResult
 from voidcode.sdk.commands import CommandDescriptor
 from voidcode.tui.completion import CompletionController
-from voidcode.tui.composer import Composer
+from voidcode.tui.composer import Composer, ComposerAction
 from voidcode.tui.input_catalog import InputCatalog
 from voidcode.tui.keys import Key
+from voidcode.tui.path_text import CompletionReplacement
 from voidcode.tui.shell_completion import shell_path_replacement, shell_path_token
 from voidcode.tui.styles import Styles
 from voidcode.tui.work import WorkGroup
@@ -160,8 +162,8 @@ def test_path_reply_renders_candidates_and_replacements_only_for_the_live_draft(
 
     assert composer.completion == ("src/a.py", "src/dir/")
     assert composer.completion_range == (0, 2)
-    assert controller.path_replacement("src/a.py") == "src/a.py "
-    assert controller.path_replacement("src/dir/") == "src/dir/"
+    assert controller.path_replacement("src/a.py") == CompletionReplacement("src/a.py ")
+    assert controller.path_replacement("src/dir/") == CompletionReplacement("src/dir/")
 
     _sync(controller, _catalog_present)
     controller.apply(frame, [], catalog_revision="rev-1", session_id="s1", generation=0)
@@ -205,3 +207,79 @@ def test_shell_completion_refuses_ambiguous_and_non_posix_contexts() -> None:
     token, reason = shell_path_token(draft, len(draft), "!", "cmd")
     assert token is None
     assert reason == "cmd path completion is unsupported"
+
+
+def test_empty_and_truncated_path_feedback_is_ephemeral_and_epoch_bound(monkeypatch: Any) -> None:
+    controller, composer, events = _controller(monkeypatch)
+    committed: list[str] = []
+
+    def apply(frame: Any) -> None:
+        controller.apply(frame, committed, catalog_revision="rev-1", session_id="s1", generation=0)
+
+    composer.set_text("@missing")
+    _sync(controller, _catalog_present)
+    missing = replace(events.get_nowait(), result=PathCompletionResult("missing", (), False))
+    apply(missing)
+    assert not composer.completion
+    assert "@**/name" in composer.completion_notice
+    assert "No paths" in "".join(composer.completion_rows())
+    assert composer.handle_key(Key("escape")).action == ComposerAction.NONE
+    assert composer.value == "@missing" and not composer.completion_notice
+    _sync(controller, _catalog_present, dismissed=True)
+    apply(missing)
+    assert not composer.completion_notice
+
+    composer.set_text("@many")
+    _sync(controller, _catalog_present)
+    truncated = replace(
+        events.get_nowait(),
+        result=PathCompletionResult("many", (PathCompletionEntry("many-a.txt", "file"), PathCompletionEntry("many-b.txt", "file")), True),
+    )
+    apply(truncated)
+    assert composer.completion_notice == "2 paths returned · refine search"
+    assert len(composer.completion_rows(max_rows=2)) == 2
+    composer.handle_key(Key("down"))
+    assert composer.completion_notice == "2 paths returned · refine search"
+
+    _sync(controller, _catalog_present)
+    stale = replace(events.get_nowait(), result=PathCompletionResult("many", (), True))
+    composer.set_text("@new")
+    _sync(controller, _catalog_present)
+    apply(stale)
+    assert not composer.completion_notice
+    apply(events.get_nowait())
+    assert not composer.completion_notice
+    assert committed == []
+
+
+def test_literal_absolute_path_does_not_issue_workspace_query(monkeypatch: Any) -> None:
+    controller, composer, events = _controller(monkeypatch)
+    for draft in (
+        "/export md /report",
+        '/export md "/space folder',
+        "/export md ~/report",
+        '/edit "/report',
+        "/edit ~someone/path",
+        "inspect /report_folder/le",
+        'inspect "~/report_folder/le',
+    ):
+        composer.set_text(draft)
+        _sync(controller, _catalog_present)
+        assert events.empty() and composer.completion == ()
+        assert composer.completion_notice == "Workspace paths only · type full path"
+        composer.handle_key(Key("tab"))
+        assert composer.value == draft
+    # Explicit @ workspace roots still query, but a reply cannot replace a
+    # newer absolute literal draft.
+    composer.set_text("@/src")
+    _sync(controller, _catalog_present)
+    frame = events.get_nowait()
+    composer.set_text("/export md /literal")
+    _sync(controller, _catalog_present)
+    controller.apply(frame, [], catalog_revision="rev-1", session_id="s1", generation=0)
+    assert composer.completion == () and composer.completion_notice == "Workspace paths only · type full path"
+
+    composer.set_text("/export md src")
+    _sync(controller, _catalog_present)
+    controller.apply(events.get_nowait(), [], catalog_revision="rev-1", session_id="s1", generation=0)
+    assert composer.completion == ("src/a.py", "src/dir/")

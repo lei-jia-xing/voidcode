@@ -71,7 +71,9 @@ class Composer(ComposerCompletion, ComposerEditing, ComposerHistory, ComposerKey
         self._completion_range: tuple[int, int] | None = None
         self.completion_descriptions: dict[str, str] = {}
         self.completion_groups: set[str] = set()
+        self.completion_path_candidates: frozenset[str] = frozenset()
         self.completion_preview: str = ""
+        self.completion_notice: str = ""
         self.input_label = ""
         self.input_label_slot = "accent"
 
@@ -152,6 +154,14 @@ class Composer(ComposerCompletion, ComposerEditing, ComposerHistory, ComposerKey
         self._paste_blocks = []
         self._scroll = 0
         self.set_completion(())
+
+    def replace_draft_as_edit(self, text: str) -> bool:
+        """Replace the draft as one undoable editor operation, leaving no-ops intact."""
+        if text == self._text:
+            return False
+        self._before_edit()
+        self._restore_draft(DraftSnapshot(text, len(text), ()))
+        return True
 
     @staticmethod
     def owns_key(name: str) -> bool:

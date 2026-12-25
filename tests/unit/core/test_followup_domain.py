@@ -173,12 +173,15 @@ def test_queue_followup_valid_and_errors() -> None:
     assert res.run_id == "r1"
     assert res.revision_id == "rev-42"
 
-    args, kwargs = host.store.enqueue_continuation.call_args
+    args, kwargs = host.store.enqueue_user_followup.call_args
     assert kwargs["root_id"] == "root-1"
-    assert kwargs["role"] == "user"
-    assert args[6]["prompt"] == "hello prompt"
-    assert args[6]["max_steps"] == 3
-    assert args[6]["root_action_budget"] == 10
+    assert args[1:4] == ("s1", "r1", "rev-42")
+    assert args[4]["prompt"] == "hello prompt"
+    assert args[4]["max_steps"] == 3
+    assert args[4]["root_action_budget"] == 10
+    host.store.enqueue_continuation.assert_not_called()
+    host.store.append_session_event_at_tip.assert_not_called()
+    host.notify_commit.assert_called_once()
     host.notify_child_state_changed.assert_called_once()
 
 

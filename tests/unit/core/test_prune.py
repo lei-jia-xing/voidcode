@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from voidcode.cli import main
+from voidcode.core import local_store
 from voidcode.core.artifacts import ArtifactStore
 from voidcode.core.events import EventType
 from voidcode.core.state_lock import StateDirectoryBusy, state_directory_lease
@@ -158,3 +159,123 @@ def test_prune_rolls_back_the_receipt_when_a_delete_fails(tmp_path: Path) -> Non
         connection.execute("DROP TRIGGER test_refuse_session_delete")
 
     assert prune_state_branch(tmp_path, workspace=workspace, session_id="archived").event_count == 1
+
+
+def _archived_branch_fixture(tmp_path: Path) -> tuple[Path, Path]:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state = tmp_path / "state"
+    with SqliteStore(state / DATABASE_FILENAME) as store:
+        revision = store.put_revision({})
+        store.record_workspace_revision(str(workspace), revision)
+        for session in ("branch", "live"):
+            store.create_session(session, str(workspace), revision)
+        store.create_child_session(
+            "child",
+            str(workspace),
+            revision,
+            parent_session_id="branch",
+            root_session_id="branch",
+            depth=1,
+            birth={"root_id": "action", "root_action_budget": None},
+        )
+        store.set_session_archived("branch", workspace=str(workspace), archived=True)
+    return workspace, state
+
+
+@pytest.mark.parametrize("linked_root", [True, False])
+def test_prune_refuses_linked_scratch_before_history_mutation(tmp_path: Path, capsys: pytest.CaptureFixture[str], linked_root: bool) -> None:
+    workspace, state = _archived_branch_fixture(tmp_path)
+    local = state / "local"
+    if linked_root:
+        target = tmp_path / "outside"
+        (target / "branch").mkdir(parents=True)
+        sentinel = target / "branch" / "keep"
+        link = local
+    else:
+        target = local / "live"
+        target.mkdir(parents=True)
+        sentinel = target / "keep"
+        link = local / "branch"
+    sentinel.write_text("KEEP")
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
+    args = ["--workspace", str(workspace), "--state-dir", str(state), "--json", "session"]
+    assert main([*args, "prune-plan", "branch"]) == 0
+    plan = json.loads(capsys.readouterr().out)
+    (blocker,) = plan["known_blockers"]
+    assert blocker["kind"] == "unsafe_local_scratch" and "regular directory" in blocker["detail"]
+    assert main([*args, "prune", "branch", "--confirm"]) != 0
+    refusal = json.loads(capsys.readouterr().out)
+    assert refusal["plan"] == plan
+    assert sentinel.read_text() == "KEEP" and link.is_symlink()
+    with SqliteStore(state / DATABASE_FILENAME, create=False) as store:
+        assert {session.session_id for session in store.sessions(str(workspace), include_archived=True)} == {"branch", "child", "live"}
+
+
+@pytest.mark.skipif(not local_store._local_gc_fd_supported(), reason="requires fd-safe recursive removal")
+def test_prune_removes_exact_targeted_scratch_not_other_orphans(tmp_path: Path) -> None:
+    workspace, state = _archived_branch_fixture(tmp_path)
+    local = state / "local"
+    for name in ("branch", "child", "live", "unrelated-orphan"):
+        (local / name).mkdir(parents=True)
+        (local / name / "note").write_text(name)
+    receipt = prune_state_branch(state, workspace=str(workspace), session_id="branch")
+    assert receipt.scratch_cleanup_warning is None
+    assert not (local / "branch").exists() and not (local / "child").exists()
+    assert (local / "live" / "note").read_text() == "live"
+    assert (local / "unrelated-orphan" / "note").read_text() == "unrelated-orphan"
+
+
+@pytest.mark.skipif(not local_store._local_gc_fd_supported(), reason="requires fd-safe recursive removal")
+def test_prune_reports_postcommit_scratch_replacement_without_deleting_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    workspace, state = _archived_branch_fixture(tmp_path)
+    local = state / "local"
+    original = local / "branch"
+    original.mkdir(parents=True)
+    (original / "old").write_text("ORIGINAL")
+    retained = tmp_path / "replacement"
+    retained.mkdir()
+    (retained / "keep").write_text("KEEP")
+    moved = tmp_path / "original-scratch"
+    real_collect = local_store.LocalScratchCleanup.collect
+
+    def substitute(self: local_store.LocalScratchCleanup, *, apply: bool):
+        if apply:
+            original.rename(moved)
+            retained.rename(original)
+        return real_collect(self, apply=apply)
+
+    monkeypatch.setattr(local_store.LocalScratchCleanup, "collect", substitute)
+    args = ["--workspace", str(workspace), "--state-dir", str(state), "session", "prune", "branch", "--confirm"]
+    assert main([*args, "--json"]) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert "cleanup incomplete" in receipt["scratch_cleanup_warning"]
+    assert (original / "keep").read_text() == "KEEP" and (moved / "old").read_text() == "ORIGINAL"
+    with SqliteStore(state / DATABASE_FILENAME, create=False) as store:
+        assert [session.session_id for session in store.sessions(str(workspace), include_archived=True)] == ["live"]
+    # Idempotent retry returns the durable history receipt but does not sweep
+    # a replacement which arrived after that history was already pruned.
+    assert main([*args, "--text"]) == 0
+    output = capsys.readouterr().out
+    assert "Pruned" in output and "Local scratch remains" in output and "state gc" in output
+    assert (original / "keep").read_text() == "KEEP"
+
+
+def test_prune_blocks_if_targeted_cleanup_has_no_safe_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace, state = _archived_branch_fixture(tmp_path)
+    root = state / "local" / "branch"
+    root.mkdir(parents=True)
+    (root / "keep").write_text("KEEP")
+    monkeypatch.setattr(local_store, "_local_gc_fd_supported", lambda: False)
+    with pytest.raises(PruneBlocked) as failure:
+        prune_state_branch(state, workspace=str(workspace), session_id="branch")
+    (blocker,) = failure.value.plan.known_blockers
+    assert blocker.kind == "unsafe_local_scratch" and "Cannot safely remove" in (blocker.detail or "")
+    with SqliteStore(state / DATABASE_FILENAME, create=False) as store:
+        assert store.session("branch").archived_at is not None
+    assert (root / "keep").read_text() == "KEEP"

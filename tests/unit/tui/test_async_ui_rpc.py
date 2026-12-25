@@ -44,6 +44,12 @@ class _BlockingClient:
     def command_catalog(self) -> CommandCatalog:
         return CommandCatalog(revision_id="rev-1", commands=())
 
+    def get_session(self, session_id: str) -> SessionRow:
+        return _row(session_id)
+
+    def resolve_session(self, reference: str, *, include_archived: bool = True) -> SessionRow:
+        return self.get_session(reference)
+
     def list_sessions(self, limit: int = 100, *, include_archived: bool = False) -> list[SessionRow]:
         self.calls.append(("sessions", "start"))
         self.started.set()
@@ -127,7 +133,17 @@ def test_session_slash_controls_archive_browse_and_restore() -> None:
 
         def session_prune_plan(self, session_id: str) -> PrunePlan:
             assert session_id == self.row.session_id
-            return PrunePlan(session_id, 100, 1, 3, 320, (PruneBlocker(PruneBlockerKind.REWIND_SOURCE, "forked", session_id),))
+            return PrunePlan(
+                session_id,
+                100,
+                1,
+                3,
+                320,
+                (
+                    PruneBlocker(PruneBlockerKind.REWIND_SOURCE, "forked", session_id),
+                    PruneBlocker(PruneBlockerKind.UNSAFE_LOCAL_SCRATCH, None, None, "local", "linked root"),
+                ),
+            )
 
         def state_gc_plan(self, *, spool_age_days: int | None = None) -> StateGcPlan:
             return StateGcPlan((ArtifactGarbage("a" * 64, 2, 360),))
@@ -144,6 +160,8 @@ def test_session_slash_controls_archive_browse_and_restore() -> None:
     _settle(app)
     assert "Prune plan for s1" in _plain(terminal.committed)
     assert "rewind source · forked · s1" in _plain(terminal.committed)
+    assert "unsafe local scratch · local · linked root" in _plain(terminal.committed)
+    assert "Ready for the offline prune command." not in _plain(terminal.committed)
     assert app._dispatch_slash_command("/session unarchive s1")
     _settle(app)
     assert "Restored session branch s1" in _plain(terminal.committed)
@@ -300,3 +318,51 @@ def test_upgrade_pending_invoke_decrements_commands_in_flight(tmp_path: Path) ->
     _settle(app)
     assert app.state.working.commands_in_flight == 0
     assert "draining for an upgrade" in _plain(terminal.committed)
+
+
+def test_rejected_ask_rpc_clears_pending_status_without_discarding_answer() -> None:
+    from voidcode.sdk._ask_models import AskRequest
+    from voidcode.sdk.views import FormField
+    from voidcode.tui.events import DecisionDoneEvent
+    from voidcode.tui.views import InteractiveAsk
+
+    class RejectingClient(_BlockingClient):
+        def answer_ask(self, session_id: str, request_id: str, values: Mapping[str, object], *, expected_revision: str) -> None:
+            raise ValueError("the request was rejected")
+
+    app, terminal = _app(RejectingClient())
+    ask = InteractiveAsk(
+        AskRequest(
+            request_id="ask-1",
+            session_id="s1",
+            revision_id="rev-1",
+            owner="ask",
+            title="Questions",
+            questions=(FormField("count", "Count", "integer"),),
+            context=(),
+            media=(),
+            timeout_ms=None,
+        ),
+        revision_id="rev-1",
+    )
+    app.state.overlays.show(ask)
+    app._handle_input_bytes(b"42\x13")
+    _settle(app)
+    assert app.active_overlay is ask and ask.values == {"count": "42"}
+    assert not app.state.in_flight and app.status_line != "Submitting answers..."
+    assert "the request was rejected" in _plain(terminal.committed)
+
+    # An older failed decision must not clear a newer status on this session.
+    app.state.in_flight.add("ask-1")
+    app.status_line = "Newer status"
+    app.event_queue.put(
+        DecisionDoneEvent(
+            request_id="ask-1",
+            session_id="s1",
+            generation=app._generation,
+            submitted_status_line="Submitting answers...",
+        )
+    )
+    _settle(app)
+    assert app.status_line == "Newer status"
+    assert not app.state.in_flight

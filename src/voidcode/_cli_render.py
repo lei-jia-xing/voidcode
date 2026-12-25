@@ -8,7 +8,10 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Literal, TextIO
+from typing import TYPE_CHECKING, Literal, TextIO
+
+if TYPE_CHECKING:
+    from voidcode.sdk._ask_models import AskRequest
 
 type OutputPreference = Literal["auto", "text", "json"]
 type CliOutputMode = Literal["text", "json"]
@@ -240,6 +243,50 @@ def _tool_target_hint(arguments: object) -> str:
     return ""
 
 
+def _safe_terminal_line(text: str) -> str:
+    """Keep untrusted text on one safe terminal line."""
+    return "".join(ch if ch.isprintable() else repr(ch)[1:-1] for ch in text)
+
+
+def _ask_request(envelope: Mapping[str, object]) -> AskRequest | None:
+    request = _as_mapping(envelope.get("request"))
+    if request is None:
+        return None
+    from voidcode.sdk._ask_models import AskRequest
+
+    try:
+        return AskRequest.from_payload(request)
+    except TypeError, ValueError:
+        return None
+
+
+def _ask_question_lines(request: AskRequest) -> list[str]:
+    from voidcode.sdk._ask_models import AskMultiSelect
+
+    lines = [f"Question: {_safe_terminal_line(request.title)}"]
+    if request.timeout_ms is not None:
+        lines.append(f"  Time limit: {request.timeout_ms} ms from request")
+    for question in request.questions:
+        key = _safe_terminal_line(json.dumps(question.name, ensure_ascii=False))
+        requirement = "required" if question.required else "optional"
+        if isinstance(question, AskMultiSelect):
+            kind = "list of choice ids"
+            if question.min_selections:
+                requirement += f", min {question.min_selections}"
+            if question.max_selections is not None:
+                requirement += f", max {question.max_selections}"
+        else:
+            kind = "choice id" if question.options is not None else question.field_type
+        lines.append(f"  {key} ({kind}; {requirement}): {_safe_terminal_line(question.label)}")
+        if isinstance(question, AskMultiSelect) and question.context:
+            lines.append(f"    {_safe_terminal_line(question.context)}")
+        for option in question.options or ():
+            option_id = _safe_terminal_line(json.dumps(option.id, ensure_ascii=False))
+            recommended = " (recommended)" if option.recommended else ""
+            lines.append(f"    {option_id}: {_safe_terminal_line(option.label)}{recommended}")
+    return lines
+
+
 def render_run_progress_event(event_type: str, payload: Mapping[str, object], *, color: bool) -> str | None:
     """Format one concise progress line for stderr during interactive CLI ``run``."""
     if event_type == "core.provider_retry":
@@ -278,8 +325,13 @@ def render_run_progress_event(event_type: str, payload: Mapping[str, object], *,
         request_id = _as_str(payload.get("request_id"), "")
         return _style(f"  ⏸ approval required: {tool_name} ({request_id})", "33", color=color)
     if event_type == "core.ask_requested":
-        request_id = _as_str(payload.get("request_id"), "")
-        return _style(f"  ? input requested ({request_id})", "33", color=color)
+        request = _ask_request(payload)
+        if request is None:
+            nested = _as_mapping(payload.get("request")) or {}
+            request_id = _as_str(nested.get("request_id"), "")
+            detail = f" ({_safe_terminal_line(request_id)})" if request_id else ""
+            return _style(f"  ? input requested{detail}", "33", color=color)
+        return _style(f"  ? input requested: {_safe_terminal_line(request.title)} ({_safe_terminal_line(request.request_id)})", "33", color=color)
     if event_type == "core.child_spawned":
         child_id = _as_str(payload.get("child_session_id"), "")[:10]
         return _dim(f"  ↳ spawned child {child_id}", color=color)
@@ -306,6 +358,7 @@ def render_run_result_human(
     pending_approval = _as_mapping(payload.get("pending_approval"))
     pending_ask = _as_mapping(payload.get("pending_ask"))
     budget_exhaustion = _as_mapping(payload.get("budget_exhaustion"))
+    state_retained = payload.get("state_retained") is not False
 
     stdout_text = output.rstrip("\n") if output.strip() else ""
     stderr_lines: list[str] = []
@@ -340,7 +393,7 @@ def render_run_result_human(
         req_id = _as_str(pending_approval.get("request_id"), _as_str(pending_approval.get("approval_request_id"), ""))
         call = _as_mapping(pending_approval.get("call")) or {}
         tool_name = _as_str(call.get("tool_name"), _as_str(pending_approval.get("tool_name"), ""))
-        if req_id:
+        if req_id and state_retained:
             stderr_lines.append(
                 _style(
                     f"Approval needed{f' for {tool_name}' if tool_name else ''}: "
@@ -350,9 +403,11 @@ def render_run_result_human(
                 )
             )
     if pending_ask is not None:
+        if (ask := _ask_request(pending_ask)) is not None:
+            stderr_lines.extend(_ask_question_lines(ask))
         request = _as_mapping(pending_ask.get("request")) or {}
         req_id = _as_str(request.get("request_id"), "")
-        if req_id:
+        if req_id and state_retained:
             rev = _as_str(payload.get("revision_id"))
             stderr_lines.append(
                 _style(
@@ -373,8 +428,15 @@ def render_run_result_human(
         else:
             hint = continue_with
         summary = f"Limit reached ({dimension}: {consumed}/{limit})"
-        stderr_lines.append(_style(f"{summary}. Continue with: {hint}" if hint else f"{summary}.", "33", color=err_color))
+        stderr_lines.append(_style(f"{summary}. Continue with: {hint}" if hint and state_retained else f"{summary}.", "33", color=err_color))
     return stdout_text, "\n".join(stderr_lines)
+
+
+def _child_parent_tag(row: Mapping[str, object], *, color: bool) -> str:
+    parent = _as_str(row.get("parent_session_id"))
+    if not parent:
+        return ""
+    return _cyan(f"child of {_safe_terminal_line(parent[:8])}", color=color) + " "
 
 
 def render_session_list_human(payload: Mapping[str, object], *, color: bool) -> str:
@@ -402,6 +464,7 @@ def render_session_list_human(payload: Mapping[str, object], *, color: bool) -> 
         if fork_src:
             fork_tag = f"↳ {fork_src[:8]}@{fork_seq}" if fork_seq is not None else f"↳ {fork_src[:8]}"
             note = f"{_cyan(fork_tag, color=color)} {note}"
+        note = _child_parent_tag(row, color=color) + note
         table_rows.append([_cyan(sid[:12], color=color), status_cell, f"{turn}/{seq}", updated, note])
     return render_table(["SESSION", "STATUS", "TURN/SEQ", "UPDATED", "SUMMARY"], table_rows, right_align=frozenset({2}), color=color)
 
@@ -421,7 +484,7 @@ def render_session_search_human(payload: Mapping[str, object], *, color: bool) -
         seq = str(_as_int(hit.get("match_sequence")) or 0)
         role = _as_str(hit.get("match_role"))
         snippet = truncate_one_line(_as_str(hit.get("snippet")), 72)
-        rows.append([_cyan(sid[:12], color=color), seq, role, snippet])
+        rows.append([_cyan(sid[:12], color=color), seq, role, _child_parent_tag(sess, color=color) + snippet])
     return render_table(["SESSION", "SEQ", "ROLE", "SNIPPET"], rows, right_align=frozenset({1}), color=color)
 
 
@@ -602,7 +665,9 @@ def render_session_mutation_human(action: str, payload: Mapping[str, object], *,
                 continue
             b_sess = _as_str(blocker.get("session_id")) or "—"
             b_ref = _as_str(blocker.get("reference_id")) or _as_str(blocker.get("state_file")) or "—"
-            lines.append(f"  - {_as_str(blocker.get('kind'))}: session={b_sess} ref={b_ref}")
+            detail = _as_str(blocker.get("detail"))
+            suffix = f" · {detail!r}" if detail else ""
+            lines.append(f"  - {_as_str(blocker.get('kind'))}: session={b_sess} ref={b_ref}{suffix}")
         return "\n".join(lines)
 
     sid = _as_str(payload.get("session_id") or payload.get("forked_session_id") or payload.get("source_session_id"))
@@ -662,7 +727,10 @@ def render_session_mutation_human(action: str, payload: Mapping[str, object], *,
         return "\n".join(lines)
 
     label = {"new": "Created", "archive": "Archived", "unarchive": "Restored", "prune": "Pruned"}.get(action, action.capitalize())
-    return f"{_badge('ok' if status != 'failed' else 'failed', color=color, label=label)} session {_cyan(sid, color=color)}"
+    text = f"{_badge('ok' if status != 'failed' else 'failed', color=color, label=label)} session {_cyan(sid, color=color)}"
+    if action == "prune" and (warning := _as_str(payload.get("scratch_cleanup_warning"))):
+        text += f"\n  {_badge('warn', color=color, label='Warning')} {warning}"
+    return text
 
 
 def render_state_usage_human(payload: Mapping[str, object], *, color: bool) -> str:
@@ -706,17 +774,20 @@ def render_state_compact_human(payload: Mapping[str, object], *, color: bool) ->
 def render_state_gc_human(payload: Mapping[str, object], *, color: bool) -> str:
     artifacts = _as_seq(payload.get("artifacts"))
     spool = _as_seq(payload.get("process_spool"))
+    scratch = _as_seq(payload.get("local_scratch"))
     applied = bool(payload.get("applied", False))
-    total_bytes = sum(_as_int(m.get("bytes")) or 0 for x in (*artifacts, *spool) if (m := _as_mapping(x)) is not None)
-    if not artifacts and not spool:
-        return _dim("No unreferenced artifacts or expired process spool files found.", color=color)
+    total_bytes = sum(_as_int(m.get("bytes")) or 0 for x in (*artifacts, *scratch, *spool) if (m := _as_mapping(x)) is not None)
+    if not artifacts and not scratch and not spool:
+        return _dim("No unreferenced artifacts, orphan scratch directories, or expired process spool files found.", color=color)
     mode_label = "Reclaimed" if applied else "Dry-run"
     lines = [
         f"{_badge('ok' if applied else 'warn', color=color, label=mode_label)} · "
-        f"{len(artifacts)} artifact(s), {len(spool)} spool group(s) · {format_bytes(total_bytes)}"
+        f"{len(artifacts)} artifact(s), {len(scratch)} scratch dir(s), {len(spool)} spool group(s) · {format_bytes(total_bytes)} (file sizes)"
     ]
     if not applied:
-        lines.append(_dim("Run `voidcode state gc --confirm` after stopping running sessions to delete these files.", color=color))
+        lines.append(
+            _dim("Re-run this command with --confirm after stopping all Cores; the plan is recomputed and busy log groups are skipped.", color=color)
+        )
     return "\n".join(lines)
 
 

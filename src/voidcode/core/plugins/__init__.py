@@ -143,7 +143,9 @@ class PluginRuntime(PluginDynamic, PluginLifecycle):
         self.session_read_only_callback = session_read_only_callback
         self.validate_model_callback = validate_model_callback
         self._artifacts = None if artifacts_dir is None else ArtifactStore(artifacts_dir)
-        self._local_root = None if local_root is None else Path(local_root).resolve()
+        # Preserve the scratch root entry itself: local_store must validate
+        # ownership before resolving a session path.
+        self._local_root = None if local_root is None else Path(local_root).absolute()
         self._namespace = f"voidcode_runtime_{uuid4().hex}"
         self._modules = []
         self._cached_module_keys = []
