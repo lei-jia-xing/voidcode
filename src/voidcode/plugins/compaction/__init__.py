@@ -15,7 +15,7 @@ from .compaction_plugin import (
     prepare_compaction_deactivation,
     prepare_compaction_fork,
 )
-from .context_commands import ContextStatsView, create_context_command, create_context_query
+from .context_commands import create_context_command, create_context_query, create_context_view
 from .context_stats import ContextStatsCache
 from .handoff import handoff_command
 
@@ -112,7 +112,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
             create_context_command(resolved, cache=cache),
             handoff_command,
         ),
-        views=(ContextStatsView(resolved, cache=cache),),
+        views=(create_context_view(resolved, cache=cache),),
         queries=(create_context_query(cache),),
         observer=FactObserver(
             partial(compaction_observer, config=resolved, on_update=cache.invalidate),

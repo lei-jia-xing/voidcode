@@ -58,15 +58,15 @@ def present_views(app: CoreTuiApp, views: Sequence[PluginViewDescriptor], *, tar
         app.terminal.commit_rows([app.styles.fg("dim", "No active plugin views for this session.")])
         return
     if target:
-        matches = [v for v in views if f"{v.owner}.{v.name}" == target]
+        matches = [v for v in views if v.qualified_name == target]
         if not matches:
             matches = [v for v in views if v.name == target]
         if not matches:
-            avail = ", ".join(f"{v.owner}.{v.name}" for v in views)
+            avail = ", ".join(v.qualified_name for v in views)
             app.terminal.commit_rows([app.styles.fg("warning", f"View not found: {_safe(target)} (available: {_safe(avail)})")])
             return
         if len(matches) > 1:
-            opts = ", ".join(f"{v.owner}.{v.name}" for v in matches)
+            opts = ", ".join(v.qualified_name for v in matches)
             app.terminal.commit_rows([app.styles.fg("warning", f"Ambiguous view name {_safe(target)}; use one of: {_safe(opts)}")])
             return
         selected = matches[0]
@@ -83,7 +83,7 @@ def present_views(app: CoreTuiApp, views: Sequence[PluginViewDescriptor], *, tar
     rows_data: list[tuple[str, str, str, str]] = []
     for view in views:
         mode = "statusline" if view.is_statusline else "live" if view.is_live_strip else view.placement
-        rows_data.append((f"{view.owner}.{view.name}", view.title, view.view_type, mode))
+        rows_data.append((view.qualified_name, view.title, view.view_type, mode))
     root = ui.col(
         ui.text(f"{len(views)} active view(s) — run /views <owner.name> to inspect one in detail.", highlight="dim"),
         ui.table(("View", "Title", "Type", "Placement"), tuple(rows_data)),
@@ -147,7 +147,7 @@ def open_palette(app: CoreTuiApp) -> None:
         )
 
     for view in app.state.live_views:
-        qid = f"{view.owner}.{view.name}"
+        qid = view.qualified_name
         entries.append(
             PaletteEntry(
                 id=f"view:{qid}",

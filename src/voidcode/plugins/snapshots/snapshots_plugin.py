@@ -10,7 +10,6 @@ from uuid import uuid4
 
 from pydantic import Field
 
-from voidcode.sdk import ui
 from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.commands import (
     Command,
@@ -20,6 +19,7 @@ from voidcode.sdk.commands import (
     ConfirmationRequest,
     SlashEntry,
     command,
+    present,
 )
 from voidcode.sdk.hooks import (
     FactObserver,
@@ -404,11 +404,7 @@ def create_snapshots_overview_command() -> Command:
 
     def prepare_input(invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
         _, _data, ui_view = _build_view(invocation.context, services)
-        return ui.ui_presentation(
-            title=f"Workspace Snapshots ({invocation.context.session_id[:8]})",
-            root=ui_view.root,
-            actions=ui_view.actions,
-        )
+        return present(f"Workspace Snapshots ({invocation.context.session_id[:8]})", ui_view)
 
     @command(
         args=NoArguments,
@@ -434,11 +430,7 @@ def create_snapshots_overview_command() -> Command:
             status="ok",
             output=summary,
             data=data,
-            presentation=ui.ui_presentation(
-                title=f"Workspace Snapshots ({invocation.context.session_id[:8]})",
-                root=ui_view.root,
-                actions=ui_view.actions,
-            ),
+            presentation=present(f"Workspace Snapshots ({invocation.context.session_id[:8]})", ui_view),
         )
 
     return handle
@@ -471,11 +463,7 @@ def _snapshots_preview_command(
         status="ok",
         output=_format_plan_summary(plan),
         data=plan.as_payload(),
-        presentation=ui.ui_presentation(
-            title=f"File Undo Preview ({target_sid[:8]} @ seq {args.through_sequence})",
-            root=preview_ui.root,
-            actions=preview_ui.actions,
-        ),
+        presentation=present(f"File Undo Preview ({target_sid[:8]} @ seq {args.through_sequence})", preview_ui),
     )
 
 
@@ -616,11 +604,7 @@ def create_snapshots_diff_command() -> Command:
 
     def prepare_input(invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
         _summary, _data, view = _build(SnapshotDiffArgs(), invocation.context, services)
-        return ui.ui_presentation(
-            title=f"Workspace Diff ({invocation.context.session_id[:8]})",
-            root=view.root,
-            actions=view.actions,
-        )
+        return present(f"Workspace Diff ({invocation.context.session_id[:8]})", view)
 
     @command(
         args=SnapshotDiffArgs,
@@ -641,11 +625,7 @@ def create_snapshots_diff_command() -> Command:
             status="ok",
             output=summary,
             data=data,
-            presentation=ui.ui_presentation(
-                title=f"Workspace Diff ({(args.source_session_id or invocation.context.session_id)[:8]})",
-                root=view.root,
-                actions=view.actions,
-            ),
+            presentation=present(f"Workspace Diff ({(args.source_session_id or invocation.context.session_id)[:8]})", view),
         )
 
     return handle

@@ -13,7 +13,7 @@ from voidcode.sdk.provider import ProviderExecutionError
 from voidcode.sdk.services import HistoryServices, PluginServices
 from voidcode.sdk.tools import ToolEffect
 from voidcode.sdk.transcript import TranscriptDispatch
-from voidcode.sdk.views import PluginViewDescriptor
+from voidcode.sdk.views import MarkdownViewData, PluginView, ViewContent, view
 
 from .dispatch import RegisteredProvider
 from .native.model_catalog import static_catalog_model_count, static_catalog_model_ids
@@ -213,50 +213,38 @@ def create_model_command(facts: ProviderFacts, providers: Sequence[RegisteredPro
     return handle
 
 
-class ProvidersView:
-    """Declarative panel for the ``providers`` command's ledger."""
+def create_providers_view(facts: ProviderFacts) -> PluginView:
+    """Declarative panel for the providers command's ledger."""
 
-    name: str = "providers"
-
-    def __init__(self, facts: ProviderFacts) -> None:
-        self._facts = facts
-
-    def render(
-        self,
-        session_id: str,
-        services: PluginServices,
-    ) -> PluginViewDescriptor:
+    @view(name="providers")
+    def render(session_id: str, services: PluginServices) -> ViewContent:
         _ = (session_id, services)
-        output, _data = providers_panel(self._facts)
-        return PluginViewDescriptor(owner="providers", name=self.name, title="Providers", view_type="markdown", data={"content": output})
+        output, _data = providers_panel(facts)
+        return ViewContent("Providers", MarkdownViewData(output))
+
+    return render
 
 
-class ModelView:
-    """Declarative panel for the ``model`` command's session report."""
+def create_model_view(facts: ProviderFacts) -> PluginView:
+    """Declarative panel for the model command's session report."""
 
-    name: str = "model"
-
-    def __init__(self, facts: ProviderFacts) -> None:
-        self._facts = facts
-
-    def render(
-        self,
-        session_id: str,
-        services: PluginServices,
-    ) -> PluginViewDescriptor:
+    @view(name="model")
+    def render(session_id: str, services: PluginServices) -> ViewContent:
         _ = session_id
-        output, _data = model_panel(services, self._facts, None)
-        return PluginViewDescriptor(owner="providers", name=self.name, title="Model", view_type="markdown", data={"content": output})
+        output, _data = model_panel(services, facts, None)
+        return ViewContent("Model", MarkdownViewData(output))
+
+    return render
 
 
 __all__ = [
     "ConfiguredProvider",
     "LastDispatch",
     "create_model_command",
-    "ModelView",
+    "create_model_view",
     "ProviderFacts",
     "create_providers_command",
-    "ProvidersView",
+    "create_providers_view",
     "last_dispatch",
     "model_panel",
     "providers_panel",

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from string import punctuation
-from typing import Annotated, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Literal, Protocol
 
 from pydantic import Field, ValidationError
 
@@ -14,6 +14,9 @@ from .invocation import ToolContext
 from .json_values import decode_payload, json_wire_object, own_json_object
 from .services import PluginServices
 from .tools import ToolEffect
+
+if TYPE_CHECKING:
+    from .views import PresentationData
 
 ConfirmationUIType = Literal["notice", "markdown", "fields", "choices", "confirmation", "form", "diff", "status", "table", "json", "media", "ui"]
 
@@ -310,6 +313,16 @@ class CommandPresentation:
         }
 
 
+def present(title: str, data: PresentationData, *, refresh_after_ms: int | None = None) -> CommandPresentation:
+    """Build a typed command presentation via the same bounded view-data wire contract."""
+    from .views import _view_payload
+
+    view_type, payload = _view_payload(data)
+    if view_type == "confirmation":
+        raise ValueError("command presentations cannot carry confirmations")
+    return CommandPresentation(title=title, view_type=view_type, data=payload, refresh_after_ms=refresh_after_ms)
+
+
 @dataclass(frozen=True, slots=True)
 class CommandInputSnapshot:
     """Read-only prepared input bound to the generation that produced it."""
@@ -484,6 +497,7 @@ def command[A](
 __all__ = [
     "Command",
     "command",
+    "present",
     "CommandCatalog",
     "CommandDefinition",
     "CommandDescriptor",

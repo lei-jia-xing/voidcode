@@ -23,6 +23,7 @@ from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.provider import ProviderTurnResult
 from voidcode.sdk.services import PluginServices, ToolInvocationReceipt
 from voidcode.sdk.transcript import TranscriptDispatch, TranscriptEntry
+from voidcode.sdk.views import describe_view
 
 DEEPSEEK_KEY = "deepseek-secret-credential-value"
 GOOGLE_KEY = "google-secret-credential-value"
@@ -320,8 +321,9 @@ def test_view_render_reports_the_session_dispatch() -> None:
     services = _services(_dispatch(3, "deepseek", "deepseek-chat"))
     view = next(view for view in _plugin().views if view.name == "model")
 
-    descriptor = view.render("session-1", services)
+    descriptor = describe_view("providers", view.name, view.render("session-1", services))
 
+    assert (descriptor.owner, descriptor.name, descriptor.view_type) == ("providers", "model", "markdown")
     assert "`deepseek/deepseek-chat`" in str(descriptor.data["content"])
 
 

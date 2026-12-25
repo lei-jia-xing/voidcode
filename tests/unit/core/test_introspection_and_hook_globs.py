@@ -37,7 +37,7 @@ from voidcode.sdk.commands import command
 from voidcode.sdk.commands import CommandInvocation, CommandResult
 from voidcode.sdk.plugin import Plugin, PluginQuery
 from voidcode.sdk.tools import ToolEffect
-from voidcode.sdk.views import PluginViewDescriptor
+from voidcode.sdk.views import StatusViewData, ViewContent, view
 
 
 @command(name='probe.lock', description='Enable read-only overlay', args=JsonArguments({}), effects=frozenset({ToolEffect.SESSION}))
@@ -48,17 +48,9 @@ def _overlay_cmd(args, *, invocation: CommandInvocation, services):
     return CommandResult(status="ok", output="locked")
 
 
-class _SampleView:
-    name = "summary"
-
-    def render(self, services):
-        return PluginViewDescriptor(
-            owner="probe",
-            name="summary",
-            title="Probe Summary",
-            view_type="status",
-            data={"label": "Probe", "value": "ready"},
-        )
+@view(name="summary")
+def _sample_view(session_id, services):
+    return ViewContent("Probe Summary", StatusViewData("Probe", "ready"))
 
 
 def _pre_hook(intent, context, services):
@@ -76,7 +68,7 @@ def _query(args, caller):
 def create_plugin(config):
     return Plugin(
         commands=(_overlay_cmd,),
-        views=(_SampleView(),),
+        views=(_sample_view,),
         queries=(PluginQuery(name="probe.ping", handler=_query),),
         pre_tool=PreToolHook(_pre_hook, match=("mcp_*", "*edit*")),
         observer=FactObserver(_observer, kinds=("invocation_finished",)),
@@ -121,6 +113,8 @@ def create_plugin(config):
         assert read_rt.result.status == "ok"
         rt_text = read_rt.result.output.text  # type: ignore[union-attr]
         assert "probe.summary" in rt_text
+        assert "goal.details" in rt_text
+        assert "goal.goal.details" not in rt_text
         assert "probe.ping" in rt_text
         assert "probe: pre_tool" in rt_text
         assert "probe: invocation_finished" in rt_text
@@ -145,6 +139,13 @@ def test_tui_views_inspector_and_readonly_overlay_refresh() -> None:
         data=asdict(MarkdownViewData(content="# Phase 1\nBuild inspector")),
         placement="auto",
     )
+    qualified_view = PluginViewDescriptor(
+        owner="plan",
+        name="plan.qualified",
+        title="Qualified",
+        view_type="markdown",
+        data=asdict(MarkdownViewData(content="Canonical selector")),
+    )
     table_view = PluginViewDescriptor(
         owner="metrics",
         name="counts",
@@ -164,7 +165,7 @@ def test_tui_views_inspector_and_readonly_overlay_refresh() -> None:
 
     class _ViewsClient(StubClient):
         def views(self, session_id: str) -> ViewsSnapshot:
-            return ViewsSnapshot(revision_id=self.revision_id, views=(auto_view, table_view, status_view))
+            return ViewsSnapshot(revision_id=self.revision_id, views=(auto_view, qualified_view, table_view, status_view))
 
     app = CoreTuiApp(_ViewsClient(), session_id="s1", terminal=StubTerminal(width=90, chrome_only=True))
     app._show_views("")
@@ -172,6 +173,8 @@ def test_tui_views_inspector_and_readonly_overlay_refresh() -> None:
     assert isinstance(app.active_overlay, InteractiveUiOverlay)
     rendered = "\n".join(app.active_overlay.render_rows(90, Styles(None)))
     assert "plan.roadmap" in rendered
+    assert "plan.qualified" in rendered
+    assert "plan.plan.qualified" not in rendered
     assert "metrics.counts" in rendered
     assert "plan.mode" in rendered
 
@@ -181,6 +184,22 @@ def test_tui_views_inspector_and_readonly_overlay_refresh() -> None:
     settle_app(app)
     assert isinstance(app.active_overlay, InteractiveMarkdown)
     assert "Build inspector" in "\n".join(app.active_overlay.render_rows(90, Styles(None)))
+
+    app.state.overlays.clear_active()
+    app._show_views("plan.qualified")
+    settle_app(app)
+    assert isinstance(app.active_overlay, InteractiveMarkdown)
+    assert "Canonical selector" in "\n".join(app.active_overlay.render_rows(90, Styles(None)))
+
+    # The same exact canonical selectors are used when the palette discovers live views.
+    from voidcode.tui.palette_editor import open_palette
+    from voidcode.tui.picker import InteractivePalette
+
+    app.state.overlays.clear_active()
+    app.state.live_views = (auto_view, qualified_view)
+    open_palette(app)
+    assert isinstance(app.active_overlay, InteractivePalette)
+    assert {entry.view_target for entry in app.active_overlay.entries if entry.category == "view"} == {"plan.roadmap", "plan.qualified"}
 
     # CommandPresentationEvent preserves refresh_after_ms and mounts read-only overlay.
     app.state.overlays.clear_active()

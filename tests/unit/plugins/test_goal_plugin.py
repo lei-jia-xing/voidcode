@@ -43,14 +43,14 @@ from voidcode.plugins.goal.tool import (
     get_goal,
     update_goal,
 )
-from voidcode.plugins.goal.views import GoalDetailsView
+from voidcode.plugins.goal.views import goal_details_view
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult, ConfirmationRequest, SlashEntry
 from voidcode.sdk.hooks import InvocationFinishedFact, RunFinishedFact, RunRequestedFact, StopCause, UsageFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.provider import ProviderTokenUsage
 from voidcode.sdk.services import BudgetExhaustion, SessionUsageReport
 from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
-from voidcode.sdk.views import MarkdownViewData
+from voidcode.sdk.views import MarkdownViewData, describe_view
 
 
 def _data(result: CommandResult) -> Mapping[str, object]:
@@ -1115,7 +1115,8 @@ def test_consumer_edit_flow_preserves_identity_and_usage(tmp_path: Path) -> None
 
     # Dispatch exactly what the registered descriptor advertises: a mis-registered action
     # raises here rather than matching a hardcoded class name.
-    form = next(view for view in plugin.views if view.name == "goal.form").render("s1", services)
+    registration = next(view for view in plugin.views if view.name == "goal.form")
+    form = describe_view("goal", registration.name, registration.render("s1", services))
     action = str(form.data["action"])
     load_action = str(form.data["load_action"])
 
@@ -1993,7 +1994,7 @@ def test_goal_details_note_truncated_objective_and_pause_reports_remaining(tmp_p
         active_windows=(ActiveWindow(0),),
     )
     services.replace_state(goal.to_dict(), expected_version=0)
-    details = GoalDetailsView().render("session-1", services)
+    details = describe_view("goal", goal_details_view.name, goal_details_view.render("session-1", services))
     detail_rows = details.data["rows"]
     assert isinstance(detail_rows, Sequence)
     rows = {row["label"]: row["value"] for row in detail_rows if isinstance(row, Mapping)}

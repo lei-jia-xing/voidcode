@@ -36,6 +36,7 @@ from voidcode.sdk.tools import (
     Tool,
     ToolEffect,
 )
+from voidcode.sdk.views import PluginView, qualified_view_name
 
 from ._base import (
     RESERVED_COMMAND_NAMES,
@@ -286,8 +287,11 @@ class PluginCatalog(PluginState):
 
         seen_views: set[str] = set()
         for view in plugin_instance.views:
+            if not isinstance(view, PluginView):
+                raise ValueError(f"Plugin {plugin_id} returned an unregistered view callback")
             name = view.name
-            key = name if name.startswith(f"{plugin_id}.") else f"{plugin_id}.{name}"
+            _check_arity(view.render, 2, f"Plugin {plugin_id} view {name} render callback")
+            key = qualified_view_name(plugin_id, name)
             if name in seen_views or key in self._views:
                 raise ValueError(f"Plugin {plugin_id} registers duplicate view name: {name}")
             seen_views.add(name)
@@ -425,7 +429,6 @@ class PluginCatalog(PluginState):
                 self._command_validators[desc.name] = None
                 self._command_prep_validators[desc.name] = None
         self._view_names = tuple(self._views)
-        self._view_owners = {name: plugin_id for name, (_, plugin_id) in self._views.items()}
         self._observer_owners: dict[ObservedFactKind, tuple[str, ...]] = {
             fact_type: tuple(entry.owner for entry in self._observers if fact_type in entry.kinds) for fact_type in get_args(ObservedFactKind)
         }
@@ -481,15 +484,10 @@ class PluginCatalog(PluginState):
     def views(self) -> tuple[str, ...]:
         return self._view_names
 
-    def view_owner(self, view_name: str) -> str:
-        if view_name in self._view_owners:
-            return self._view_owners[view_name]
-        matches = [owner for _key, (view, owner) in self._views.items() if view.name == view_name]
-        if len(matches) == 1:
-            return matches[0]
-        if len(matches) > 1:
-            raise KeyError(f"Ambiguous view name {view_name!r}; qualify with <owner>.{view_name}")
-        raise KeyError(f"View {view_name} not found in catalog")
+    def view_identity(self, key: str) -> tuple[str, str]:
+        """Registered name and owner for an exact catalog lookup key."""
+        registration, owner = self._views[key]
+        return registration.name, owner
 
     def view_entries(self) -> tuple[tuple[str, str], ...]:
         """Registered ``(view.name, owner)`` pairs in admission order."""

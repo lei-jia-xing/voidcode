@@ -3,9 +3,9 @@
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
-from typing import Literal, Protocol, runtime_checkable
+from typing import Literal
 
 from ._tool_outputs import normalized_table
 from .commands import CommandCatalog, ConfirmationUIType
@@ -257,9 +257,7 @@ class MediaViewData:
 MAX_VIEW_DATA_BYTES = 64 * 1024
 
 
-def _validate_and_parse_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]) -> tuple[Mapping[str, object], ViewData]:
-    """Validate and decode view data in one pass, failing visibly on mismatch."""
-    parsed = parse_view_data(view_type, data)
+def _canonical_view_payload(parsed: ViewData) -> dict[str, object]:
     canonical = asdict(parsed)
     if isinstance(parsed, ChoicesViewData):
         for option in canonical["options"]:
@@ -271,10 +269,26 @@ def _validate_and_parse_view_data(view_type: ConfirmationUIType, data: Mapping[s
         for action in canonical["actions"]:
             if action.get("kind") == "command":
                 action.pop("kind", None)
+    return canonical
+
+
+def view_data_bytes(data: PresentationData) -> int:
+    """Encoded size of typed presentation data, including defaults and wire omissions."""
+    return _payload_bytes(_canonical_view_payload(data))
+
+
+def _payload_bytes(data: Mapping[str, object]) -> int:
+    return len(json.dumps(data, allow_nan=False).encode("utf-8"))
+
+
+def _validate_and_parse_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]) -> tuple[Mapping[str, object], ViewData]:
+    """Validate and decode view data in one pass, failing visibly on mismatch."""
+    parsed = parse_view_data(view_type, data)
+    canonical = _canonical_view_payload(parsed)
     # The limit applies to the canonical (stored) form: defaults materialized by
     # validation (e.g. a choice option's recommended flag) are part of the payload
     # every consumer receives, so a raw-only check could store oversize data.
-    if len(json.dumps(canonical, allow_nan=False).encode("utf-8")) > MAX_VIEW_DATA_BYTES:
+    if _payload_bytes(canonical) > MAX_VIEW_DATA_BYTES:
         raise ValueError(f"View data exceeds {MAX_VIEW_DATA_BYTES} bytes limit")
     return own_json_object(canonical), parsed
 
@@ -285,12 +299,11 @@ def validate_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]
     return owned
 
 
-type ViewData = (
+type PresentationData = (
     NoticeViewData
     | MarkdownViewData
     | FieldsViewData
     | ChoicesViewData
-    | ConfirmationViewData
     | FormViewData
     | DiffViewData
     | StatusViewData
@@ -300,6 +313,8 @@ type ViewData = (
     | UiViewData
 )
 
+
+type ViewData = PresentationData | ConfirmationViewData
 
 _VIEW_MODELS: dict[ConfirmationUIType, type[ViewData]] = {
     "notice": NoticeViewData,
@@ -325,12 +340,29 @@ def parse_view_data(view_type: ConfirmationUIType, data: Mapping[str, object]) -
     return decode_payload(model, data, "view data")
 
 
+def _view_payload(data: PresentationData) -> tuple[ConfirmationUIType, dict[str, object]]:
+    """Derive the wire discriminator from the same registry used for decoding."""
+    for kind, model in _VIEW_MODELS.items():
+        if kind != "confirmation" and type(data) is model:
+            return kind, asdict(data)
+    raise ValueError("presentation requires a typed non-confirmation view")
+
+
+def qualified_view_name(owner: str, name: str) -> str:
+    """Canonical catalog key for a registered view, including already-qualified names."""
+    return name if name.startswith(f"{owner}.") else f"{owner}.{name}"
+
+
 @dataclass(frozen=True, slots=True)
 class ViewCatalogEntry:
     """One admitted view's catalog identity (name + owning plugin), without rendering it."""
 
     name: str
     owner: str
+
+    @property
+    def qualified_name(self) -> str:
+        return qualified_view_name(self.owner, self.name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,6 +395,10 @@ class PluginViewDescriptor:
         validated, parsed = _validate_and_parse_view_data(self.view_type, self.data)
         object.__setattr__(self, "data", validated)
         object.__setattr__(self, "_parsed", parsed)
+
+    @property
+    def qualified_name(self) -> str:
+        return qualified_view_name(self.owner, self.name)
 
     @property
     def parsed_data(self) -> ViewData:
@@ -432,18 +468,53 @@ class ViewsSnapshot:
         return decode_payload(ViewsSnapshot, payload, "views snapshot")
 
 
-@runtime_checkable
-class PluginView(Protocol):
-    """Declarative view provided by a plugin for session/workspace presentation."""
+@dataclass(frozen=True, slots=True)
+class ViewContent:
+    """One rendered author view; registration owns its stable name and Core owns identity."""
 
-    @property
-    def name(self) -> str: ...
+    title: str
+    data: PresentationData
+    live: bool = False
+    live_action: ViewAction | None = None
+    placement: ViewPlacement = "auto"
 
-    def render(
-        self,
-        session_id: str,
-        services: PluginServices,
-    ) -> PluginViewDescriptor: ...
+
+@dataclass(frozen=True, slots=True)
+class PluginView:
+    """An immutable view registration with one read-only render callback."""
+
+    name: str
+    render: Callable[[str, PluginServices], ViewContent]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name.strip():
+            raise ValueError("view name must be non-empty")
+
+
+def view(*, name: str) -> Callable[[Callable[[str, PluginServices], ViewContent]], PluginView]:
+    """Register a declarative view; content never needs to repeat owner or name."""
+
+    def register(render: Callable[[str, PluginServices], ViewContent]) -> PluginView:
+        return PluginView(name, render)
+
+    return register
+
+
+def describe_view(owner: str, name: str, content: ViewContent) -> PluginViewDescriptor:
+    """Project the typed author content to a bounded, runtime-owned wire descriptor."""
+    if not isinstance(content, ViewContent):
+        raise ValueError("view callback must return ViewContent")
+    view_type, data = _view_payload(content.data)
+    return PluginViewDescriptor(
+        owner=owner,
+        name=name,
+        title=content.title,
+        view_type=view_type,
+        data=data,
+        live=content.live,
+        live_action=content.live_action,
+        placement=content.placement,
+    )
 
 
 def choices_dispatch(view: ChoicesViewData, option_id: str) -> tuple[str, dict[str, object]]:

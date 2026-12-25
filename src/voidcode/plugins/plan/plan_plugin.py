@@ -15,17 +15,27 @@ from voidcode.capabilities.prompts import load_prompt
 from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.commands import (
     CommandInvocation,
-    CommandPresentation,
     CommandResult,
     SlashEntry,
     command,
+    present,
 )
 from voidcode.sdk.hooks import ContextContribution, PluginFact, RunFinishedFact
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import PluginQuery, PluginQueryCaller, SessionForkContext
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
-from voidcode.sdk.views import PluginViewDescriptor, ViewAction
+from voidcode.sdk.views import (
+    ChoiceOption,
+    ChoicesViewData,
+    FieldRow,
+    FieldsViewData,
+    MarkdownViewData,
+    StatusViewData,
+    ViewAction,
+    ViewContent,
+    view,
+)
 
 from ._storage import (
     PLAN_FILE_URI as PLAN_FILE_URI,
@@ -234,7 +244,7 @@ def plan_list(args: NoArguments, *, invocation: CommandInvocation, services: Plu
     root = services.session_local_dir(create=False).resolve()
     lines = [f"## Session Plans ({len(raw_entries)})"]
     payload_plans: list[dict[str, object]] = []
-    choice_options: list[dict[str, object]] = []
+    choice_options: list[ChoiceOption] = []
     for uri, path in raw_entries:
         text = _read_plan_path(path, root=root, plan_uri=uri)
         summary = _summary_line(text)
@@ -248,29 +258,13 @@ def plan_list(args: NoArguments, *, invocation: CommandInvocation, services: Plu
         line_count = len(text.splitlines()) if text else 0
         detail = "active" if is_active else f"{line_count} lines"
         preview = "\n".join(text.splitlines()[:16])[:1200] if text else "(empty plan file)"
-        choice_options.append(
-            {
-                "id": uri,
-                "label": label,
-                "recommended": is_active,
-                "detail": detail,
-                "preview": preview,
-            }
-        )
+        choice_options.append(ChoiceOption(uri, label, recommended=is_active, detail=detail, preview=preview))
     content = "\n".join(lines)
     return CommandResult(
         status="ok",
         output=content,
         data={"active_uri": state.plan_uri, "plans": payload_plans},
-        presentation=CommandPresentation(
-            title="Session Plans",
-            view_type="choices",
-            data={
-                "options": choice_options,
-                "action": "plan.use",
-                "argument_name": "target",
-            },
-        ),
+        presentation=present("Session Plans", ChoicesViewData(tuple(choice_options), action="plan.use", argument_name="target")),
     )
 
 
@@ -433,82 +427,49 @@ def plan_fact_observer(fact: PluginFact, context: ToolContext, services: PluginS
         services.emit_notice(f"Approved plan handoff completed ({state.plan_uri}).", level="success", ephemeral=True)
 
 
-class PlanStatusView:
-    """Declarative statusline badge displaying ``PLAN`` and active planning model."""
+@view(name="status")
+def plan_status_view(session_id: str, services: PluginServices) -> ViewContent:
+    """Declarative statusline badge displaying PLAN and active planning model."""
+    _ = session_id
+    overlay = services.overlay_state()
+    if overlay is None:
+        return ViewContent("Plan Mode", StatusViewData("PLAN", "inactive"), placement="overlay")
+    return ViewContent("Plan Mode", StatusViewData("PLAN", overlay.model or "read-only"), live=True, placement="statusline")
 
-    name: str = "status"
 
-    def render(self, session_id: str, services: PluginServices) -> PluginViewDescriptor:
-        _ = session_id
-        overlay = services.overlay_state()
-        if overlay is None:
-            return PluginViewDescriptor(
-                owner="plan",
-                name=self.name,
-                title="Plan Mode",
-                view_type="status",
-                data={"label": "PLAN", "value": "inactive"},
-                live=False,
-                placement="overlay",
-            )
-        model_label = overlay.model or "read-only"
-        return PluginViewDescriptor(
-            owner="plan",
-            name=self.name,
-            title="Plan Mode",
-            view_type="status",
-            data={"label": "PLAN", "value": model_label},
+@view(name="draft")
+def plan_draft_view(session_id: str, services: PluginServices) -> ViewContent:
+    """Declarative live/overlay summary of active draft or handoff."""
+    _ = session_id
+    overlay = services.overlay_state()
+    state, _ = _load_plan_state(services)
+    draft_text = _read_plan_file(services, state.plan_uri)
+    summary = _summary_line(draft_text)
+    if overlay is not None and (draft_text is not None or state.focus):
+        rows = [FieldRow("Plan File", state.plan_uri)]
+        if state.focus:
+            rows.append(FieldRow("Focus", state.focus[:120]))
+        if summary:
+            rows.append(FieldRow("Summary", summary))
+        return ViewContent(
+            f"Plan Draft · {overlay.model or 'read-only'}",
+            FieldsViewData(tuple(rows)),
             live=True,
-            placement="statusline",
+            live_action=ViewAction(label="/plan to review", action="plan"),
+            placement="live",
         )
-
-
-class PlanDraftView:
-    """Declarative live/overlay summary of the active ``local://plans/`` draft or handoff."""
-
-    name: str = "draft"
-
-    def render(self, session_id: str, services: PluginServices) -> PluginViewDescriptor:
-        _ = session_id
-        overlay = services.overlay_state()
-        state, _ = _load_plan_state(services)
-        draft_text = _read_plan_file(services, state.plan_uri)
-        summary = _summary_line(draft_text)
-        if overlay is not None and (draft_text is not None or state.focus):
-            rows: list[dict[str, str]] = [{"label": "Plan File", "value": state.plan_uri}]
-            if state.focus:
-                rows.append({"label": "Focus", "value": state.focus[:120]})
-            if summary:
-                rows.append({"label": "Summary", "value": summary})
-            return PluginViewDescriptor(
-                owner="plan",
-                name=self.name,
-                title=f"Plan Draft · {overlay.model or 'read-only'}",
-                view_type="fields",
-                data={"rows": rows},
-                live=True,
-                live_action=ViewAction(label="/plan to review", action="plan"),
-                placement="live",
-            )
-        if overlay is None and state.phase == "approved":
-            return PluginViewDescriptor(
-                owner="plan",
-                name=self.name,
-                title="Approved Plan",
-                view_type="status",
-                data={"label": "Plan Handoff", "value": summary or state.focus or state.plan_uri},
-                live=True,
-                placement="live",
-            )
-        return PluginViewDescriptor(
-            owner="plan",
-            name=self.name,
-            title="Plan Draft",
-            view_type="markdown",
-            data={"content": _render_plan_markdown(state, model=overlay.model if overlay else None, draft_text=draft_text)},
-            live=False,
-            placement="overlay",
+    if overlay is None and state.phase == "approved":
+        return ViewContent(
+            "Approved Plan",
+            StatusViewData("Plan Handoff", summary or state.focus or state.plan_uri),
+            live=True,
+            placement="live",
         )
+    return ViewContent(
+        "Plan Draft",
+        MarkdownViewData(_render_plan_markdown(state, model=overlay.model if overlay else None, draft_text=draft_text)),
+        placement="overlay",
+    )
 
 
 _ACTIVE_PLANS_LOCK = threading.Lock()

@@ -14,10 +14,10 @@ from voidcode.capabilities.plan_queries import ACTIVE_PLAN
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import (
     CommandInvocation,
-    CommandPresentation,
     CommandResult,
     SlashEntry,
     command,
+    present,
 )
 from voidcode.sdk.hooks import InvocationFinishedFact
 from voidcode.sdk.provider import ProviderMessage, ProviderTurnResult
@@ -31,7 +31,7 @@ from voidcode.sdk.services import (
 )
 from voidcode.sdk.tools import ToolEffect, clip_utf8_bytes
 from voidcode.sdk.transcript import ContextRecord
-from voidcode.sdk.views import ViewAction
+from voidcode.sdk.views import MarkdownViewData, ViewAction
 
 from .compaction_plugin import _read_window
 
@@ -364,14 +364,7 @@ def handoff_command(args: _HandoffArgs, invocation: CommandInvocation, services:
         f"*Source: `{info.session_id[:8]}` · turn {info.turn} · {summary_source} summary"
         f" · {len(modified_files)} modified file(s) · {len(plans)} plan(s)*"
     )
-    presentation = CommandPresentation(
-        title="Session Handoff",
-        view_type="markdown",
-        data={
-            "content": f"{preview_note}\n\n{brief}",
-            "actions": [action.as_payload() for action in actions],
-        },
-    )
+    presentation = present("Session Handoff", MarkdownViewData(f"{preview_note}\n\n{brief}", actions=actions))
     return CommandResult(
         status="ok",
         output=brief,

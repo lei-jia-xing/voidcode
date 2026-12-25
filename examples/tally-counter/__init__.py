@@ -8,7 +8,6 @@ goes through optimistic ``get_state``/``replace_state`` versioning.
 
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import cast
@@ -20,7 +19,7 @@ from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import Plugin, StateSchema
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import TextOutput, ToolEffect, ToolFailure, ToolResult, ToolSuccess, tool
-from voidcode.sdk.views import ComponentStyle, PluginViewDescriptor, StatusViewData
+from voidcode.sdk.views import ComponentStyle, StatusViewData, ViewContent, view
 
 SCHEMA_VERSION = 1
 _STATE_KEYS: frozenset[str] = frozenset({"schema_version", "total", "updates"})
@@ -118,36 +117,25 @@ def tally(args: Mapping[str, object], *, invocation: CommandInvocation, services
     )
 
 
-class TallyView:
-    name: str = "tally"
-
-    def render(
-        self,
-        session_id: str,
-        services: PluginServices,
-    ) -> PluginViewDescriptor:
-        _ = session_id
-        state, _version = _load(services)
-        return PluginViewDescriptor(
-            owner="tally-counter",
-            name=self.name,
-            title="Tally",
-            view_type="status",
-            data=dataclasses.asdict(
-                StatusViewData(
-                    label="Tally",
-                    value=f"{state.total} ({state.updates} update(s))",
-                    style=ComponentStyle(foreground="#12ab34"),
-                )
-            ),
-        )
+@view(name="tally")
+def tally_view(session_id: str, services: PluginServices) -> ViewContent:
+    _ = session_id
+    state, _version = _load(services)
+    return ViewContent(
+        title="Tally",
+        data=StatusViewData(
+            label="Tally",
+            value=f"{state.total} ({state.updates} update(s))",
+            style=ComponentStyle(foreground="#12ab34"),
+        ),
+    )
 
 
 def create_plugin(_config: Mapping[str, object] | None = None) -> Plugin:
     return Plugin(
         tools=(tally_add,),
         commands=(tally,),
-        views=(TallyView(),),
+        views=(tally_view,),
         state=StateSchema(
             version=SCHEMA_VERSION,
             schema={

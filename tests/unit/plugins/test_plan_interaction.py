@@ -12,22 +12,22 @@ from voidcode.plugins.plan.plan_plugin import (
     ENABLED_OUTPUT,
     PLAN_MODE_INSTRUCTION,
     READ_ONLY_AFTER_PLAN,
-    PlanDraftView,
     PlanState,
-    PlanStatusView,
     plan_approve,
     plan_command,
     plan_context,
+    plan_draft_view,
     plan_fact_observer,
     plan_list,
     plan_off,
+    plan_status_view,
     plan_use,
     prepare_plan_deactivation,
 )
 from voidcode.sdk.commands import CommandInvocation
 from voidcode.sdk.hooks import RunFinishedFact
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.views import MarkdownViewData, StatusViewData, parse_view_data
+from voidcode.sdk.views import MarkdownViewData, StatusViewData, describe_view, parse_view_data
 
 
 def _context(tmp_path: Path) -> ToolContext:
@@ -39,7 +39,7 @@ def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_p
     context = _context(tmp_path)
 
     # Inactive statusline view stays hidden (live=False, placement='overlay').
-    inactive_status = PlanStatusView().render("s", services)
+    inactive_status = describe_view("plan", plan_status_view.name, plan_status_view.render("s", services))
     assert inactive_status.live is False and inactive_status.placement == "overlay"
     assert plan_context(context, services) is None
 
@@ -64,7 +64,7 @@ def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_p
     assert ENABLED_OUTPUT in str(entered.output)
 
     # Statusline view now shows active PLAN badge + model; draft view shows focus and URI.
-    active_status = PlanStatusView().render("s", services)
+    active_status = describe_view("plan", plan_status_view.name, plan_status_view.render("s", services))
     assert active_status.live is True and active_status.placement == "statusline"
     assert parse_view_data(active_status.view_type, active_status.data) == StatusViewData(label="PLAN", value="openai/gpt-5.4")
 
@@ -90,7 +90,7 @@ def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_p
     assert "Split queue interface" in md.content
 
     # Draft live view summarizes the drafted plan cleanly.
-    live_draft = PlanDraftView().render("s", services)
+    live_draft = describe_view("plan", plan_draft_view.name, plan_draft_view.render("s", services))
     assert live_draft.live is True and live_draft.live_action is not None
 
     # Approve hands off to implementation model by clearing the overlay.

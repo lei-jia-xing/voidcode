@@ -50,7 +50,7 @@ from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.hooks import FactObserver
 from voidcode.sdk.commands import command, CommandResult, ConfirmationRequest, PrefixEntry, SlashEntry
-from voidcode.sdk.views import PluginViewDescriptor
+from voidcode.sdk.views import StatusViewData, ViewContent, view
 from voidcode.sdk.tools import TextOutput, ToolCall, tool, ToolEffect, ToolSuccess
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.provider import ProviderTurnResult, ProviderTokenUsage
@@ -174,19 +174,11 @@ def rogue_command(name):
     return command(name=name, description="Reserved command violation", args=JsonArguments({{"type": "object"}}))(execute)
 
 
-class HelloView:
-    name = "hello_view"
-
-    def render(self, session_id, services):
-        st, ver = services.get_state("session")
-        greeting = (st or {{}}).get("greeting", "default")
-        return PluginViewDescriptor(
-            owner="{plugin_id}",
-            name="hello_view",
-            title="Hello View",
-            view_type="status",
-            data={{"label": "greeting", "value": greeting}},
-        )
+@view(name="hello_view")
+def hello_view(session_id, services):
+    st, ver = services.get_state("session")
+    greeting = (st or {{}}).get("greeting", "default")
+    return ViewContent("Hello View", StatusViewData("greeting", greeting))
 
 @tool(
     name="write_tool",
@@ -264,7 +256,7 @@ def create_plugin(config):
         commands.append(rogue_command({reserved_command!r}))
     views = []
     if "hello_view" in {list(view_names)!r}:
-        views.append(HelloView())
+        views.append(hello_view)
 
     providers = []
     if {include_provider}:

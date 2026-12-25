@@ -7,10 +7,11 @@ from typing import Literal, Required, TypedDict
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments
-from voidcode.sdk.commands import Command, CommandInvocation, CommandPresentation, CommandResult, SlashEntry, command
+from voidcode.sdk.commands import Command, CommandInvocation, CommandResult, SlashEntry, command, present
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.services import PluginServices
+from voidcode.sdk.views import ChoiceOption, ChoicesViewData, MarkdownViewData, NoticeViewData, ViewAction
 
 from .types import (
     McpCachedServerSurface,
@@ -116,52 +117,35 @@ def mcp_inventory_command(manager: McpManager) -> Command:
                     lines.append(f"- {str(prompt['name'])[:120]}: {str(prompt.get('title') or prompt.get('description') or '')[:120]}")
                     if prompt["arguments"]:
                         lines.append(f"  Arguments: {', '.join(prompt['arguments'])[:240]}")
-            actions: list[dict[str, object]] = [{"label": "Back to servers", "action": "mcp"}]
+            actions = [ViewAction("Back to servers", "mcp")]
             if args.offset:
                 actions.append(
-                    {
-                        "label": f"Previous {args.kind}",
-                        "action": "mcp",
-                        "arguments": {"server": selected, "kind": args.kind, "offset": max(0, args.offset - 10)},
-                    }
+                    ViewAction(f"Previous {args.kind}", "mcp", {"server": selected, "kind": args.kind, "offset": max(0, args.offset - 10)})
                 )
             if args.offset + 10 < len(items):
-                actions.append(
-                    {
-                        "label": f"Next {args.kind}",
-                        "action": "mcp",
-                        "arguments": {"server": selected, "kind": args.kind, "offset": args.offset + 10},
-                    }
-                )
+                actions.append(ViewAction(f"Next {args.kind}", "mcp", {"server": selected, "kind": args.kind, "offset": args.offset + 10}))
             if isinstance(known, int):
                 lines.append(f"Showing {args.kind} {args.offset}–{min(args.offset + 10, known)} of {known}.")
             return CommandResult(
                 status="ok",
                 output="\n".join(lines),
                 data={"server": server, "kind": args.kind},
-                presentation=CommandPresentation(
-                    title="MCP server details",
-                    view_type="markdown",
-                    data={"content": "\n\n".join(lines), "actions": actions},
-                ),
+                presentation=present("MCP server details", MarkdownViewData("\n\n".join(lines), actions=tuple(actions))),
             )
         if not servers:
-            presentation = CommandPresentation(
-                title="MCP servers",
-                view_type="notice",
-                data={"message": "No MCP servers are configured. Configure servers in voidcode.toml, then run /reload."},
+            presentation = present(
+                "MCP servers", NoticeViewData("No MCP servers are configured. Configure servers in voidcode.toml, then run /reload.")
             )
         else:
-            presentation = CommandPresentation(
-                title="MCP servers",
-                view_type="choices",
-                data={
-                    "options": [
-                        {"id": row["name"], "label": f"{_display_text(str(row['name']), MAX_SERVER_NAME_CHARS)} · {row['status']}"} for row in servers
-                    ],
-                    "action": "mcp",
-                    "argument_name": "server",
-                },
+            presentation = present(
+                "MCP servers",
+                ChoicesViewData(
+                    tuple(
+                        ChoiceOption(row["name"], f"{_display_text(str(row['name']), MAX_SERVER_NAME_CHARS)} · {row['status']}") for row in servers
+                    ),
+                    action="mcp",
+                    argument_name="server",
+                ),
             )
         return CommandResult(
             status="ok",
@@ -213,11 +197,7 @@ def _disabled_result() -> CommandResult:
         status="ok",
         output=MCP_DISABLED_MESSAGE,
         data={"enabled": False},
-        presentation=CommandPresentation(
-            title="MCP servers",
-            view_type="notice",
-            data={"message": MCP_DISABLED_MESSAGE},
-        ),
+        presentation=present("MCP servers", NoticeViewData(MCP_DISABLED_MESSAGE)),
     )
 
 

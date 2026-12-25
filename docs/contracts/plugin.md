@@ -547,25 +547,25 @@ Run these in order; each step's failure names the layer at fault.
    (`tests/integration/test_tally_example.py` is the working template).
 5. **Views** — `voidcode rpc views <sid>` renders every contributed view under one
    captured revision; a failing view degrades to a `notice` naming the
-   view, never a missing payload. Plugin authors keep constructing
-   `PluginViewDescriptor(..., data={...})` with plain mappings; clients
-   decode with the strict `from_payload` constructors
+   view, never a missing payload. Register with `@view(name="status")`;
+   the handler receives `session_id, services` and returns typed
+   `ViewContent("Count", StatusViewData("Count", "2"), placement="statusline")`.
+   Core stamps owner and name from the admitted registration, including on a
+   render failure. A view selector is its owner-qualified name (an explicitly
+   qualified registration such as `goal.details` is not prefixed again). The same typed
+   data can be used for command presentations with `present(title, data)`.
+   Clients decode the wire with strict `from_payload` constructors
    (`NoticeViewData` … `StatusViewData`, `PluginViewDescriptor`,
    `ViewsSnapshot`, `CommandCatalog`, `CommandDescriptor`,
-   `ConfirmationRequest`) or `parse_view_data(view_type,
-   descriptor.data)`. Views style via an optional `style` object on the data
-   mapping — `{"highlight": "success", "foreground": "#22c55e",
-   "background": null}` (`highlight` optional, maps to the active client theme's
-   `HighlightGroup`; explicit `#RRGGBB` / ANSI-16 colors override the group, no
-   raw CSS/ANSI/markup); absent style renders the client's built-in default, and
-   `dataclasses.asdict(StatusViewData(label="Count", value="2",
-   style=ComponentStyle(foreground="#12ab34")))` is the supported author
-   pattern, as in the tally example (`style` is never a top-level
-   `PluginViewDescriptor` field). For composable declarative layouts, use
-   `voidcode.sdk.ui` (`ui_view`, `ui_presentation`, `col`, `row`, `panel`, `text`,
-   `span`, `badge`, `key_hint`, `progress`, `spinner`, `kv`, `bullets`, `table`,
-   `markdown`, `code`, `diff`, `when`), which compiles to bounded, JSON-safe
-   `view_type="ui"` (`UiViewData`) trees; `PluginViewDescriptor(placement="statusline")`
+   `ConfirmationRequest`) or `parse_view_data(view_type, descriptor.data)`.
+   Use an optional typed `ComponentStyle` on the data, e.g.
+   `StatusViewData("Count", "2", style=ComponentStyle(foreground="#12ab34"))`.
+   Highlight names map to the client's theme; explicit #RRGGBB / ANSI-16 colors
+   override the group; no raw CSS/ANSI/markup. For composable declarative layouts,
+   build `UiViewData(ui.col(...))` using `voidcode.sdk.ui` (`col`, `row`, `panel`,
+   `text`, `span`, `badge`, `key_hint`, `progress`, `spinner`, `kv`, `bullets`,
+   `table`, `markdown`, `code`, `diff`, `when`). The existing bounded,
+   JSON-safe presentation contract applies. `ViewContent(placement="statusline", ...)`
    targets the statusline. Dispatch semantics live in `choices_dispatch`,
    `validate_form_submission` (native numeric prefill accepted; typed strings validated strictly), and
    `is_read_only_load` (load runs only when the catalog command declares exactly the `read` effect).
@@ -588,10 +588,8 @@ Common refusals and their fixes:
 
 ### Interactive command results
 
-A successful `CommandResult` may include a `CommandPresentation(title, view_type,
-data)` using the same bounded, validated view data as plugin views. Use `choices`
-for selectable lists, `form` for editing, and `markdown`/`fields`/`status` for
-readable details. Keep `output` as the human receipt for CLI/history consumers.
+A successful `CommandResult` may include `presentation=present(title, data)` using the same bounded, typed view data as plugin views. Use `ChoicesViewData`
+for selectable lists, `FormViewData` for editing, and `MarkdownViewData`, `FieldsViewData`, or `StatusViewData` for readable details. The discriminator is derived from the payload type. `view_data_bytes(data)` reports canonical encoded size for paginated views. Keep `output` as the human receipt for CLI/history consumers.
 Presentations cannot carry confirmations: governed confirmation still uses
 `ConfirmationRequest` and its durable request id.
 

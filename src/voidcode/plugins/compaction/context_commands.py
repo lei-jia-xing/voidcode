@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from voidcode.capabilities.context_queries import CONTEXT_STATS, ContextStatsReport, ContextStatsRequest
-from voidcode.sdk import ui
 from voidcode.sdk.arguments import NoArguments
 from voidcode.sdk.commands import (
     Command,
@@ -12,12 +11,13 @@ from voidcode.sdk.commands import (
     CommandResult,
     SlashEntry,
     command,
+    present,
 )
 from voidcode.sdk.plugin import PluginQueryCaller
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 from voidcode.sdk.ui import UiViewData
-from voidcode.sdk.views import PluginViewDescriptor
+from voidcode.sdk.views import PluginView, ViewContent, view
 
 from .compaction_plugin import CompactionConfig
 from .context_render import render_context_markdown, render_context_ui
@@ -35,7 +35,7 @@ def create_context_command(config: CompactionConfig, *, cache: ContextStatsCache
     def prepare_input(invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
         _ = invocation
         _report, view_data = _capture(services)
-        return ui.ui_presentation(title="Context Usage & Compaction", root=view_data.root)
+        return present("Context Usage & Compaction", view_data)
 
     @command(
         args=NoArguments,
@@ -53,34 +53,23 @@ def create_context_command(config: CompactionConfig, *, cache: ContextStatsCache
             status="ok",
             output=render_context_markdown(report),
             data=report.as_payload(),
-            presentation=ui.ui_presentation(title="Context Usage & Compaction", root=view_data.root),
+            presentation=present("Context Usage & Compaction", view_data),
         )
 
     return handle
 
 
-class ContextStatsView:
+def create_context_view(config: CompactionConfig, *, cache: ContextStatsCache | None = None) -> PluginView:
     """Declarative plugin view exposing context breakdown and compaction savings."""
 
-    name: str = "context"
+    @view(name="context")
+    def render(session_id: str, services: PluginServices) -> ViewContent:
+        report = collect_context_stats(services, config)
+        if cache is not None:
+            cache.put(session_id, report)
+        return ViewContent("Context Usage & Compaction", render_context_ui(report), placement="overlay")
 
-    def __init__(self, config: CompactionConfig, *, cache: ContextStatsCache | None = None) -> None:
-        self._config = config
-        self._cache = cache
-
-    def render(self, session_id: str, services: PluginServices) -> PluginViewDescriptor:
-        report = collect_context_stats(services, self._config)
-        if self._cache is not None:
-            self._cache.put(session_id, report)
-        view_data = render_context_ui(report)
-        return ui.ui_view(
-            owner="compaction",
-            name=self.name,
-            title="Context Usage & Compaction",
-            root=view_data.root,
-            live=False,
-            placement="overlay",
-        )
+    return render
 
 
 def query_context_stats(cache: ContextStatsCache, _request: ContextStatsRequest, caller: PluginQueryCaller) -> ContextStatsReport | None:
@@ -93,4 +82,4 @@ def create_context_query(cache: ContextStatsCache):
     return CONTEXT_STATS.bind(lambda request, caller: query_context_stats(cache, request, caller))
 
 
-__all__ = ["create_context_command", "ContextStatsView", "create_context_query", "query_context_stats"]
+__all__ = ["create_context_command", "create_context_view", "create_context_query", "query_context_stats"]

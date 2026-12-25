@@ -38,7 +38,7 @@ from voidcode.sdk.tools import (
     ToolSuccess,
     is_read_tier,
 )
-from voidcode.sdk.views import PluginViewDescriptor
+from voidcode.sdk.views import PluginViewDescriptor, describe_view
 
 from ..services import RuntimeServices
 from ._base import MAX_QUERY_RESULT_BYTES
@@ -440,7 +440,7 @@ class PluginDispatch(PluginLeases):
         )
         services = RuntimeServices(self, lease)
         try:
-            return view_instance.render(session_id, services)
+            return describe_view(view_owner, view_instance.name, view_instance.render(session_id, services))
         except Exception as exc:
             raise RuntimeError(f"View {name} of {view_owner} failed: {exc}") from exc
         finally:
