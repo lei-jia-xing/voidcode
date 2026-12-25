@@ -79,6 +79,11 @@ class SessionParams(RpcModel):
     session_id: SessionId
 
 
+class SessionReferenceParams(RpcModel):
+    reference: SessionId
+    include_archived: bool = True
+
+
 class ArtifactReadParams(RpcModel):
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     offset: int = Field(default=0, ge=0)

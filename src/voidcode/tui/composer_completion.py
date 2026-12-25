@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -32,16 +32,22 @@ class ComposerCompletion:
         candidates: Sequence[str],
         index: int = 0,
         target_range: tuple[int, int] | None = None,
+        *,
+        path_candidates: Iterable[str] = (),
     ) -> None:
         """Open the popup over ``candidates`` (empty closes it)."""
+        self.completion_path_candidates = frozenset(path_candidates)
         self._completion = tuple(candidates)
         self._completion_index = min(max(0, index), max(0, len(self._completion) - 1))
         self._completion_range = target_range if self._completion else None
+        self.completion_notice = ""
         if not self._completion:
             self.completion_preview = ""
 
-    def accept_completion_with(self: Composer, replacement: str) -> None:
+    def accept_completion_with(self: Composer, replacement: str, *, cursor_before_suffix: int = 0) -> None:
         """Replace the target token (or draft) with ``replacement``."""
+        if not 0 <= cursor_before_suffix <= len(replacement):
+            raise ValueError("invalid completion caret suffix")
         self._before_edit()
         if self._completion_range is not None:
             start, end = self._completion_range
@@ -52,10 +58,10 @@ class ComposerCompletion:
             if replacement:
                 self._adjust_blocks_for_insert(del_start, len(replacement))
                 self._text = self._text[:del_start] + replacement + self._text[del_start:]
-            self._cursor = del_start + len(replacement)
+            self._cursor = del_start + len(replacement) - cursor_before_suffix
         else:
             self._text = replacement
-            self._cursor = len(self._text)
+            self._cursor = len(self._text) - cursor_before_suffix
             self._paste_blocks = []
         self.set_completion(())
         self._edited()

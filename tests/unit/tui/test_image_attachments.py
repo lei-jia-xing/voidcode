@@ -471,6 +471,36 @@ def test_withdraw_receipt_does_not_erase_cleared_draft_recovery() -> None:
     assert app.composer.value == "important newer draft"
 
 
+def test_switch_keeps_cleared_draft_recovery_and_rejects_stale_clipboard(tmp_path: Path) -> None:
+    app, _, _ = _app()
+    path = _image(tmp_path / "source.png")
+    app._attach_image_paths((str(path),))
+    before = app.state.pending_images.items
+    app.composer.set_text("recover me")
+    app.composer.handle_key(Key("left"))
+    caret = app.composer.cursor
+    app.composer.clear_for_recall()
+    assert app.composer.can_recall_cleared
+    old_generation = app._generation
+    app._switch_session("s2")
+    assert app.composer.value == ""
+    assert not app.composer.can_recall_cleared
+    assert app.state.pending_images.items == ()
+    app.event_queue.put(events.ClipboardImageEvent(image=before[0], session_id="s1", generation=old_generation))
+    app._drain_events()
+    assert app.state.pending_images.items == ()
+    app.composer.set_text("other")
+    app._switch_session("s1")
+    assert app.composer.can_recall_cleared
+    app.composer.handle_key(Key("up"))
+    assert app.composer.value == "recover me"
+    assert app.composer.cursor == caret
+    assert app.state.pending_images.items == before
+    app._switch_session("s2")
+    assert app.composer.value == "other"
+    assert app.state.pending_images.items == ()
+
+
 def test_cancelled_recall_reply_keeps_new_draft_and_its_own_images() -> None:
     app, _, _ = _app()
     item = events.CancelledFollowup("cid", "cancelled prompt", 0, ())

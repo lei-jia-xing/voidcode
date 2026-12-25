@@ -249,7 +249,7 @@ CLI_SPEC = CliCommand(
                     action="store_true",
                     default=False,
                     value_kind="none",
-                    help="Run in a temporary state directory outside the workspace and remove it on exit",
+                    help="Use temporary state outside the workspace, deleted on exit; parked approvals, asks and exhausted budgets cannot be resumed",
                 ),
                 CliOption(
                     ("--bare",),

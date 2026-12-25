@@ -16,6 +16,7 @@ from . import events, operations
 from .composer import SHELL_ESCAPE_PREFIX, Composer
 from .formatting import notice_row
 from .input_catalog import ArgumentSuggestions, InputCatalog, PathArgumentHint, SessionArgumentHint
+from .path_text import CompletionReplacement, quoted_path_at, quoted_path_under_cursor, workspace_path_replacement
 from .shell_completion import ShellPathToken, shell_path_replacement, shell_path_token
 from .styles import Styles
 from .work import WorkGroup
@@ -111,9 +112,9 @@ class CompletionController:
         self._active_preview: _ResourcePreviewRound | None = None
         self._preview_cache: OrderedDict[tuple[str, str], ResourcePreview | None] = OrderedDict()
         self._failure_reported: str | None = None
-        self._replacements: dict[str, str] = {}
+        self._replacements: dict[str, CompletionReplacement] = {}
 
-    def path_replacement(self, candidate: str) -> str | None:
+    def path_replacement(self, candidate: str) -> CompletionReplacement | None:
         """The accepted-text replacement for one popup candidate, if it is a path or resource."""
         return self._replacements.get(candidate)
 
@@ -156,6 +157,21 @@ class CompletionController:
         if dismissed or self._composer.value.startswith(SHELL_ESCAPE_PREFIX) or catalog.is_prefix(self._composer.value):
             self._clear_popup()
             return
+        # A known one-path slash argument owns its entire input before generic
+        # prompt-token detection; spaces in a directory name are not new args.
+        draft = self._composer.value
+        cursor = self._composer.cursor
+        prefix = draft[:cursor].lstrip()
+        path_argument = catalog.complete_arguments(prefix[1:]) if prefix.startswith("/") else None
+        if isinstance(path_argument, PathArgumentHint):
+            if not catalog.revision:
+                catalog = ensure_catalog()
+            start = cursor - len(path_argument.query)
+            quoted = quoted_path_at(draft, start, cursor)
+            end = quoted.end if quoted is not None else max(cursor, len(draft.rstrip()))
+            query = quoted.query if quoted is not None else path_argument.query.removeprefix("@")
+            self._queue_path_argument(query, (start, end), catalog_revision=catalog.revision, session_id=session_id, generation=generation)
+            return
         path_token = self._path_completion_token()
         if path_token is not None:
             start, end, query = path_token
@@ -165,7 +181,7 @@ class CompletionController:
                 self._composer.completion_descriptions = {root_uri: _RESOURCE_SCHEME_DESCRIPTIONS[scheme]}
                 self._composer.completion_groups = {root_uri}
                 self._composer.set_completion((root_uri,), index=0, target_range=(start, end))
-                self._replacements = {root_uri: root_uri}
+                self._replacements = {root_uri: CompletionReplacement(root_uri)}
                 return
             try:
                 request = query if _resource_scheme(query) is not None else self.path_request(query)
@@ -196,25 +212,6 @@ class CompletionController:
                 suggestions = arg_match.suggestions
                 arg_start = slash_idx + 1 + len(prefix) - len(arg_match.partial)
                 target_range = (arg_start, token_end)
-            elif isinstance(arg_match, PathArgumentHint):
-                arg_start = slash_idx + 1 + len(prefix) - len(arg_match.query)
-                try:
-                    request: PathCompletionRequest | events.SessionCompletionRequest = self.path_request(arg_match.query)
-                except ValueError as exc:
-                    message = f"@path completion unavailable: {exc}"
-                    if self._failure_reported != message:
-                        self._failure_reported = message
-                        self._event_queue.put(events.NoticeEvent(text=message, tone="warning", session_id=session_id, generation=generation))
-                    self._clear_popup()
-                    return
-                self._queue_completion(
-                    request,
-                    (arg_start, token_end),
-                    catalog_revision=catalog.revision,
-                    session_id=session_id,
-                    generation=generation,
-                )
-                return
             elif isinstance(arg_match, SessionArgumentHint):
                 arg_start = slash_idx + 1 + len(prefix) - len(arg_match.query)
                 session_req = events.SessionCompletionRequest(
@@ -236,7 +233,9 @@ class CompletionController:
             index=candidates.index(selected) if selected in candidates else 0,
             target_range=target_range,
         )
-        self._replacements = {suggestion.path: suggestion.replacement for suggestion in suggestions if suggestion.replacement is not None}
+        self._replacements = {
+            suggestion.path: CompletionReplacement(suggestion.replacement) for suggestion in suggestions if suggestion.replacement is not None
+        }
         self._composer.completion_descriptions = {suggestion.path: suggestion.detail for suggestion in suggestions}
         self._composer.completion_groups = {suggestion.path for suggestion in suggestions if suggestion.has_children}
 
@@ -366,6 +365,10 @@ class CompletionController:
         text = self._composer.value
         cursor = self._composer.cursor
 
+        quoted = quoted_path_under_cursor(text, cursor)
+        if quoted is not None:
+            return quoted.start, quoted.end, quoted.query
+
         at_idx = text[:cursor].rfind("@")
         if at_idx >= 0 and (at_idx == 0 or text[at_idx - 1] in " \t\n([{\"':"):
             token_mid = text[at_idx:cursor]
@@ -447,6 +450,26 @@ class CompletionController:
         )
         return None
 
+    def _queue_path_argument(
+        self,
+        query: str,
+        target_range: tuple[int, int],
+        *,
+        catalog_revision: str,
+        session_id: str,
+        generation: int,
+    ) -> None:
+        try:
+            request = self.path_request(query)
+        except ValueError as exc:
+            message = f"@path completion unavailable: {exc}"
+            if self._failure_reported != message:
+                self._failure_reported = message
+                self._event_queue.put(events.NoticeEvent(text=message, tone="warning", session_id=session_id, generation=generation))
+            self._clear_popup()
+            return
+        self._queue_completion(request, target_range, catalog_revision=catalog_revision, session_id=session_id, generation=generation)
+
     def _queue_completion(
         self,
         request: PathCompletionRequest | events.SessionCompletionRequest | str,
@@ -495,24 +518,27 @@ class CompletionController:
         active: _CompletionRound,
     ) -> None:
         descriptions: dict[str, str] = {}
-        replacements: dict[str, str] = {}
+        replacements: dict[str, CompletionReplacement] = {}
         groups: set[str] = set()
+        path_candidates: set[str] = set()
         for entry in result.entries:
             if isinstance(entry, events.SessionCompletionEntry):
                 descriptions[entry.session_id] = entry.detail
-                replacements[entry.session_id] = f"{entry.session_id} "
+                replacements[entry.session_id] = CompletionReplacement(f"{entry.session_id} ")
                 continue
             if isinstance(entry, ResourceCompletionEntry):
                 descriptions[entry.uri] = entry.label or f"{_resource_scheme(entry.uri)} resource"
-                replacements[entry.uri] = f"{entry.uri} "
+                replacements[entry.uri] = CompletionReplacement(f"{entry.uri} ")
                 continue
             if active.shell_token is not None:
-                replacement = shell_path_replacement(active.shell_token, entry.path, entry.kind)
-                if replacement is None:
-                    continue
+                shell_replacement = shell_path_replacement(active.shell_token, entry.path, entry.kind)
+                replacement = CompletionReplacement(shell_replacement) if shell_replacement is not None else None
             else:
-                replacement = entry.path if entry.kind == "directory" else f"{entry.path} "
+                replacement = workspace_path_replacement(entry.path, entry.kind)
+            if replacement is None:
+                continue
             descriptions[entry.path] = entry.kind
+            path_candidates.add(entry.path)
             replacements[entry.path] = replacement
         if (
             active.shell_token is None
@@ -523,12 +549,22 @@ class CompletionController:
             for scheme in RESOURCE_COMPLETION_SCHEMES:
                 root_uri = f"{scheme}://"
                 descriptions[root_uri] = _RESOURCE_SCHEME_DESCRIPTIONS[scheme]
-                replacements[root_uri] = root_uri
+                replacements[root_uri] = CompletionReplacement(root_uri)
                 groups.add(root_uri)
         self._composer.completion_descriptions = descriptions
         self._composer.completion_groups = groups
-        self._composer.set_completion(tuple(replacements), target_range=active.target_range)
+        self._composer.set_completion(tuple(replacements), target_range=active.target_range, path_candidates=path_candidates)
         self._replacements = replacements
+        if isinstance(result, PathCompletionResult) and isinstance(active.request, PathCompletionRequest):
+            at_reference = active.draft[active.target_range[0] : active.target_range[0] + 1] == "@"
+            if result.truncated:
+                self._composer.completion_notice = f"{len(result.entries)} paths returned · refine search"
+            elif not replacements:
+                self._composer.completion_notice = (
+                    "No paths · @**/name searches deeper" if at_reference and active.request.depth == 1 else "No matching existing paths"
+                )
+            elif at_reference and not active.request.query and active.request.depth == 1:
+                self._composer.completion_notice = "@**/name searches nested files"
 
     def _clear_popup(self) -> None:
         self._composer.set_completion(())
