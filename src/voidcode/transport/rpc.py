@@ -482,6 +482,7 @@ class RpcConnection:
                 params.session_id,
                 after_sequence=params.after_sequence,
                 tail_limit=params.tail_limit,
+                through_sequence=row.last_event_sequence,
             )
             if self.closed or cancelled.is_set():
                 raise ValueError("subscription cancelled before attachment")

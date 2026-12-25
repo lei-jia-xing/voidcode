@@ -176,23 +176,24 @@ class _EventStreamMixin(_ConnectionStore):
             )
             return _decode_event_views(rows, payload_budget=payload_budget)
 
-    def tail_window(self, session_id: str, *, after_sequence: int = 0, tail_limit: int) -> tuple[int, int]:
-        """Return ``(start_after_sequence, skipped_events)`` covering at most the newest ``tail_limit`` durable events after ``after_sequence``."""
+    def tail_window(self, session_id: str, *, after_sequence: int = 0, tail_limit: int, through_sequence: int | None = None) -> tuple[int, int]:
+        """Return the newest durable window, optionally bounded to an already captured tip."""
         if type(tail_limit) is not int or tail_limit < 1:
             raise ValueError("tail_limit must be a positive integer")
         progress_type = EventType.PROVIDER_PROGRESS.value
         with self._lock:
             self._check_open()
-            self.session(session_id)
+            row = self.session(session_id)
+            tip = row.last_event_sequence if through_sequence is None else through_sequence
             rows = self._connection.execute(
                 """
                 SELECT sequence
                 FROM session_events
-                WHERE session_id = ? AND sequence > ? AND event_type != ?
+                WHERE session_id = ? AND sequence > ? AND sequence <= ? AND event_type != ?
                 ORDER BY sequence DESC
                 LIMIT ?
                 """,
-                (session_id, after_sequence, progress_type, tail_limit),
+                (session_id, after_sequence, tip, progress_type, tail_limit),
             ).fetchall()
             if len(rows) < tail_limit:
                 return after_sequence, 0

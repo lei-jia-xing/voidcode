@@ -47,6 +47,7 @@ def resolve_head_stream_start(
     *,
     after_sequence: int,
     tail_limit: int | None,
+    through_sequence: int,
 ) -> tuple[int, HeadHydration | None]:
     """Resolve starting sequence cursor plus ``HeadHydration`` summary when ``tail_limit`` is set.
 
@@ -58,7 +59,7 @@ def resolve_head_stream_start(
         return after_sequence, None
     session = core.session(session_id)
     if after_sequence == 0:
-        cursor, skipped = core.store.tail_window(session_id, after_sequence=0, tail_limit=tail_limit)
+        cursor, skipped = core.store.tail_window(session_id, after_sequence=0, tail_limit=tail_limit, through_sequence=through_sequence)
     else:
         cursor, skipped = after_sequence, 0
     if cursor <= 0:
