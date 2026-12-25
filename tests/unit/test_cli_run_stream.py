@@ -7,6 +7,7 @@ import subprocess
 import sys
 from io import StringIO
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -305,11 +306,13 @@ def test_core_create_session_uses_shared_identifier_admission_before_any_row(tmp
     workspace.mkdir()
     (workspace / "voidcode.toml").write_text(dumps_toml({"plugins": bundled_plugin_config()}))
     with open_core(workspace, state_dir=state) as core:
-        for invalid_id in ("", "invalid/session", "bad\0session", "x" * 129):
+        for invalid_id in ("", "invalid/session", "bad\0session", "x" * 129, b"abc", bytearray(b"abc")):
+            # Simulate an untyped client violating the declared str-only boundary.
+            raw = cast(str, invalid_id)
             with pytest.raises(ValueError):
-                core.create_session(invalid_id)
+                core.create_session(raw)
             with pytest.raises(ValueError):
-                core.run("not admitted", session_id=invalid_id)
+                core.run("not admitted", session_id=raw)
         assert core.store.session_rows(str(workspace), limit=100) == ()
         assert core.create_session("valid-user_named%id").session_id == "valid-user_named%id"
 

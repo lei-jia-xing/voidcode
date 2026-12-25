@@ -18,7 +18,7 @@ _SESSION_ID_ADAPTER: TypeAdapter[SessionId] = TypeAdapter(SessionId)
 
 def validated_session_id(value: str) -> str:
     """Validate the session token shared by CLI, RPC, local, and Core ingresses."""
-    return _SESSION_ID_ADAPTER.validate_python(value)
+    return _SESSION_ID_ADAPTER.validate_python(value, strict=True)
 
 
 @dataclass(frozen=True, slots=True)
