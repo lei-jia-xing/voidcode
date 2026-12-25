@@ -160,7 +160,7 @@ def _tool_plain_output(tool: TranscriptTool) -> str:
     if tool.interrupted or isinstance(result, ToolFailure):
         paths = [f"{change.operation} {change.path}" for change in result.changes if not change.scratch]
         if paths:
-            bodies.append("Committed changes: " + ", ".join(paths))
+            bodies.append("Tool-reported changes: " + ", ".join(paths))
     return "\n\n".join(bodies).strip()
 
 

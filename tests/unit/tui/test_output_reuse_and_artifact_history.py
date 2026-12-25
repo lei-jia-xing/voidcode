@@ -19,7 +19,7 @@ from voidcode.sdk._client_protocol import (
 from voidcode.sdk.provider import ProviderMessage, ProviderTurnResult
 from voidcode.sdk.services import ArtifactPage, ArtifactReference
 from voidcode.sdk.tools import Change, EmptyOutput, OpaqueToolBody, OutputBounds, TextOutput, ToolCall, ToolFailure, ToolSuccess
-from voidcode.sdk.transcript import TranscriptEntry, TranscriptPage, TranscriptRun, TranscriptTool, decode_transcript_entry
+from voidcode.sdk.transcript import TranscriptEntry, TranscriptPage, TranscriptRun, TranscriptTool, decode_transcript_entry, encode_transcript_entry
 from voidcode.tui.artifact_viewer import InteractiveArtifactViewer
 from voidcode.tui.keys import Key
 from voidcode.tui.output_reuse import (
@@ -141,14 +141,25 @@ def test_copy_and_export_preserve_failure_not_requested_edit(interrupted: bool) 
     changes = (Change("already-written.txt"), Change("scratch.txt", scratch=True)) if interrupted else ()
     result = ToolFailure("edit", error=error, output=TextOutput(text=error), changes=changes)
     tool = TranscriptTool(ToolCall("edit", {"path": "input.txt", "oldString": "missing", "newString": "phantom"}), result, interrupted, 1, False)
-    entries = (TranscriptEntry(1, "r", "rev", "core", tool),)
+    entry = TranscriptEntry(1, "r", "rev", "core", tool)
+    entries = (decode_transcript_entry(encode_transcript_entry(entry)),)
     (snippet,) = extract_copy_snippets(entries)
     assert snippet.kind == "tool"
     for text in (snippet.text, export_transcript_markdown("s", entries)):
         assert text.count(error) == 1
         assert "phantom" not in text
-        assert ("Committed changes: update already-written.txt" in text) == interrupted
+        assert ("Tool-reported changes: update already-written.txt" in text) == interrupted
         assert "scratch.txt" not in text
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_success_transcript_preserves_only_non_scratch_change_identity(interrupted: bool) -> None:
+    result = ToolSuccess("multi", output=TextOutput(text="done"), changes=(Change("partial.txt"), Change("scratch.txt", scratch=True)))
+    tool = TranscriptTool(ToolCall("multi", {}), result, interrupted, 1, False)
+    entry = decode_transcript_entry(encode_transcript_entry(TranscriptEntry(1, "r", "rev", "core", tool)))
+    assert isinstance(entry.content, TranscriptTool)
+    assert entry.content.result.changes == (Change("partial.txt"),)
+    assert "scratch.txt" not in export_transcript_markdown("s", (entry,))
 
 
 def test_copy_picker_filters_previews_copies_osc52_and_reports_oversized(monkeypatch: pytest.MonkeyPatch) -> None:
