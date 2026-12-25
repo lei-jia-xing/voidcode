@@ -22,7 +22,7 @@ from voidcode.sdk._client_rewind_models import (
     RewindReceipt,
 )
 from voidcode.sdk._client_run_models import (
-    ApprovalPolicyRule,
+    ApprovalPolicyListReceipt,
     CancelReceipt,
     FollowupListReceipt,
     FollowupWithdrawReceipt,
@@ -246,8 +246,8 @@ class StubClient:
     def cancel(self, session_id: str) -> CancelReceipt:
         return CancelReceipt(session_id=session_id, cancellation_requested=True)
 
-    def list_approval_policies(self, session_id: str) -> list[ApprovalPolicyRule]:
-        return []
+    def approval_policy_status(self, session_id: str) -> ApprovalPolicyListReceipt:
+        return ApprovalPolicyListReceipt()
 
     def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
         return False

@@ -334,7 +334,7 @@ def test_permissions_includes_commandless_catalog_plugins() -> None:
             )
 
     app = _app(_PluginClient())
-    app._present_permissions(())
+    app._present_permissions(app.client.approval_policy_status("s1"))
     assert app.active_overlay is not None
     rendered = "\n".join(app.active_overlay.render_rows(80, Styles(None)))
     assert "files" in rendered

@@ -48,7 +48,7 @@ from voidcode.sdk._client_rewind_models import (
     RewindReceipt,
 )
 from voidcode.sdk._client_run_models import (
-    ApprovalPolicyRule,
+    ApprovalPolicyListReceipt,
     CancelReceipt,
     FollowupListReceipt,
     FollowupWithdrawReceipt,
@@ -347,9 +347,9 @@ class CoreLocalClient(SessionClient):
         )
         return self._run_result(result)
 
-    def list_approval_policies(self, session_id: str) -> list[ApprovalPolicyRule]:
+    def approval_policy_status(self, session_id: str) -> ApprovalPolicyListReceipt:
         self._validated(session_id)
-        return self._call(lambda: self._core.list_approval_policies(session_id))
+        return self._call(lambda: self._core.approval_policy_status(session_id))
 
     def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
         self._validated(session_id)

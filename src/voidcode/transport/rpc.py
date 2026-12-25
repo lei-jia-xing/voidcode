@@ -167,7 +167,7 @@ METHODS: dict[str, RpcMethod] = {
     "approval_policy.list": RpcMethod(
         m.SessionParams,
         ApprovalPolicyListReceipt,
-        lambda c, p: {"policies": [r.as_payload() for r in c.list_approval_policies(p.session_id)]},
+        lambda c, p: c.approval_policy_status(p.session_id).as_payload(),
     ),
     "approval_policy.revoke": RpcMethod(
         m.ApprovalPolicyRevokeRequest,

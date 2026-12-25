@@ -202,7 +202,7 @@ def test_interactive_ask_inherits_active_chrome_panel_box() -> None:
 
 
 def test_permissions_command_shows_capabilities_and_revokes_rules() -> None:
-    from voidcode.sdk._client_run_models import ApprovalPolicyRule
+    from voidcode.sdk._client_run_models import ApprovalPolicyListReceipt, ApprovalPolicyRule
     from voidcode.sdk.commands import CommandCatalog, CommandDescriptor
     from voidcode.sdk.tools import ToolEffect
 
@@ -226,11 +226,11 @@ def test_permissions_command_shows_capabilities_and_revokes_rules() -> None:
                 ),
             )
 
-        def list_approval_policies(self, session_id: str) -> list[ApprovalPolicyRule]:
+        def approval_policy_status(self, session_id: str) -> ApprovalPolicyListReceipt:
             assert session_id == "s1"
             if self.fail_list:
                 raise RuntimeError("policy read refused")
-            return list(self.rules)
+            return ApprovalPolicyListReceipt(tuple(self.rules), approval_mode="yolo", read_only=False)
 
         def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
             assert session_id == "s1"
@@ -255,10 +255,10 @@ def test_permissions_command_shows_capabilities_and_revokes_rules() -> None:
     assert app.active_overlay.title == "Permissions & Capabilities"
     app._render_frame()
     panel_text = _plain(terminal.frames[-1])
-    assert "Admitted Capabilities" in panel_text
+    assert "Admitted Commands" in panel_text
     assert "goal" in panel_text
     assert "git status" in panel_text
-    assert "2 allowed" in panel_text
+    assert "Session Approval Rules (2)" in panel_text
 
     # Select second rule via Tab and press Enter to revoke it.
     app._handle_overlay_key(Key("tab"))
@@ -281,8 +281,8 @@ def test_permissions_command_shows_capabilities_and_revokes_rules() -> None:
     assert isinstance(app.active_overlay, InteractiveUiOverlay)
     app._render_frame()
     strict_text = _plain(terminal.frames[-1])
-    assert "[strict]" in strict_text
-    assert "No session approval policies granted" in strict_text
+    assert "Approval: yolo" in strict_text
+    assert "No session-specific approval rules" in strict_text
     app._handle_overlay_key(Key("esc"))
     assert app.active_overlay is None
 

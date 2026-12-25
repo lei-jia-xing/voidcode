@@ -133,7 +133,7 @@ def _handle_sessions_failed(app: CoreTuiApp, frame: SessionsFailedEvent, rows: l
 
 def _handle_permissions_loaded(app: CoreTuiApp, frame: PermissionsLoadedEvent) -> None:
     app.status_line = ""
-    app._present_permissions(frame.rules)
+    app._present_permissions(frame.policy)
 
 
 def _handle_permissions_failed(app: CoreTuiApp, frame: PermissionsFailedEvent, rows: list[str]) -> None:
