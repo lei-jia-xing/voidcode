@@ -690,3 +690,118 @@ def test_latest_selects_root_and_explicit_child_references_still_resolve(arm_cli
     client.set_session_archived(recent.session_id, archived=True)
     assert client.resolve_session("latest", include_archived=False).session_id == older.session_id
     assert client.resolve_session("latest", include_archived=True).session_id == recent.session_id
+
+
+def _append_replay_events(state: Path, session_id: str, count: int) -> None:
+    from voidcode.core.storage.store import EventDraft, SessionStatus
+
+    with SqliteStore(state / "voidcode.db") as store:
+        row = store.session(session_id)
+        store.commit_staged(
+            session_id,
+            run_id="replay-test",
+            revision_id=row.active_revision_id,
+            events=tuple(EventDraft("probe.bookkeeping", "probe", "probe", {"value": "x" * 4096}) for _ in range(count)),
+            status=SessionStatus.COMPLETED,
+        )
+
+
+@pytest.mark.parametrize("after,tail_limit,start", [(0, None, 1), (100, 20, 101), (0, 200, 313)])
+def test_stream_replay_head_is_bounded(arm_client: tuple[str, SessionClient, Path, Path], after: int, tail_limit: int | None, start: int) -> None:
+    from voidcode.sdk._client_frames import EventFrame, HeadFrame
+
+    _, client, _, state = arm_client
+    sid = client.create_session().session_id
+    _append_replay_events(state, sid, 512)
+
+    async def collect() -> None:
+        frames = [frame async for frame in client.events_stream(sid, after, follow=False, tail_limit=tail_limit)]
+        head = frames[0]
+        assert isinstance(head, HeadFrame)
+        assert 0 < len(head.events) <= 100
+        assert head.session.last_event_sequence == 512
+        if start > 1:
+            assert head.hydration is not None
+            assert head.hydration.through_sequence == start - 1
+            assert head.hydration.skipped_events == (start - 1 if after == 0 else 0)
+        else:
+            assert head.hydration is None
+        sequences = [event.sequence for event in head.events]
+        for frame in frames[1:]:
+            assert isinstance(frame, EventFrame)
+            sequences.append(frame.event.sequence)
+        assert sequences == list(range(start, 513))
+
+    asyncio.run(collect())
+
+
+@pytest.mark.parametrize("tail_limit", [None, 20])
+def test_stream_finite_replay_stops_at_captured_tip(
+    arm_client: tuple[str, SessionClient, Path, Path], monkeypatch: pytest.MonkeyPatch, tail_limit: int | None
+) -> None:
+    from voidcode.core.engine import Core
+    from voidcode.sdk._client_frames import EventFrame, HeadFrame
+    from voidcode.sdk._session_row import SessionRow
+
+    _, client, _, state = arm_client
+    sid = client.create_session().session_id
+    _append_replay_events(state, sid, 130)
+    original = Core.session_row
+    appended = False
+
+    def capture_then_append(core: Core, session_id: str) -> SessionRow:
+        nonlocal appended
+        row = original(core, session_id)
+        if session_id == sid and not appended:
+            appended = True
+            _append_replay_events(state, sid, 1)
+        return row
+
+    monkeypatch.setattr(Core, "session_row", capture_then_append)
+
+    async def collect() -> None:
+        frames = [frame async for frame in client.events_stream(sid, follow=False, tail_limit=tail_limit)]
+        head = frames[0]
+        assert isinstance(head, HeadFrame)
+        assert appended and head.session.last_event_sequence == 130
+        sequences = [event.sequence for event in head.events]
+        for frame in frames[1:]:
+            assert isinstance(frame, EventFrame)
+            sequences.append(frame.event.sequence)
+        start = 111 if tail_limit else 1
+        assert sequences == list(range(start, 131))
+        if tail_limit:
+            assert head.hydration is not None
+            assert head.hydration.through_sequence == 110
+        later = [frame async for frame in client.events_stream(sid, 130, follow=False)]
+        assert len(later) == 1 and isinstance(later[0], HeadFrame)
+        assert [event.sequence for event in later[0].events] == [131]
+
+    asyncio.run(collect())
+
+
+def test_stream_follow_replays_backlog_and_concurrent_append(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+    from contextlib import aclosing
+
+    from voidcode.sdk._client_frames import EventFrame, HeadFrame
+
+    _, client, _, state = arm_client
+    sid = client.create_session().session_id
+    _append_replay_events(state, sid, 130)
+
+    async def collect() -> None:
+        async with asyncio.timeout(10), aclosing(client.events_stream(sid)) as stream:
+            head = await anext(stream)
+            assert isinstance(head, HeadFrame)
+            assert len(head.events) <= 100
+            assert head.session.last_event_sequence == 130
+            sequences = [event.sequence for event in head.events]
+            _append_replay_events(state, sid, 1)
+            async for frame in stream:
+                assert isinstance(frame, EventFrame)
+                sequences.append(frame.event.sequence)
+                if frame.event.sequence == 131:
+                    break
+            assert sequences == list(range(1, 132))
+
+    asyncio.run(collect())

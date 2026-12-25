@@ -276,6 +276,11 @@ with open_session_client(workspace=ws) as client:  # or server_url=..., token=..
         page = client.transcript(session.session_id, after_sequence=page.next_sequence)
 ```
 
+Event replay starts with a bounded head page, then ordered individual event frames.
+The exact head size can differ between local and RPC clients. With `follow=False`,
+replay (including a requested tail window) ends at the captured session tip;
+subsequent commits are available from the last applied sequence.
+
 History comes in one shape. Every session event carries the canonical `transcript`
 projection (`TranscriptEntryWire | null`, OpenAPI `StreamEventWire`), the same
 discriminated `{kind, body}` the `session.transcript` and `session.context` methods return

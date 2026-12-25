@@ -215,7 +215,9 @@ def test_core_tail_window_recent_prompts_and_latest_metrics(tmp_path: Path) -> N
             elapsed_ms=elapsed_ms,
             ttft_ms=ttft_ms,
         )
-        _, head = resolve_head_stream_start(core, session_id, after_sequence=0, tail_limit=6)
+        _, head = resolve_head_stream_start(
+            core, session_id, after_sequence=0, tail_limit=6, through_sequence=core.session_row(session_id).last_event_sequence
+        )
         assert head is not None
         assert head.latest_input_tokens == expected_in
         assert head.latest_output_tps == pytest.approx(expected_tps)
@@ -293,6 +295,7 @@ def test_local_and_rpc_clients_tail_window_and_resume_consistency(tmp_path: Path
             session_id,
             after_sequence=0,
             tail_limit=tail_limit,
+            through_sequence=last_seq,
         )
         assert expected_hydration is not None
         assert expected_start == expected_hydration.through_sequence == last_seq - tail_limit
