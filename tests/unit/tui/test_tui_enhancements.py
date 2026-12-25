@@ -267,12 +267,14 @@ def test_hotkeys_palette_renders_custom_bindings_and_conflicts() -> None:
     overlay = app.active_overlay
     assert isinstance(overlay, InteractiveUiOverlay)
     assert overlay.title == "Keyboard Shortcuts (/hotkeys)"
-    rendered = _plain(overlay.render_rows(90, Styles(None), max_rows=36))
+    rendered = _plain(overlay.render_rows(115, Styles(None), max_rows=130))
     assert "alt+t" in rendered
     assert "Open theme picker" in rendered
     assert "alt+a" in rendered
     assert "/subagents monitor" in rendered
     assert "Editor & Overlay Navigation" in rendered
+    for key in ("Ctrl+Enter", "Ctrl+U", "Ctrl+K", "Ctrl+W", "Alt+E", "Alt+C", "Alt+X", "Ctrl+Left", "Ctrl+-", "Ctrl+Y"):
+        assert key in rendered
     assert "Conflict" in _plain(InteractiveUiOverlay(conflict_view, title="Hotkeys").render_rows(90, Styles(None), max_rows=36))
 
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 
+import pytest
+
 from tests.fixtures.tui_stubs import StubClient, StubTerminal, make_stream_event, plain_rows, strip_ansi
 from voidcode.config import parse_config
 from voidcode.sdk._client_common import HealthModel, HealthStatus
@@ -402,3 +404,53 @@ def test_help_command_done_applies_hanging_indent_to_commands_and_tui_controls()
     exp_idx = next(i for i, line in enumerate(lines) if "expansion." in line)
     assert lines[exp_idx].startswith("    "), repr(lines[exp_idx])
     assert "/usage" in plain_rows(terminal.committed)
+
+
+@pytest.mark.parametrize("history", [(), ("older submitted prompt",)])
+def test_idle_clear_up_recovers_folded_draft_without_submitting(history: tuple[str, ...]) -> None:
+    terminal = StubTerminal()
+    app = CoreTuiApp(StubClient(), session_id="s1", terminal=terminal)
+    app.composer.load_history(history)
+    data = ("多行 😀\n" * 14).encode()
+    app._handle_input_bytes(b"\x1b[200~" + data + b"\x1b[201~")
+    assert len(app.composer.paste_blocks) == 1
+    app._handle_input_bytes(b"\x1b[D")
+    before = app.composer.value, app.composer.cursor, app.composer.paste_blocks
+    app._handle_input_bytes(b"\x03")
+    assert not app.composer.value
+    app._render_frame()
+    assert "Up to restore" in plain_rows(terminal.frames[-1])
+    app._handle_input_bytes(b"\x1b[A")
+    assert (app.composer.value, app.composer.cursor, app.composer.paste_blocks) == before
+    assert app.composer.history == history
+    assert app.state.quit_armed_at == float("-inf")
+
+
+def test_real_input_draft_undo_redo_preserves_paste_word_and_caret() -> None:
+    app = CoreTuiApp(StubClient(), session_id="s1", terminal=StubTerminal())
+    app.composer.set_text("first\nimportant second")
+    app._handle_input_bytes(b"\x15")
+    assert app.composer.value == "first\n"
+    app._handle_input_bytes(b"\x1b[45;5u")  # Kitty Ctrl+-
+    assert app.composer.value == "first\nimportant second"
+    app._handle_input_bytes(b"\x19")
+    assert app.composer.value == "first\n"
+    app._handle_input_bytes(b"\x1f")  # legacy Ctrl+_
+    app._handle_input_bytes(b"\x17")
+    assert app.composer.value == "first\nimportant "
+    app._handle_input_bytes(b"\x1f")
+    assert app.composer.value == "first\nimportant second"
+    data = b"one\ntwo\n" * 10
+    app._handle_input_bytes(b"\x1b[200~" + data + b"\x1b[201~")
+    before = app.composer.value, app.composer.cursor, app.composer.paste_blocks
+    assert before[2] and before[2][0][2]
+    app._handle_input_bytes(b"\x1bx")  # Alt+X removes the folded block
+    assert app.composer.value == "first\nimportant second"
+    app._handle_input_bytes(b"\x1f")
+    assert (app.composer.value, app.composer.cursor, app.composer.paste_blocks) == before
+    app._handle_input_bytes(b"hello")
+    app._handle_input_bytes(b"\x1f")
+    assert (app.composer.value, app.composer.cursor, app.composer.paste_blocks) == before
+    app._handle_input_bytes(b"!")
+    app._handle_input_bytes(b"\x19")
+    assert app.composer.value.endswith("!")  # a new edit invalidates redo

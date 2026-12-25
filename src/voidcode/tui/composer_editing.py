@@ -170,6 +170,7 @@ class ComposerEditing:
         """Delete one true range, collapsing atomic badges it touches."""
         if del_start >= del_end:
             return
+        self._before_edit()
         del_start, del_end = self._expand_delete_for_collapsed(del_start, del_end)
         self._text = self._text[:del_start] + self._text[del_end:]
         self._cursor = del_start
@@ -186,6 +187,7 @@ class ComposerEditing:
             if block.start < pos < block.end:
                 self._insert(text)
                 return
+        self._before_edit()
         should_fold = self._should_fold_paste(text)
         self._adjust_blocks_for_insert(pos, len(text))
         self._text = self._text[:pos] + text + self._text[pos:]
@@ -224,10 +226,11 @@ class ComposerEditing:
             return
         self._delete_true_range(block.start, block.end)
 
-    def _insert(self: Composer, text: str) -> None:
+    def _insert(self: Composer, text: str, *, typing: bool = False) -> None:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
         if not text:
             return
+        self._before_edit(typing=typing)
         pos = self._cursor
         self._adjust_blocks_for_insert(pos, len(text))
         self._text = self._text[:pos] + text + self._text[pos:]

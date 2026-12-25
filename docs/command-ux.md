@@ -72,8 +72,8 @@ directly, `/trace` opens a read-only span timing, TTFT, `tok/s`, cost, and
 truncation-recovery overlay over `session.trace`, `/copy` browses and copies
 code blocks, diffs, or replies to OSC 52 clipboard, and `/export` writes the
 committed transcript as Markdown or JSONL without overwriting existing files. Artifact browsing stays on `Ctrl+O` (paging newest-first across session tool artifacts with `Tab`/`Shift+Tab`); reasoning expansion toggles on `Ctrl+T` (with `/thinking` opening the full scrollable session reasoning trace); image attachment uses
-`Alt+I`/`Alt+V`, with `Alt+R` removing the last pending image, `Alt+P` opening the command palette, `Ctrl+G` editing the composer draft in `$VISUAL`/`$EDITOR`, `Alt+Up` withdrawing a queued follow-up, and `Alt+L` opening a live plugin view (customizable via
-`[tui.keys]`). `Esc` cancels active work. Live plugin views continue to refresh
+`Alt+I`/`Alt+V`, with `Alt+R` removing the last pending image, `Alt+P` opening the command palette, `Ctrl+G` editing the composer draft in `$VISUAL`/`$EDITOR`, `Alt+Up` recalling a queued text follow-up (follow-ups with images or an explicit step limit stay queued), and `Alt+L` opening a live plugin view (customizable via
+`[tui.keys]`). `Ctrl+C` clears idle input; `Up` recovers it without submitting. `Ctrl+-` (or `Ctrl+_` on legacy terminals) undoes draft edits; `Ctrl+Y` redoes. Neither changes the session or workspace. `Esc` cancels active work. Live plugin views continue to refresh
 through admitted activity; they do not need an explicit `/views` request.
 
 ## Completion acceptance

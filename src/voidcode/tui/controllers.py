@@ -14,6 +14,7 @@ from voidcode.sdk.tools import ToolResult
 from voidcode.sdk.transcript import TranscriptTool
 
 from .artifact_viewer import artifact_sources
+from .composer import editor_hotkeys
 from .formatting import StatusLineKind
 from .gates import GateState
 from .tui_state import TuiState
@@ -250,16 +251,7 @@ def build_hotkeys_view(
     unknown_overrides: Mapping[str, str] | None = None,
 ) -> ui.UiViewData:
     """Build declarative UI overlay documenting active composer, client, and catalog shortcuts."""
-    editor_rows = (
-        ("Enter", "Submit prompt or slash command"),
-        ("Shift+Enter / Alt+Enter / Ctrl+J", "Insert newline in composer"),
-        ("Tab", "Complete slash command, argument, or @path"),
-        ("Up / Down", "Navigate completion or prompt history"),
-        ("j / k / g / G", "Scroll open Markdown or UI overlays"),
-        ("Esc", "Cancel active run or close overlay/popup"),
-        ("Ctrl+C (x2)", "Clear draft / quit interactive TUI"),
-        ("Ctrl+D (empty)", "Exit interactive TUI"),
-    )
+    editor_rows = editor_hotkeys(set(client_bindings) | set(shortcut_bindings) | set(shortcut_conflicts))
     client_rows = tuple(
         (chord, _CLIENT_ACTION_LABELS.get(action, action)) for chord, action in sorted(client_bindings.items(), key=lambda item: item[0])
     )
@@ -273,8 +265,6 @@ def build_hotkeys_view(
 
     nodes: list[ui.UiNode] = [
         ui.text("Active bindings including [tui.keys] overrides.", highlight="dim"),
-        ui.divider("Editor & Overlay Navigation"),
-        ui.table(("Chord", "Action"), editor_rows),
     ]
     if client_rows:
         nodes.append(ui.divider("Client Shortcuts"))
@@ -292,5 +282,7 @@ def build_hotkeys_view(
         bad_rows = tuple((chord, f"Unknown target: {target}") for chord, target in sorted(unknown_overrides.items()))
         nodes.append(ui.divider("Unmatched [tui.keys] Overrides"))
         nodes.append(ui.table(("Chord", "Target"), bad_rows))
+    nodes.append(ui.divider("Editor & Overlay Navigation"))
+    nodes.append(ui.table(("Chord", "Action"), (*editor_rows, ("j / k / g / G", "Scroll open Markdown or UI overlays"))))
     nodes.append(ui.row(ui.key_hint("j/k", "Scroll"), ui.key_hint("esc", "Close"), gap=2))
     return ui.UiViewData(root=ui.col(*nodes))
