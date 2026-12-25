@@ -115,7 +115,7 @@ def _apply_resumed_approval(
                 static_denial = host.governance.denial(approved_call, effective, read_only=resume_read_only)
                 if static_denial is None:
                     gate_denial = host.governance.gate_denial(execution, host.snapshot, approved_call, readonly=resume_read_only)
-                if static_denial is None and gate_denial is None and approval_payload.policy_owner is not None:
+                if static_denial is None and gate_denial is None and approval_payload.policy_context is not None:
                     ruled = host.governance.tool_policy_decision(
                         execution,
                         host.snapshot,
