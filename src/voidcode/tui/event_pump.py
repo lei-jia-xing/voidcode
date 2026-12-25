@@ -134,6 +134,7 @@ from .events import (
     SessionRewoundEvent,
     SessionsFailedEvent,
     SessionsLoadedEvent,
+    SessionTargetCheckedEvent,
     StreamErrorEvent,
     StreamEventEvent,
     StreamHeadEvent,
@@ -248,6 +249,8 @@ def drain_events(app: CoreTuiApp, timeout: float | None = None) -> int:
                 _handle_confirmation(app, frame, rows_to_commit)
             case FormLoadEvent():
                 _handle_form_load(app, frame, rows_to_commit)
+            case SessionTargetCheckedEvent():
+                app._sessions.finish_switch(frame, rows_to_commit)
             case SessionsLoadedEvent():
                 _handle_sessions_loaded(app, frame, rows_to_commit)
             case SessionsFailedEvent():

@@ -207,6 +207,8 @@ class ApprovalPolicyRule:
 @dataclass(frozen=True, slots=True)
 class ApprovalPolicyListReceipt:
     policies: tuple[ApprovalPolicyRule, ...] = ()
+    approval_mode: Literal["ask", "write", "yolo"] | None = None
+    read_only: bool | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "policies", tuple(self.policies))
@@ -216,7 +218,7 @@ class ApprovalPolicyListReceipt:
         return _decode(ApprovalPolicyListReceipt, payload, "approval policy list receipt")
 
     def as_payload(self) -> dict[str, object]:
-        return {"policies": [p.as_payload() for p in self.policies]}
+        return {"policies": [p.as_payload() for p in self.policies], "approval_mode": self.approval_mode, "read_only": self.read_only}
 
 
 @dataclass(frozen=True, slots=True)

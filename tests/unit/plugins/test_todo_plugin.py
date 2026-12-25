@@ -1233,7 +1233,7 @@ def test_todo_interactive_add_edit_update_preserves_invariants_and_rejects_stale
     editor = TodoEditCommand().invoke(CommandInvocation(context, edit_action.action, edit_action.arguments), services)
     assert editor.status == "ok"
     edit_form = FormViewData.from_payload(_presentation(editor).data)
-    update_args = validate_form_submission(edit_form, {"op": "done"})
+    update_args = validate_form_submission(edit_form, {**edit_form.initial_values, "op": "done"})
     updated = TodoUpdateCommand().invoke(CommandInvocation(context, "todo.update", update_args), services)
     assert updated.status == "ok"
     assert [task["status"] for task in _stored(services).phases[0]["tasks"]] == ["completed", "in_progress"]
@@ -1257,13 +1257,14 @@ def test_todo_interactive_update_uses_stable_id_for_duplicate_content(tmp_path: 
     editor = TodoEditCommand().invoke(CommandInvocation(context, "todo.edit", {"task_id": ids[1]}), services)
     assert editor.status == "ok"
     form = FormViewData.from_payload(_presentation(editor).data)
-    update_args = validate_form_submission(form, {"op": "done"})
+    update_args = validate_form_submission(form, {**form.initial_values, "op": "done", "content": "renamed"})
 
     updated = TodoUpdateCommand().invoke(CommandInvocation(context, "todo.update", update_args), services)
 
     assert updated.status == "ok"
     phases = _stored(services).phases
     assert [phase["tasks"][0]["status"] for phase in phases] == ["in_progress", "completed"]
+    assert [phase["tasks"][0]["content"] for phase in phases] == ["same", "renamed"]
     assert _task_ids(services) == ids
 
 

@@ -42,6 +42,7 @@ class ComposerCompletion:
 
     def accept_completion_with(self: Composer, replacement: str) -> None:
         """Replace the target token (or draft) with ``replacement``."""
+        self._before_edit()
         if self._completion_range is not None:
             start, end = self._completion_range
             del_start, del_end = self._expand_delete_for_collapsed(start, end) if start < end else (start, end)

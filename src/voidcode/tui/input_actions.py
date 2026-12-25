@@ -21,6 +21,7 @@ from .attachments import (
 )
 from .clipboard_image import ClipboardImageUnavailable, read_clipboard_image
 from .composer import SHELL_ESCAPE_PREFIX, ComposerAction, ComposerOutcome
+from .formatting import action_hint
 from .formatting import (
     normalize_chord as _normalize_chord,
 )
@@ -103,7 +104,8 @@ class InputRouter:
                     app.status_line = "Cancelling run… · press Ctrl+C again to exit"
                     continue
                 if app.composer.value and app.state.overlays.approval is None and app.state.overlays.active is None:
-                    app.composer.clear()
+                    app.composer.clear_for_recall()
+                    app.status_line = ""
                     app.state.quit_armed_at = float("-inf")
                     continue
                 now = time.monotonic()
@@ -450,7 +452,8 @@ class InputRouter:
     def announce_pending_images(self, prefix: str) -> None:
         app = self._app
         total = format_bytes(app.state.pending_images.total_bytes)
-        app.status_line = f"{prefix} · {len(app.state.pending_images)}/{MAX_PENDING_IMAGES} images · {total} · Alt+R removes the last"
+        hint = action_hint(app.effective_shortcut_for, "image.remove_last", "removes the last")
+        app.status_line = f"{prefix} · {len(app.state.pending_images)}/{MAX_PENDING_IMAGES} images · {total}{hint}"
 
     def restore_attachments(self, attachments: Sequence[ImageAttachment]) -> None:
         """Put rejected/failed prompt images back once, without overwriting newer ones."""

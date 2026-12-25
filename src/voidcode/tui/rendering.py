@@ -31,7 +31,7 @@ from voidcode.sdk.views import (
 
 from .artifact_viewer import InteractiveArtifactViewer
 from .attachments import MAX_PENDING_IMAGES, PendingImage, format_bytes
-from .formatting import NoticeTone, json_safe, prefixed_rows, safe
+from .formatting import NoticeTone, action_hint, json_safe, prefixed_rows, queue_edit_limit, safe
 from .region import TuiFrame
 from .statusline import StatuslineSnapshot, render_statusline_row
 from .styles import SPINNER_FRAMES, Styles
@@ -390,7 +390,7 @@ def _format_elapsed(seconds: float) -> str:
     return f"{hours}h{minutes:02d}m"
 
 
-def queued_followup_rows(followups: tuple[QueuedFollowup, ...], *, width: int, styles: Styles) -> list[str]:
+def queued_followup_rows(followups: tuple[QueuedFollowup, ...], *, width: int, styles: Styles, edit_hint: str) -> list[str]:
     """Render server-queued user follow-ups directly above the composer."""
     if not followups or width <= 0:
         return []
@@ -403,7 +403,9 @@ def queued_followup_rows(followups: tuple[QueuedFollowup, ...], *, width: int, s
         if index == len(visible) - 1:
             extra = len(followups) - len(visible)
             more = f" (+{extra} more)" if extra > 0 else ""
-            hint = f"{more} · next turn · Alt+Up edit"
+            limit = queue_edit_limit(followups[-1])
+            edit = f" · {limit}; left queued" if limit else edit_hint
+            hint = f"{more} · next turn{edit}"
         prefix_text = "↳ Queued: " if len(followups) == 1 else f"↳ Queued #{index + 1}: "
         available = max(1, width - visible_width(prefix_text) - visible_width(suffix) - visible_width(hint))
         shown_preview = preview if visible_width(preview) <= available else clamp_row(preview, max(1, available - 1)) + "…"
@@ -420,7 +422,7 @@ def queued_followup_rows(followups: tuple[QueuedFollowup, ...], *, width: int, s
 ATTACHMENT_PATH_PREFIX = "Image path: "
 
 
-def pending_attachment_rows(images: Sequence[PendingImage], *, width: int, styles: Styles) -> list[str]:
+def pending_attachment_rows(images: Sequence[PendingImage], *, width: int, styles: Styles, remove_hint: str) -> list[str]:
     """Render pending composer images with their one visible removal path."""
     if not images or width <= 0:
         return []
@@ -430,7 +432,7 @@ def pending_attachment_rows(images: Sequence[PendingImage], *, width: int, style
         meta = f"{image.media_type}, {format_bytes(image.bytes)}"
         suffix = f" · {len(images)}/{MAX_PENDING_IMAGES}"
         if index == len(images) - 1:
-            suffix += " · Alt+R remove last"
+            suffix += remove_hint
         prefix = f"[{index + 1}] "
         available = max(1, width - visible_width(prefix) - visible_width(meta) - visible_width(suffix) - 3)
         shown = label if visible_width(label) <= available else clamp_row(label, max(1, available - 1)) + "…"
@@ -582,7 +584,10 @@ def render_frame(app: CoreTuiApp) -> None:
     snap = app.begin_render_frame(width=width)
     context = render_statusline_row(snap.statusline, width=width, styles=app.styles)
     context_row = (context,) if context else ()
-    notice = app.styles.fg("dim", app.status_line) if app.status_line else ""
+    notice_text = app.status_line
+    if not notice_text and app.composer.can_recall_cleared and not (snap.quit_hint_active or app.active_overlay or app.pending_approval):
+        notice_text = "Draft cleared · Up to restore"
+    notice = app.styles.fg("dim", notice_text) if notice_text else ""
     notice_rows = tuple(wrap_row(notice, width, color_system=app.terminal.color_system)) if notice else ()
     show_quit_hint = snap.quit_hint_active and "ctrl+c again to exit" not in app.status_line.lower()
     quit_hint = app.styles.fg("dim", "Press Ctrl+C again to exit") if show_quit_hint else ""
@@ -655,8 +660,24 @@ def _render_composer(app: CoreTuiApp, width: int, footer_rows: tuple[str, ...], 
     composer_rows = app.composer.render(status if in_composer else "", border_status=status)
     cursor = app.composer.cursor_position
     popup = list(app.composer.completion_rows(max_rows=max(1, min(6, available - len(composer_rows)))))
-    queued = queued_followup_rows(composer_snap.queued_followups, width=width, styles=app.styles) if available > len(composer_rows) else []
-    pending = pending_attachment_rows(composer_snap.pending_images, width=width, styles=app.styles)
+    queued = (
+        queued_followup_rows(
+            composer_snap.queued_followups,
+            width=width,
+            styles=app.styles,
+            edit_hint=action_hint(
+                app.effective_shortcut_for, "followup.withdraw", "edit last" if len(composer_snap.queued_followups) > 1 else "edit"
+            ),
+        )
+        if available > len(composer_rows)
+        else []
+    )
+    pending = pending_attachment_rows(
+        composer_snap.pending_images,
+        width=width,
+        styles=app.styles,
+        remove_hint=action_hint(app.effective_shortcut_for, "image.remove_last", "remove last"),
+    )
     path_rows = (
         attachment_path_rows(composer_snap.attachment_path, width=width, styles=app.styles) if composer_snap.attachment_path is not None else []
     )

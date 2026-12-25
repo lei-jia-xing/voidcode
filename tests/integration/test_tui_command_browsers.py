@@ -8,8 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.core_factory import bundled_plugin_config, loopback_server
 from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.fixtures.tui_pty import TuiPty
+from tests.provider_loopback import openai_response
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.capabilities.providers.native.model_catalog import static_catalog_model_ids
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
@@ -40,7 +42,19 @@ def test_todo_add_actions_and_restart_replay_in_real_terminal(tmp_path: Path, wi
         terminal.until("❯ Add tasks")
         terminal.send(b"\r")
         terminal.until("Tasks (one per line)")
-        terminal.send(b"\t\x1b[200~PTY first\nPTY second\x1b[201~\x13")
+        long_text = "word " * 85 + "tyop"
+        terminal.send(b"\t\x1b[200~" + long_text.encode() + b"\nPTY second\x1b[201~\x13")
+        terminal.until("Edit: PTY second")
+        store = SqliteStore(state / "voidcode.db")
+        try:
+            session = store.sessions(workspace=str(workspace))[0].session_id
+            snapshot, _ = store.plugin_state("todo", "session", session)
+            old_id = snapshot["phases"][0]["tasks"][0]["id"]
+        finally:
+            store.close()
+        terminal.send(b"\t\r")
+        terminal.until("Task text")
+        terminal.send(b"\x7f" * 4 + b"typo\x13")
         terminal.until("Edit: PTY second")
         terminal.quit()
     finally:
@@ -50,25 +64,54 @@ def test_todo_add_actions_and_restart_replay_in_real_terminal(tmp_path: Path, wi
         session_id = store.sessions(workspace=str(workspace))[0].session_id
         data, _version = store.plugin_state("todo", "session", session_id)
         state_data = as_mapping(data, what="todo session state")
-        assert state_data["revision"] == 1
+        assert state_data["revision"] == 2
         phase = as_mapping(as_sequence(state_data["phases"], what="phases")[0], what="phase")
         tasks = [as_mapping(task, what="task") for task in as_sequence(phase["tasks"], what="tasks")]
-        assert [task["content"] for task in tasks] == ["PTY first", "PTY second"]
+        assert [task["content"] for task in tasks] == ["word " * 85 + "typo", "PTY second"]
         assert [task["status"] for task in tasks] == ["in_progress", "pending"]
         stored_ids = [str(task["id"]) for task in tasks]
+        assert stored_ids[0] == old_id
         assert len(stored_ids) == len(set(stored_ids)) == 2
         assert all(len(task_id) == 32 for task_id in stored_ids)
     finally:
         store.close()
     reopened = TuiPty(workspace, state, width=width, height=height, palette=palette, session_id=session_id)
     try:
-        reopened.until("PTY first")
+        reopened.until("PTY second")
         reopened.until("no model")
         plain = _ANSI_RE.sub("", reopened.output.decode("utf-8", errors="replace"))
         assert "Tab action" not in plain, "History replay reopened an interactive detail"
         reopened.quit()
     finally:
         reopened.close()
+
+
+def test_plan_review_rejects_missing_draft_and_accidental_enter_in_real_terminal(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state = tmp_path / "state"
+    plugins = {name: {"enabled": name == "plan"} for name in bundled_sources()}
+    (workspace / "voidcode.toml").write_text(dumps_toml({"plugins": plugins}))
+    with open_core(workspace, state_dir=state) as core:
+        session = core.create_session().session_id
+    with TuiPty(workspace, state, width=120, session_id=session) as terminal:
+        terminal.until("no model")
+        terminal.send(b"/plan check docs\r")
+        terminal.until("Plan mode enabled")
+        terminal.send(b"/plan approve\r")
+        terminal.until("No non-empty plan to approve")
+        terminal.until("PLAN: read-only")
+        plans = state / "local" / session / "plans"
+        plans.mkdir(parents=True, exist_ok=True)
+        (plans / "01-check-docs.md").write_text("# Reviewable plan\nVerify documentation.\n")
+        terminal.send(b"/plan\r")
+        terminal.until("Approve & Execute")
+        terminal.send(b"/plan list\r")
+        terminal.until("Esc to type")
+        terminal.until("PLAN: read-only")
+        terminal.send(b"\t\r")
+        terminal.until("Plan approved.")
+        terminal.quit()
 
 
 def test_model_picker_filters_cancels_and_switches_in_real_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -147,6 +190,9 @@ def test_goal_tab_explains_subcommands_and_enter_opens_panel_in_real_terminal(tm
         terminal.send(b"\r")
         terminal.until("Keep the existing goal")
         terminal.until("Edit goal")
+        terminal.send(b"mistyped command\r")
+        terminal.until("Esc to type")
+        terminal.send(b"\t")
         composer_row = "▎ ❯"
         terminal.send(b"\r")
         terminal.until("Edit Goal")
@@ -211,3 +257,39 @@ def test_prefix_feedback_and_safe_shell_path_completion_in_real_terminal(tmp_pat
         assert stdout_artifact["bytes"] == len(b"FILE-COMPLETION-OK\n")
         assert core.read_artifact(str(stdout_artifact["sha256"])).data == b"FILE-COMPLETION-OK\n"
         assert not any(event.event_type == "core.user_message" for event in events)
+
+
+def test_session_typo_preserves_turn_and_home_export_in_real_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workspace, home, state = (tmp_path / name for name in ("workspace", "home", "state"))
+    workspace.mkdir()
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    reply = openai_response(message={"role": "assistant", "content": "original-session-reply"}, finish="stop")
+    with loopback_server([reply]) as provider:
+        config = {
+            "model": {"model": "endpoint/exact-model"},
+            "providers": {"endpoint": {"api_key": "test", "base_url": f"http://127.0.0.1:{provider.server_port}/v1"}},
+            "plugins": bundled_plugin_config("providers"),
+        }
+        (workspace / "voidcode.toml").write_text(dumps_toml(config))
+        with TuiPty(workspace, state, width=132) as terminal:
+            terminal.until("exact-model")
+            terminal.send(b"hello\r")
+            terminal.until("original-session-reply")
+            terminal.send(b"/session missing-session\r")
+            terminal.until("Use /session to choose")
+            terminal.send(b'/export md "~/session notes.md"\r')
+            terminal.until("Exported ")
+            dest = home / "session notes.md"
+            original = dest.read_bytes()
+            assert b"original-session-reply" in original
+            assert not (workspace / "~").exists()
+            terminal.send(b'/export md "~/session notes.md"\r')
+            terminal.until("already exists")
+            assert dest.read_bytes() == original
+            for arg, path in (("relative.md", workspace / "relative.md"), (str(tmp_path / "absolute.md"), tmp_path / "absolute.md")):
+                terminal.send(f'/export md "{arg}"\r'.encode())
+                terminal.until(str(path))
+                assert path.read_bytes() == original
+            terminal.quit()
+        assert len(provider.requests) == 1
