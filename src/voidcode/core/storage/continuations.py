@@ -11,10 +11,11 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 
 from voidcode.sdk.json_values import canonical_json
-from voidcode.sdk.services.common import SQLITE_INT_MAX
+from voidcode.sdk.services.common import SHA256_PATTERN, SQLITE_INT_MAX
 
 from ..events import CHILD_MESSAGE_OWNER, EventType
 from ._database import _ConnectionStore
@@ -406,6 +407,41 @@ class _ContinuationsMixin(_ConnectionStore):
             except sqlite3.IntegrityError as exc:
                 raise StoreConflict(f"continuation {continuation_id!r} already exists") from exc
 
+    def enqueue_user_followup(
+        self,
+        continuation_id: str,
+        session_id: str,
+        run_id: str,
+        revision_id: str,
+        payload: Mapping[str, object],
+        *,
+        root_id: str,
+    ) -> None:
+        """Commit the queued continuation and its visible event together."""
+        prompt = payload.get("prompt")
+        if not isinstance(prompt, str):
+            raise ValueError("queued follow-up requires a prompt")
+        raw_images = payload.get("images")
+        queued_payload: dict[str, object] = {
+            "continuation_id": continuation_id,
+            "prompt": prompt,
+            "image_count": len(raw_images) if isinstance(raw_images, (list, tuple)) else 0,
+        }
+        if "max_steps" in payload:
+            queued_payload["max_steps"] = payload["max_steps"]
+        with self._lock:
+            self._check_open()
+            with self._atomic():
+                self.enqueue_continuation(
+                    continuation_id, "core", session_id, "user_message", run_id, revision_id, payload, root_id=root_id, role="user"
+                )
+                self._append_event_at_tip_locked(
+                    session_id,
+                    revision_id=revision_id,
+                    run_id=run_id or continuation_id,
+                    event=EventDraft(EventType.FOLLOWUP_QUEUED, "core", "user", queued_payload),
+                )
+
     def ensure_root_budget(self, root_id: str, budget: int | None) -> None:
         """Record a finite root action authorization once; `None` means no action cap."""
         if budget is None:
@@ -588,8 +624,7 @@ class _ContinuationsMixin(_ConnectionStore):
         with self._lock:
             self._check_open()
             now = self._clock.now_ms()
-            cursor = self._connection.execute(
-                """
+            sql = """
                 UPDATE continuations
                 SET status = 'cancelled', updated_at = ?
                 WHERE session_id = ? AND owner = ? AND status = 'pending'
@@ -597,19 +632,79 @@ class _ContinuationsMixin(_ConnectionStore):
                   AND (? OR EXISTS (
                       SELECT 1 FROM sessions s WHERE s.session_id = ? AND s.run_id IS ?
                   ))
-                """,
-                (
-                    now,
-                    session_id,
-                    owner,
-                    continuation_id,
-                    continuation_id,
-                    expected_session is None,
-                    session_id,
-                    expected_session.run_id if expected_session is not None else None,
-                ),
+                """
+            parameters = (
+                now,
+                session_id,
+                owner,
+                continuation_id,
+                continuation_id,
+                expected_session is None,
+                session_id,
+                expected_session.run_id if expected_session is not None else None,
             )
-            return cursor.rowcount
+            if owner != "core":
+                return self._connection.execute(sql, parameters).rowcount
+            # Core-owned follow-ups are submitted user input. Record exactly
+            # which still-pending rows were cancelled in the same transaction;
+            # claimed, consumed and manually withdrawn rows are not matched.
+            # A process signal may re-enter this store while its current
+            # thread already owns a transaction. Join that transaction just
+            # as the old single UPDATE did, rather than issuing a nested BEGIN.
+            with nullcontext() if self._connection.in_transaction else self._atomic():
+                rows = self._connection.execute(
+                    sql + " RETURNING insertion_order, continuation_id, source, run_id, revision_id, payload_json",
+                    parameters,
+                ).fetchall()
+                for row in sorted(rows, key=lambda item: int(item[0])):
+                    if row[2] != "user_message":
+                        continue
+                    raw = json.loads(str(row[5]))
+                    payload = raw if isinstance(raw, dict) else {}
+                    prompt = payload.get("prompt")
+                    images = payload.get("images")
+                    original_images = images if isinstance(images, list) else []
+                    retained_images: list[dict[str, object]] = []
+                    for image in original_images:
+                        if not isinstance(image, Mapping):
+                            continue
+                        media_type, sha, size = image.get("media_type"), image.get("sha256"), image.get("bytes")
+                        if isinstance(media_type, str) and isinstance(sha, str) and SHA256_PATTERN.fullmatch(sha) and type(size) is int and size >= 0:
+                            retained_images.append({"media_type": media_type, "sha256": sha, "bytes": size})
+                    cancelled_payload: dict[str, object] = {
+                        "continuation_id": str(row[1]),
+                        "prompt": prompt if isinstance(prompt, str) else "",
+                        "image_count": len(original_images),
+                        "images": retained_images,
+                    }
+                    if type(payload.get("max_steps")) is int:
+                        cancelled_payload["max_steps"] = payload["max_steps"]
+                    self._append_event_at_tip_locked(
+                        session_id,
+                        revision_id=str(row[4]),
+                        run_id=str(row[3]) or str(row[1]),
+                        event=EventDraft(EventType.FOLLOWUP_CANCELLED, "core", "core", cancelled_payload),
+                    )
+                return len(rows)
+
+    def _append_event_at_tip_locked(self, session_id: str, *, revision_id: str, event: EventDraft, run_id: str | None = None) -> StoredEvent:
+        session_row = read_session(self._connection, session_id)
+        now = self._clock.now_ms()
+        resolved_run_id = run_id if run_id is not None else (session_row.run_id or "")
+        stored = insert_session_event_locked(
+            self._connection,
+            session_id,
+            session_row.last_event_sequence + 1,
+            run_id=resolved_run_id,
+            revision_id=revision_id,
+            draft=event,
+            now=now,
+        )
+        self._connection.execute(
+            "UPDATE sessions SET updated_at = ?, last_event_sequence = ? WHERE session_id = ?",
+            (now, stored.sequence, session_id),
+        )
+        return stored
 
     def append_session_event_at_tip(
         self,
@@ -623,20 +718,4 @@ class _ContinuationsMixin(_ConnectionStore):
         with self._lock:
             self._check_open()
             with self._atomic():
-                session_row = read_session(self._connection, session_id)
-                now = self._clock.now_ms()
-                resolved_run_id = run_id if run_id is not None else (session_row.run_id or "")
-                stored = insert_session_event_locked(
-                    self._connection,
-                    session_id,
-                    session_row.last_event_sequence + 1,
-                    run_id=resolved_run_id,
-                    revision_id=revision_id,
-                    draft=event,
-                    now=now,
-                )
-                self._connection.execute(
-                    "UPDATE sessions SET updated_at = ?, last_event_sequence = ? WHERE session_id = ?",
-                    (now, stored.sequence, session_id),
-                )
-                return stored
+                return self._append_event_at_tip_locked(session_id, revision_id=revision_id, event=event, run_id=run_id)

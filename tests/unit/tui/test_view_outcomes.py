@@ -187,3 +187,45 @@ def test_interactive_form_scrolls_to_keep_active_field_visible() -> None:
     bottom_text = "\n".join(form.render_rows(60, max_rows=7))
     assert "Field 9" in bottom_text
     assert "more above" in bottom_text
+
+
+def test_markdown_overlay_reuses_body_until_view_width_or_styles_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    from voidcode.sdk.views import MarkdownViewData
+    from voidcode.tui import view_overlays
+    from voidcode.tui.styles import Styles
+
+    calls: list[int] = []
+    actual_render = view_overlays.render_markdown
+
+    def counted(data: MarkdownViewData, width: int, styles: Styles) -> list[str]:
+        calls.append(width)
+        return actual_render(data, width, styles)
+
+    monkeypatch.setattr(view_overlays, "render_markdown", counted)
+    content = "\n\n".join(f"Paragraph {index:03}" for index in range(100))
+    initial = MarkdownViewData(content=content)
+    panel = view_overlays.InteractiveMarkdown(initial)
+    styles = Styles(None)
+    rendered = panel.render_rows(80, styles, max_rows=12)
+    assert "Lines 1" in "\n".join(rendered)
+    panel.handle_key(Key("down"))
+    moved = panel.render_rows(80, styles, max_rows=12)
+    assert "Lines 2" in "\n".join(moved)
+    assert moved != rendered and calls == [76]
+
+    panel.render_rows(80, styles, max_rows=20)
+    panel.view = MarkdownViewData(content=content)
+    panel.render_rows(80, styles)
+    assert calls == [76]
+
+    panel.render_rows(40, styles)
+    assert calls == [76, 36]
+    new_style = Styles(None)
+    panel.render_rows(40, new_style)
+    assert calls == [76, 36, 36]
+
+    panel.view = MarkdownViewData(content="Replacement body")
+    changed = "\n".join(panel.render_rows(40, new_style))
+    assert "Replacement body" in changed and "Paragraph" not in changed
+    assert calls == [76, 36, 36, 36]
+    assert panel.scroll == 0

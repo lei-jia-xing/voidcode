@@ -86,7 +86,8 @@ def cancel_session_run(host: CoreLifecycle, session_id: str, reason: str, *, cau
         cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
         if cursor.composition_id is not None and cursor.composition_owner is not None:
             composition = (cursor.composition_owner, cursor.composition_id)
-    host.store.cancel_pending_continuations(session_id, "core")
+    if host.store.cancel_pending_continuations(session_id, "core"):
+        host.notify_commit()
     host._delegation.notify_child_state_changed()
     # Settle parked state before cancelling the composition's background action:
     # cancel_foreground_tool_requests restores a WAITING/READY parent cursor with

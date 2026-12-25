@@ -469,3 +469,84 @@ def test_withdraw_receipt_does_not_erase_cleared_draft_recovery() -> None:
     assert app.composer.value == receipt.prompt
     app._handle_input_bytes(b"\x1b[B")
     assert app.composer.value == "important newer draft"
+
+
+def test_switch_keeps_cleared_draft_recovery_and_rejects_stale_clipboard(tmp_path: Path) -> None:
+    app, _, _ = _app()
+    path = _image(tmp_path / "source.png")
+    app._attach_image_paths((str(path),))
+    before = app.state.pending_images.items
+    app.composer.set_text("recover me")
+    app.composer.handle_key(Key("left"))
+    caret = app.composer.cursor
+    app.composer.clear_for_recall()
+    assert app.composer.can_recall_cleared
+    old_generation = app._generation
+    app._switch_session("s2")
+    assert app.composer.value == ""
+    assert not app.composer.can_recall_cleared
+    assert app.state.pending_images.items == ()
+    app.event_queue.put(events.ClipboardImageEvent(image=before[0], session_id="s1", generation=old_generation))
+    app._drain_events()
+    assert app.state.pending_images.items == ()
+    app.composer.set_text("other")
+    app._switch_session("s1")
+    assert app.composer.can_recall_cleared
+    app.composer.handle_key(Key("up"))
+    assert app.composer.value == "recover me"
+    assert app.composer.cursor == caret
+    assert app.state.pending_images.items == before
+    app._switch_session("s2")
+    assert app.composer.value == "other"
+    assert app.state.pending_images.items == ()
+
+
+def test_cancelled_recall_reply_keeps_new_draft_and_its_own_images() -> None:
+    app, _, _ = _app()
+    item = events.CancelledFollowup("cid", "cancelled prompt", 0, ())
+    app.state.cancelled_followups["s1"] = (item,)
+    app.composer.set_text("new draft")
+    app.composer.handle_key(Key("left"))
+    caret = app.composer.cursor
+    app.event_queue.put(events.CancelledFollowupRecallEvent(followup=item))
+    app._drain_events()
+    assert app.composer.value == "new draft" and app.composer.cursor == caret
+    assert not app.state.pending_images
+    assert app.state.cancelled_followups["s1"] == (item,)
+    assert "Current draft kept" in app.status_line
+
+
+def test_cancelled_recall_validates_all_artifact_bytes_before_restoring_any(monkeypatch: pytest.MonkeyPatch) -> None:
+    import hashlib
+
+    from voidcode.sdk.services import ArtifactPage, ArtifactReference
+    from voidcode.tui.operations import recall_cancelled_followup
+
+    _, _, client = _app()
+    first = ArtifactReference(hashlib.sha256(_PNG).hexdigest(), len(_PNG), "image/png")
+    second = ArtifactReference(hashlib.sha256(_PNG + b"expected").hexdigest(), len(_PNG) + len(b"expected"), "image/png")
+    item = events.CancelledFollowup("cid", "cancelled prompt", 2, (first, second))
+    calls = []
+
+    def read(sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage:
+        calls.append(sha256)
+        ref, data = (first, _PNG) if sha256 == first.sha256 else (second, _PNG + b"tampered")
+        return ArtifactPage(ref, offset, data, True)
+
+    monkeypatch.setattr(client, "read_artifact", read)
+    result = recall_cancelled_followup(client, item, session_id="s1", generation=1)
+    assert calls == [first.sha256, second.sha256]
+    assert result.error and "do not match" in result.error
+    assert result.images == ()
+
+
+def test_cancelled_recall_refuses_to_drop_explicit_step_cap() -> None:
+    from voidcode.tui.operations import recall_cancelled_followup
+
+    app, _, client = _app()
+    item = events.CancelledFollowup("cid", "uncapped would be wrong", 0, (), max_steps=7)
+    app.state.cancelled_followups["s1"] = (item,)
+    result = recall_cancelled_followup(client, item, session_id="s1", generation=1)
+    assert result.error and "step cap" in result.error
+    app._handle_input_bytes(b"\x1b[1;3A")
+    assert not app.composer.value and app._work.pending == 0

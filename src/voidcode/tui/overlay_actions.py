@@ -261,7 +261,9 @@ class OverlayCoordinator:
                     session_id=session_id,
                     generation=generation,
                 )
-                app.event_queue.put(events.DecisionDoneEvent(request_id=request_id, session_id=session_id, generation=generation))
+                app.event_queue.put(
+                    events.DecisionDoneEvent(request_id=request_id, session_id=session_id, generation=generation, submitted_status_line=status_line)
+                )
                 return
             app.event_queue.put(events.GateAcceptedEvent(request_id=request_id, session_id=session_id, generation=generation))
 

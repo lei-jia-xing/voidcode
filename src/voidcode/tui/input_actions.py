@@ -85,6 +85,8 @@ class InputRouter:
         """Dispatch decoded keys; returns True when quitting (caller must stop)."""
         app = self._app
         for key in keys:
+            # Explicit input takes ownership of the launch draft before asynchronous readiness.
+            app._initial_prompt_pending = False
             if key.name == "escape" and (app.state.overlays.approval is not None or app.state.overlays.active is not None):
                 # The decoder names the raw byte "escape"; the overlays speak
                 # "esc". The composer keeps the decoder's own name.
@@ -215,15 +217,8 @@ class InputRouter:
                 if app.model_missing:
                     app._commands.show_model_setup()
                     return
-            if line and not line.startswith("/"):
-                nchars = len(line)
-                nbytes = len(line.encode("utf-8"))
-                if nchars > MAX_PROMPT_CHARS or nbytes > MAX_PROMPT_BYTES:
-                    app.status_line = (
-                        f"Prompt too large ({nchars} chars, {nbytes} bytes; "
-                        f"max {MAX_PROMPT_CHARS} chars, {MAX_PROMPT_BYTES} bytes) — draft kept, nothing sent"
-                    )
-                    return
+            if line and not line.startswith("/") and not self._prompt_size_ok(line):
+                return
         prefix_draft = app.composer.value
         if name == "tab" and (prefix_draft.startswith(SHELL_ESCAPE_PREFIX) or app._input_catalog.is_prefix(prefix_draft)):
             if app.composer.completion:
@@ -257,10 +252,13 @@ class InputRouter:
         if name in ("enter", "tab") and app.composer.completion:
             selected = app.composer.completion[app.composer.completion_index]
             replacement = app._completion.path_replacement(selected)
-            if replacement is None:
-                replacement = app._input_catalog.expand(selected, tab=name == "tab")
             if replacement is not None:
-                app.composer.accept_completion_with(replacement)
+                app.composer.accept_completion_with(replacement.text, cursor_before_suffix=replacement.cursor_before_suffix)
+                app._sync_input_completion()
+                return
+            expanded = app._input_catalog.expand(selected, tab=name == "tab")
+            if expanded is not None:
+                app.composer.accept_completion_with(expanded)
                 app._sync_input_completion()
                 return
         selected_match = False
@@ -285,6 +283,31 @@ class InputRouter:
         outcome = app.composer.handle_key(key)
         app._sync_input_completion()
         self.outcome(outcome)
+
+    def submit_initial_prompt(self) -> None:
+        """Submit the startup instruction through the ordinary composer and prompt dispatch."""
+        app = self._app
+        draft = app.composer.value
+        line = draft.strip()
+        if not line:
+            return
+        if line.startswith("/") or draft.startswith(SHELL_ESCAPE_PREFIX) or app._input_catalog.resolve_prefix(draft) is not None:
+            app.status_line = "Initial prompt kept · press Enter to invoke the command explicitly"
+            return
+        if not self._prompt_size_ok(line):
+            return
+        self.outcome(app.composer.handle_key(Key("enter")))
+
+    def _prompt_size_ok(self, line: str) -> bool:
+        nchars = len(line)
+        nbytes = len(line.encode("utf-8"))
+        if nchars > MAX_PROMPT_CHARS or nbytes > MAX_PROMPT_BYTES:
+            self._app.status_line = (
+                f"Prompt too large ({nchars} chars, {nbytes} bytes; "
+                f"max {MAX_PROMPT_CHARS} chars, {MAX_PROMPT_BYTES} bytes) — draft kept, nothing sent"
+            )
+            return False
+        return True
 
     def outcome(self, outcome: ComposerOutcome) -> None:
         app = self._app

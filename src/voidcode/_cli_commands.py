@@ -98,46 +98,11 @@ def _resolve_session_ref(
     include_archived: bool = True,
 ) -> str:
     """Resolve ``latest`` or an unambiguous session-ID prefix within ``workspace``."""
-    from .core.storage import DATABASE_FILENAME, inspect_database
+    from .core.storage import DATABASE_FILENAME
+    from .core.storage.session_queries import inspect_session_reference
 
-    cleaned = ref.strip()
-    if not cleaned:
-        raise ValueError("session identifier must not be empty")
     database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
-    if not database.is_file():
-        if cleaned == "latest":
-            raise ValueError("no session found in this workspace")
-        return cleaned
-
-    ws = str(workspace)
-    with inspect_database(database) as connection:
-        if cleaned == "latest":
-            sql = "SELECT session_id FROM sessions WHERE workspace = ?"
-            if not include_archived:
-                sql += " AND archived_at IS NULL"
-            sql += " ORDER BY updated_at DESC, rowid DESC LIMIT 1"
-            row = connection.execute(sql, (ws,)).fetchone()
-            if row is None:
-                raise ValueError("no active session found in this workspace")
-            return str(row[0])
-
-        exact = connection.execute("SELECT session_id FROM sessions WHERE session_id = ?", (cleaned,)).fetchone()
-        if exact is not None:
-            return str(exact[0])
-
-        escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        sql = "SELECT session_id FROM sessions WHERE workspace = ? AND session_id LIKE ? ESCAPE '\\'"
-        if not include_archived:
-            sql += " AND archived_at IS NULL"
-        sql += " ORDER BY updated_at DESC LIMIT 6"
-        matches = [str(row[0]) for row in connection.execute(sql, (ws, f"{escaped}%")).fetchall()]
-        if len(matches) == 1:
-            return matches[0]
-        if len(matches) > 1:
-            preview = ", ".join(m[:12] for m in matches[:5])
-            suffix = ", …" if len(matches) > 5 else ""
-            raise ValueError(f"ambiguous session prefix {cleaned!r}: matches {preview}{suffix}")
-    return cleaned
+    return inspect_session_reference(database, str(workspace), ref, include_archived=include_archived)
 
 
 def _show(

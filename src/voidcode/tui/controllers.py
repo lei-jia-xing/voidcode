@@ -18,13 +18,17 @@ from .composer import editor_hotkeys
 from .formatting import StatusLineKind
 from .gates import GateState
 from .tui_state import TuiState
+from .view_renderers import render_thinking
+
+#: Bound formatting work per live reasoning frame; the committed result stays complete.
+_LIVE_REASONING_PREVIEW_CHARS = 4096
 
 #: Friendly labels for built-in client key actions displayed in /hotkeys.
 _CLIENT_ACTION_LABELS: Mapping[str, str] = {
     "artifacts.open": "Inspect latest tool artifacts",
     "composer.edit": "Edit composer draft in $EDITOR",
     "copy.picker": "Browse and copy code, diff, or reply",
-    "followup.withdraw": "Withdraw last queued follow-up",
+    "followup.withdraw": "Recall last queued or cancelled follow-up",
     "image.attach_path": "Attach image by file path",
     "image.attach_clipboard": "Paste image from clipboard",
     "image.remove_last": "Remove last pending image",
@@ -198,6 +202,11 @@ class StreamController:
         rows: list[str] = []
         if reasoning_text:
             rows.append(styles.fg("dim", f"Thinking… ({len(reasoning_text)} chars)"))
+            if self._state.thinking_expanded:
+                preview = reasoning_text[-_LIVE_REASONING_PREVIEW_CHARS:]
+                if len(preview) < len(reasoning_text):
+                    preview = "…\n" + preview
+                rows.extend(render_thinking(preview, width, styles, collapsed=False))
         if text:
             rows.extend(working.markdown_cache.render(dispatch, text, width, styles))
         return rows

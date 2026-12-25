@@ -72,12 +72,17 @@ class CliCommand:
 CLI_SPEC = CliCommand(
     name="voidcode",
     description=(
-        "VoidCode: local-first coding agent runtime.\nRun without a command to open the terminal UI; pipe output or pass --json for machine JSON."
+        "VoidCode: local-first coding agent runtime.\n"
+        "Start a fresh interactive session with an optional prompt. "
+        "Explicit commands support machine JSON with --json or piped stdout."
     ),
     epilog=(
         "Examples:\n"
-        "  voidcode                              Open interactive terminal UI\n"
-        "  voidcode --new-session                Open terminal UI with a fresh session\n"
+        "  voidcode                              Start a fresh interactive session\n"
+        '  voidcode "explain src/main.py"         Start interactive work\n'
+        "  voidcode -c                           Restore the latest active session\n"
+        "  voidcode --session ID                 Restore a named session or unique ID prefix\n"
+        "  voidcode -- run                       Treat a reserved command word as the prompt\n"
         '  voidcode run "explain src/main.py"    Run a single prompt\n'
         '  voidcode run -c "fix the tests"       Continue the latest session\n'
         '  voidcode run -i bug.png "what failed" Attach an image to the prompt\n'
@@ -89,6 +94,7 @@ CLI_SPEC = CliCommand(
         "  voidcode completions zsh              Generate shell completions"
     ),
     subcommand_dest="command",
+    positionals=(CliPositional("initial_prompt", nargs="?", default=None, metavar="PROMPT", help="Optional initial interactive instruction"),),
     options=(
         # Terminal client options (root only)
         CliOption(
@@ -110,16 +116,16 @@ CLI_SPEC = CliCommand(
             dest="tui_session_id",
             metavar="ID",
             default=None,
-            help="Attach to an existing session (default: latest, or a new one)",
+            help="Restore an existing session by ID or unique prefix",
             group="terminal client (no command)",
         ),
         CliOption(
-            ("--new-session",),
-            dest="tui_new_session",
+            ("-c", "--continue"),
+            dest="tui_continue_latest",
             action="store_true",
             default=False,
             value_kind="none",
-            help="Create and attach a fresh session in the terminal UI",
+            help="Restore the latest active session in this workspace",
             group="terminal client (no command)",
         ),
         # Global options (accepted before OR after any subcommand)

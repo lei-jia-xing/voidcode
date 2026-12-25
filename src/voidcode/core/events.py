@@ -35,6 +35,7 @@ class EventType(StrEnum):
     CONTINUATION_STARTED = "core.continuation_started"
     FOLLOWUP_QUEUED = "core.followup_queued"
     FOLLOWUP_WITHDRAWN = "core.followup_withdrawn"
+    FOLLOWUP_CANCELLED = "core.followup_cancelled"
     CHILD_SPAWNED = "core.child_spawned"
     #: A keyed child's atomic birth record on its own session (sequence 1): core
     #: bookkeeping, never a public spawn fact, transcript entry, or observer notice.
