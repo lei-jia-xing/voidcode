@@ -28,13 +28,20 @@ def _picker(term: TuiPty, current: str) -> None:
     term.until_screen(lambda screen: any(current in line and "[current]" in line for line in screen.visible().splitlines()), f"{current} current")
 
 
-def _switch(term: TuiPty, source: str, target: str) -> None:
+def _switch(term: TuiPty, source: str, target: str, *, restoring_cleared: bool = False) -> None:
     _picker(term, source)
     term.send(target.encode())
     term.until(f"Filter: {target}")
     term.send(b"\r")
     term.until_gone("Active Sessions")
-    term.until_screen(lambda screen: target in screen.visible().splitlines()[-1], f"{target} status footer")
+
+    def target_footer(screen: AnsiScreen) -> bool:
+        lines = screen.visible().splitlines()
+        if restoring_cleared:
+            return len(lines) >= 2 and "Draft cleared · Up to restore" in lines[-1] and target in lines[-2]
+        return target in lines[-1]
+
+    term.until_screen(target_footer, f"{target} status footer")
     _picker(term, target)
     term.send(b"\x1b")
     term.until_gone("Active Sessions")
@@ -133,3 +140,70 @@ def test_session_switch_isolates_unsent_text_caret_and_images_until_submit(tmp_p
         assert store.session_row(target).turn == 0
     finally:
         store.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX PTY support")
+def test_clear_recalled_history_preserves_original_draft_across_navigation_and_switch(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    state = tmp_path / "state"
+    source, target = "source-aaaaaa", "target-bbbbbb"
+    answer = openai_response(message={"role": "assistant", "content": "SOURCE-REPLIED"}, finish="stop")
+    with loopback_server([answer]) as server:
+        plugins = {name: {"enabled": name == "providers"} for name in bundled_sources()}
+        (workspace / "voidcode.toml").write_text(
+            dumps_toml(
+                {
+                    "plugins": plugins,
+                    "tui": {"show_session": True},
+                    "model": {"model": "endpoint/exact-model"},
+                    "providers": {"endpoint": {"api_key": "loopback-only", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with open_core(workspace, state_dir=state) as core:
+            core.create_session(session_id=source)
+            core.create_session(session_id=target)
+        with TuiPty(workspace, state, width=120, height=30, session_id=source) as term:
+            submitted, original = "submitted-history-marker", "important unsent original"
+            term.until("exact-model")
+            term.send(submitted.encode() + b"\r")
+            term.until("SOURCE-REPLIED")
+            # The reply can paint before the run-completed frame; clearing
+            # the composer must be tested idle rather than during cancellation.
+            term.settle(0.5)
+            term.type_and_move_left(original, 4)
+            caret = len(original) - 4
+
+            def recall_and_clear() -> None:
+                term.send(b"\x1b[A")
+                term.until_screen(lambda screen: _caret_at(screen, submitted, 0), "browsed history entry")
+                term.settle(0.2)
+                term.send(b"\x03")
+                term.until("Draft cleared · Up to restore")
+
+            def restore_original() -> None:
+                term.send(b"\x1b[A")
+                term.until_screen(lambda screen: _caret_at(screen, submitted, 0), "restored history entry")
+                term.send(b"\x1b[B")
+                term.until_screen(lambda screen: _caret_at(screen, original, caret), "original unsent draft and caret")
+
+            recall_and_clear()
+            restore_original()
+            recall_and_clear()
+            _switch(term, "source-a", "target-b")
+            assert "Draft cleared · Up to restore" not in term.screen.visible()
+            assert original not in term.screen.visible()
+            term.type_and_move_left("other draft", 2)
+            _switch(term, "target-b", "source-a", restoring_cleared=True)
+            term.until("Draft cleared · Up to restore")
+            restore_original()
+            assert "other draft" not in term.screen.visible()
+            assert len(server.requests) == 1
+            term.send(b"\x03")
+            term.until("Draft cleared · Up to restore")
+            term.quit()
+        with SqliteStore(state / "voidcode.db") as store:
+            assert store.session_row(source).turn == 1
+            assert store.session_row(target).turn == 0

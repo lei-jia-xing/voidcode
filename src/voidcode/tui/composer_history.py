@@ -97,7 +97,8 @@ class ComposerHistory:
         self._edits.undo = list(state.undo)
         self._edits.redo = list(state.redo)
         index = state.history_index
-        if index is not None and 0 <= index < len(self._history) and self._history[index] == state.current.text:
+        recalled_text = state.current.text or (state.cleared.text if state.cleared is not None else "")
+        if index is not None and 0 <= index < len(self._history) and self._history[index] == recalled_text:
             self._history_index = index
             self._history_draft = state.history_draft
 
@@ -118,8 +119,14 @@ class ComposerHistory:
         """Clear without treating unsent text as a submitted history entry."""
         if self._text:
             draft = self._snapshot()
+            # Clearing a browsed history entry is not abandoning its original
+            # unsent draft. Keep the browse position until recall/navigation.
+            history_index = self._history_index
+            history_draft = self._history_draft if history_index is not None else None
             self.clear()
             self._cleared_draft = draft
+            self._history_index = history_index
+            self._history_draft = history_draft
 
     @property
     def history(self: Composer) -> tuple[str, ...]:
@@ -144,8 +151,10 @@ class ComposerHistory:
 
     def _history_up(self: Composer) -> None:
         if not self._text and self._cleared_draft is not None:
+            history_index = self._history_index
             self._restore_draft(self._cleared_draft)
             self._cleared_draft = None
+            self._history_index = history_index
             return
         if not self._history:
             return
@@ -164,6 +173,7 @@ class ComposerHistory:
     def _history_down(self: Composer) -> None:
         if self._history_index is None:
             return
+        self._cleared_draft = None
         self._edits = EditHistory()
         if self._history_index < len(self._history) - 1:
             self._history_index += 1
