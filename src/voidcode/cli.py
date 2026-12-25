@@ -386,6 +386,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if (run_approval_mode is not None or run_bare)
                 else open_core(workspace, state_dir=effective_state_dir)
             )
+            if args.command == "run" and not is_ephemeral and open_core is _ORIGINAL_OPEN_CORE and core.snapshot.admission is not None:
+                from .config_status import compare_workspace_config
+
+                config_status = compare_workspace_config(
+                    workspace, core.revision_id, core.snapshot.admission.revision_payload, approval_mode=run_approval_mode, bare=run_bare
+                )
+                if config_status.hint:
+                    print(f"Warning: {config_status.summary} {config_status.hint}", file=sys.stderr)
             signals = tuple(sig for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)) if sig is not None)
             previous = {number: signal.signal(number, lambda *_: core.cancel("user signal")) for number in signals}
             try:
