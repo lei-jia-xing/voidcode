@@ -10,11 +10,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
 from voidcode.capabilities.images import prepare_kitty_image
+from voidcode.sdk.transcript import TranscriptTool
 
 from . import catalog, events
 from .artifact_viewer import (
     ArtifactSource,
     InteractiveArtifactViewer,
+    artifact_sources,
     read_artifact_bytes,
 )
 from .term import TerminalCapabilityError
@@ -36,6 +38,38 @@ class ArtifactCoordinator:
 
     def __init__(self, app: CoreTuiApp) -> None:
         self._app = app
+
+    def show_result_output(self, number: str) -> None:
+        app = self._app
+        if not number.isascii() or not number.isdecimal() or len(number) > 19 or not 0 < int(number) < 2**63:
+            app.terminal.commit_rows([app.styles.fg("error", "Usage: /output <number shown on the tool result>")])
+            return
+        sequence = int(number)
+        client, session, generation = app.client, app.state.session_id, app._generation
+
+        def load() -> None:
+            try:
+                page = client.transcript(session, after_sequence=sequence - 1, limit=1)
+                for entry in page.entries:
+                    if entry.sequence == sequence and isinstance(entry.content, TranscriptTool):
+                        sources = artifact_sources(entry.content.result, include_structured_result=False)
+                        if sources:
+                            nonempty = tuple(source for source in sources if source.total_bytes != 0)
+                            app.event_queue.put(
+                                events.ResultOutputLoadedEvent(
+                                    title=f"{entry.content.call.tool_name} · #{sequence}",
+                                    sources=nonempty or sources[:1],
+                                    session_id=session,
+                                    generation=generation,
+                                )
+                            )
+                            return
+                detail = f"No original tool output at #{sequence}."
+            except Exception as exc:
+                detail = f"Could not load output #{sequence}: {exc}"
+            app.event_queue.put(events.NoticeEvent(text=detail, tone="error", session_id=session, generation=generation))
+
+        app._work.submit("ResultOutput", load)
 
     def show_truncated_output(self) -> None:
         app = self._app
@@ -68,8 +102,14 @@ class ArtifactCoordinator:
                     collected.append(ArtifactSource(label, src.sha256, src.reference))
             merged_sources = tuple(collected)
             title = f"Tool artifacts ({len(merged_sources)} across session · latest: {newest_tool})"
+        self.open_viewer(merged_sources, title)
+
+    def open_viewer(self, sources: tuple[ArtifactSource, ...], title: str, *, focused: bool = False) -> None:
+        app = self._app
         app._streams.close_live_input()
-        viewer = InteractiveArtifactViewer(merged_sources, revision_id=catalog.displayed_revision(app), session_id=app.state.session_id, title=title)
+        viewer = InteractiveArtifactViewer(
+            sources, revision_id=catalog.displayed_revision(app), session_id=app.state.session_id, title=title, focused=focused
+        )
         app.state.overlays.show(viewer)
         self.load_page(viewer, 0)
 

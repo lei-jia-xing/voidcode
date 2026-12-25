@@ -173,7 +173,7 @@ def _format_byte_size(num: int) -> str:
     return f"{num / (1024 * 1024):.1f} MiB"
 
 
-def build_shell_exec_display(body: ShellExecResultBody) -> UiViewData:
+def build_shell_exec_display(body: ShellExecResultBody, preview: str = "") -> UiViewData:
     """Build a compact declarative status badge for one foreground ``shell_exec`` result."""
     if body.cancelled:
         badge_text, badge_highlight, badge_bold = "interrupted", "dim", False
@@ -211,7 +211,8 @@ def build_shell_exec_display(body: ShellExecResultBody) -> UiViewData:
     ]
     if meta_parts:
         spans.append(ui.span(" · " + " · ".join(meta_parts), highlight="dim"))
-    return UiViewData(root=ui.text(*spans))
+    status = ui.text(*spans)
+    return UiViewData(root=ui.col(status, ui.text(preview)) if preview else status)
 
 
 class _ShellExecServices(ProcessServices, StateServices, ArtifactServices, Protocol):
@@ -522,7 +523,16 @@ class ShellExecTool(PydanticTool[ShellExecArgs]):
                 output_limit_exceeded=truncated,
                 duration_ms=duration_ms,
             )
-            badge = build_shell_exec_display(body)
+            preview = ""
+            if current.exit_code == 0 and not truncated:
+                for name, stream in (("stdout", stdout), ("stderr", stderr)):
+                    if stream.bytes:
+                        tail = _format_stream_tail(captured[name], max_bytes=240)
+                        if tail and "\x00" not in tail:
+                            lines = tail.splitlines()
+                            prefix = "… " if stream.bytes > 240 or len(lines) > 2 else ""
+                            preview += f"{name}: {prefix}" + "\n".join(lines[-2:]) + "\n"
+            badge = build_shell_exec_display(body, preview.rstrip())
             if truncated:
                 return ToolFailure(
                     tool_name=self.definition.name,

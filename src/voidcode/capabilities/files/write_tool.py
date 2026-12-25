@@ -6,6 +6,7 @@ import hashlib
 import os
 import tempfile
 from dataclasses import dataclass
+from io import StringIO
 from pathlib import Path
 from typing import ClassVar
 
@@ -423,7 +424,11 @@ class WriteTool(PydanticTool[_WriteArgs]):
             additions=additions,
             deletions=deletions,
         )
-        presentation = "" if diff_text is not None else f"Wrote {len(content_bytes)} bytes to {display_path}"
+        if initial_stat is None:
+            added_lines = sum(1 for _ in StringIO(args.content, newline=""))
+            presentation = f"Created {display_path} (+{added_lines} -0)"
+        else:
+            presentation = "" if diff_text is not None else f"Wrote {len(content_bytes)} bytes to {display_path}"
         return ToolSuccess(
             self.definition.name,
             output=TextOutput(output_text, presentation=presentation),

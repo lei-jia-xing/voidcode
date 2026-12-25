@@ -546,7 +546,7 @@ def _transcript_entry(
                 icon=active.icon,
             )
         app._record_tool_artifact(content)
-        tool_rows = content_rows(content, app.terminal.content_width, app.styles, include_tool_header=True)
+        tool_rows = content_rows(content, app.terminal.content_width, app.styles, include_tool_header=True, sequence=entry.sequence)
         kind: Literal["compact_tool", "tool_card"] = "compact_tool" if len(tool_rows) == 1 else "tool_card"
         prev = app.state.working.last_committed_kind
         # Consecutive compact reads/globs stay tightly grouped; cards keep 1 breathing row apart.

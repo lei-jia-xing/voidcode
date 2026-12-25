@@ -62,7 +62,7 @@ class ArtifactSource:
         return self.reference.media_type if self.reference is not None else "application/octet-stream"
 
 
-def artifact_sources(result: ToolResult) -> tuple[ArtifactSource, ...]:
+def artifact_sources(result: ToolResult, *, include_structured_result: bool = True) -> tuple[ArtifactSource, ...]:
     """Discover typed references without classifying tools or relabelling selected text."""
     sources: list[ArtifactSource] = []
     seen: set[str] = set()
@@ -120,7 +120,8 @@ def artifact_sources(result: ToolResult) -> tuple[ArtifactSource, ...]:
             add_reference(f"Part {index} ({kind})", reference)
     if result.body is not None:
         visit(result.body.as_payload(), "Result body")
-    add_reference("Complete structured result JSON", result.result_reference)
+    if include_structured_result:
+        add_reference("Complete structured result JSON", result.result_reference)
     return tuple(sources)
 
 
@@ -181,6 +182,7 @@ class InteractiveArtifactViewer:
         revision_id: str,
         session_id: str,
         title: str,
+        focused: bool = False,
     ) -> None:
         if not sources:
             raise ValueError("artifact viewer requires at least one source")
@@ -188,6 +190,7 @@ class InteractiveArtifactViewer:
         self.revision_id = revision_id
         self.session_id = session_id
         self.title = title
+        self.focused = focused
         self.identity = uuid4().hex
         self.source_index = 0
         self.request_id = 0
@@ -473,12 +476,15 @@ class InteractiveArtifactViewer:
             theme=resolved.rich_theme(),
             color_system=resolved.color_system,
         )
-        rows = [*title_rows, *uri_rows, escape_terminal_controls(f"Media type: {self.media_type}")]
+        rows = title_rows if self.focused else [*title_rows, *uri_rows, escape_terminal_controls(f"Media type: {self.media_type}")]
         if self.page is not None:
             end = self.page.offset + len(self.page.data)
             page_number = self._history_index + 1
             rows.append(
-                f"Page {page_number} · bytes [{self.page.offset:,}, {end:,}) / {self.page.artifact.bytes:,} · EOF {'yes' if self.page.eof else 'no'}"
+                f"Page {page_number}"
+                if self.focused
+                else f"Page {page_number} · bytes [{self.page.offset:,}, {end:,}) / {self.page.artifact.bytes:,}"
+                f" · EOF {'yes' if self.page.eof else 'no'}"
             )
         elif self.loading_offset is not None:
             rows.append(f"Loading byte page at offset {self.loading_offset:,}…")
@@ -486,7 +492,11 @@ class InteractiveArtifactViewer:
             rows.append(resolved.fg("error", f"Artifact page load failed: {escape_terminal_controls(self.load_error)}"))
         else:
             rows.append("Artifact page not loaded")
-        rows.append("↑/↓ scroll · PgUp/P prev · PgDn/N next · Tab/Shift+Tab source · O open · Esc close")
+        if self.focused:
+            source_hint = " · Tab source" if len(self.sources) > 1 else ""
+            rows.append(f"↑/↓ scroll · PgUp/P prev · PgDn/N next{source_hint} · Esc close")
+        else:
+            rows.append("↑/↓ scroll · PgUp/P prev · PgDn/N next · Tab/Shift+Tab source · O open · Esc close")
         if self.revision_notice:
             rows.append(resolved.fg("warning", escape_terminal_controls(self.revision_notice)))
         if self.connection_notice:
@@ -524,11 +534,11 @@ class InteractiveArtifactViewer:
             content = self.displayed_text
             if content is None:
                 content = self._hex_page(self.page)
-                header = "Binary bytes (hex; source bytes preserved):"
+                header = "Binary bytes (hex; source bytes preserved):\n"
             else:
-                header = "Artifact page text:"
+                header = "" if self.focused else "Artifact page text:\n"
             body = render_lines(
-                Text(escape_terminal_controls(f"{header}\n{content}", preserve_newlines=True, preserve_tabs=True), style=resolved.style("text")),
+                Text(escape_terminal_controls(f"{header}{content}", preserve_newlines=True, preserve_tabs=True), style=resolved.style("text")),
                 row_width,
                 theme=resolved.rich_theme(),
                 color_system=resolved.color_system,
