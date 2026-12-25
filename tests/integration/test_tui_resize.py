@@ -23,11 +23,13 @@ from pathlib import Path
 
 import pytest
 
+from tests.fixtures.narrowing import as_mapping, as_sequence
 from tests.fixtures.png import rgb_png
 from tests.fixtures.tui_pty import AnsiScreen, TuiPty
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import bundled_sources, open_core
 from voidcode.config import dumps_toml
+from voidcode.core.storage.store import SqliteStore
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="requires POSIX PTY support")
 
@@ -49,6 +51,29 @@ def _loopback(replies: list[dict[str, object]], *, delay: float = 0.0, chunk_cha
         server.shutdown()
         worker.join(timeout=5)
         server.server_close()
+
+
+@pytest.fixture
+def resize_provider() -> Generator[OpenAILoopbackServer]:
+    reply = openai_response(message={"role": "assistant", "content": "RESIZE-SUBMITTED", "tool_calls": []}, finish="stop")
+    with _loopback([reply]) as server:
+        yield server
+
+
+def _assert_single_prompt(server: OpenAILoopbackServer, expected: str) -> None:
+    assert len(server.requests) == 1
+    messages = [as_mapping(message) for message in as_sequence(server.requests[0]["messages"])]
+    assert [message["content"] for message in messages if message["role"] == "user"] == [expected]
+
+
+def _assert_no_model_turn(state: Path, session_id: str, server: OpenAILoopbackServer) -> None:
+    assert not server.requests
+    store = SqliteStore(state / "voidcode.db")
+    try:
+        assert not any(event.event_type == "core.user_message" for event in store.events(session_id))
+        assert store.session_row(session_id).turn == 0
+    finally:
+        store.close()
 
 
 def _write_config(
@@ -153,12 +178,13 @@ def test_resize_during_live_stream_reanchors_and_commits_each_row_once(tmp_path:
             term.close()
 
 
-def test_resize_preserves_multiline_draft_and_caret_across_reflows(tmp_path: Path) -> None:
+@pytest.mark.parametrize("configured", [False, True])
+def test_resize_preserves_multiline_draft_and_caret_across_reflows(tmp_path: Path, configured: bool, resize_provider: OpenAILoopbackServer) -> None:
     """A multiline draft with its caret mid-line survives shrink, grow, and submit."""
-    workspace, state, session_id = _scene(tmp_path, name="resize-draft")
+    workspace, state, session_id = _scene(tmp_path, name="resize-draft", server=resize_provider if configured else None)
     term = TuiPty(workspace, state, width=80, height=24, session_id=session_id)
     try:
-        term.until("no model")
+        term.until("exact-mode" if configured else "no model")
         term.send(b"alpha-ONE\x1b\rbravo-TWO target\x1b\rcharlie-THREE")
         term.until("charlie-THREE")
         for line in ("alpha-ONE", "bravo-TWO target", "charlie-THREE"):
@@ -191,7 +217,21 @@ def test_resize_preserves_multiline_draft_and_caret_across_reflows(tmp_path: Pat
 
         expected = f"bravo-{inserted}TWO target"
         term.send(b"\r")
-        term.until("Error: no model configured or registered", timeout=15)
+        if not configured:
+            term.until("Set up a model")
+            term.send(b"\x1b")
+            term.until_gone("Set up a model")
+            term.until(expected)
+            _assert_cursor_on(term, expected, 6 + len(inserted))
+            for line in ("alpha-ONE", expected, "charlie-THREE"):
+                assert line in term.screen.visible()
+            term.send(b"Z")
+            term.until(f"bravo-{inserted}ZTWO target")
+            _assert_cursor_on(term, f"bravo-{inserted}ZTWO target", 7 + len(inserted))
+            _assert_no_model_turn(state, session_id, resize_provider)
+            return
+        term.until("RESIZE-SUBMITTED", timeout=15)
+        _assert_single_prompt(resize_provider, f"alpha-ONE\n{expected}\ncharlie-THREE")
         document = term.screen.document
         assert document.count(expected) == 1, f"submitted multiline draft duplicated or lost:\n{document}"
         assert "charlie-THREE" in document
@@ -203,14 +243,15 @@ def test_resize_preserves_multiline_draft_and_caret_across_reflows(tmp_path: Pat
         term.close()
 
 
-def test_resize_preserves_image_path_entry_badge_and_draft(tmp_path: Path) -> None:
+@pytest.mark.parametrize("configured", [False, True])
+def test_resize_preserves_image_path_entry_badge_and_draft(tmp_path: Path, configured: bool, resize_provider: OpenAILoopbackServer) -> None:
     """A typed image path and then its composer badge survive every resize with the draft."""
-    workspace, state, session_id = _scene(tmp_path, name="resize-image")
+    workspace, state, session_id = _scene(tmp_path, name="resize-image", server=resize_provider if configured else None)
     image = workspace / "badge.png"
     image.write_bytes(rgb_png(8, 8))
     term = TuiPty(workspace, state, width=80, height=24, session_id=session_id)
     try:
-        term.until("no model")
+        term.until("exact-mode" if configured else "no model")
         term.send(b"describe")
         term.until("describe")
         _assert_cursor_on(term, "describe", 8)
@@ -256,7 +297,17 @@ def test_resize_preserves_image_path_entry_badge_and_draft(tmp_path: Path) -> No
         _assert_cursor_on(term, "describe", 8)
 
         term.send(b"\r")
-        term.until("Error: no model configured or registered", timeout=15)
+        if not configured:
+            term.until("Set up a model")
+            term.send(b"\x1b")
+            term.until_gone("Set up a model")
+            term.until("describe")
+            assert "image/png" not in term.screen.visible()
+            _assert_cursor_on(term, "describe", 8)
+            _assert_no_model_turn(state, session_id, resize_provider)
+            return
+        term.until("RESIZE-SUBMITTED", timeout=15)
+        _assert_single_prompt(resize_provider, "describe")
         assert term.screen.document.count("describe") == 1, term.screen.document
     finally:
         term.close()
@@ -339,7 +390,10 @@ def test_resize_keeps_long_scrollback_in_order_and_at_the_bottom(tmp_path: Path)
             assert_history()
             visible = term.screen.visible()
             lines = visible.splitlines()
-            assert lines[-1].endswith("no model"), f"footer not anchored at the bottom at {width}x{height}:\n{visible}"
+            footer_index = next(index for index, line in enumerate(lines) if line.endswith("no model"))
+            assert " ".join(" ".join(lines[footer_index + 1 :]).split()) == "No model selected · /model to choose · /login to sign in", (
+                f"model state and setup footer not anchored at the bottom at {width}x{height}:\n{visible}"
+            )
             assert any(line.startswith(_RAIL_PROMPT) and len(line) == width - 1 for line in lines), (
                 f"composer frame missing at {width}x{height}:\n{visible}"
             )
