@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from voidcode.sdk._client_common import HealthStatus
 from voidcode.sdk._client_protocol import (
     ClientCapability,
-    SessionClient,
+    SessionTransport,
 )
 from voidcode.sdk.views import (
     ComponentStyle,
@@ -43,7 +43,7 @@ class StatuslineSnapshot:
 
     chrome: ChromeConfig
     upgrade: HealthStatus | None
-    client: SessionClient
+    client: SessionTransport
     session_id: str
     show_session: bool
     catalog_revision: str

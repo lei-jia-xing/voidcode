@@ -2,7 +2,7 @@
 
 Same typed surface as :class:`CoreRpcClient`, but every call is a direct
 ``Core`` invocation in this process: no socket, no HTTP framing, no JSON
-round-trip. Errors arrive as ``CoreClientError`` with the transport's
+round-trip. Errors arrive as ``ClientError`` with the transport's
 ``(status, code)`` refusal. The TUI distinguishes the arms only through the
 capabilities each one declares.
 """
@@ -17,13 +17,12 @@ from typing import TYPE_CHECKING, Literal
 
 from voidcode import __version__
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION_QUERY
-from voidcode.core.storage.store import SessionStatus
 from voidcode.core.transcript import transcript_entry
 from voidcode.maintenance import collect_state_garbage, inspect_prune_plan
 from voidcode.projections.rewind import prepare_branch_summary
 from voidcode.projections.session import show_session
 from voidcode.sdk._client_common import (
-    CoreClientError,
+    ClientError,
     HealthModel,
     HealthStatus,
     SessionRow,
@@ -40,7 +39,7 @@ from voidcode.sdk._client_frames import (
 from voidcode.sdk._client_protocol import (
     ClientCapabilities,
     ClientCapability,
-    SessionClient,
+    SessionTransport,
 )
 from voidcode.sdk._client_rewind_models import (
     RewindPlanReceipt,
@@ -99,7 +98,7 @@ _FOLLOW_WAIT_TIMEOUT = 5.0
 _COMMIT_WAIT_POOL = ThreadPoolExecutor(thread_name_prefix="voidcode-commit-wait")
 
 
-class CoreLocalClient(SessionClient):
+class CoreLocalClient(SessionTransport):
     """Direct client for a core owned by this process."""
 
     #: Embedded core: local workspace shortening and workspace-config rewriting
@@ -125,36 +124,21 @@ class CoreLocalClient(SessionClient):
         except Exception as exc:
             raise self._refusal(exc) from None
 
-    def _refusal(self, error: Exception) -> CoreClientError:
+    def _refusal(self, error: Exception) -> ClientError:
         status, code = core_error_status(error)
         if status == 500:
-            return CoreClientError("internal server error", status_code=status, code=code)
-        return CoreClientError(str(error), status_code=status, code=code)
+            return ClientError("internal server error", status_code=status, code=code)
+        return ClientError(str(error), status_code=status, code=code)
 
     def _validated(self, session_id: str) -> str:
         try:
             return validated_session_id(session_id)
         except ValueError as exc:
-            raise CoreClientError(str(exc), status_code=400, code="invalid_params") from None
+            raise ClientError(str(exc), status_code=400, code="invalid_params") from None
 
     @staticmethod
     def _run_result(result: CoreResult) -> RunResult:
-        raw_status = result.status.value if isinstance(result.status, SessionStatus) else result.status
-        if raw_status not in ("completed", "waiting", "failed", "interrupted", "queued"):
-            raise ValueError(f"unexpected run status: {raw_status}")
-        return RunResult(
-            session_id=result.session_id,
-            run_id=result.run_id,
-            revision_id=result.revision_id,
-            status=raw_status,
-            output=result.output,
-            error=result.error,
-            pending_approval=result.pending_approval,
-            pending_ask=result.pending_ask,
-            pending_composition=result.pending_composition,
-            stop_cause=result.stop_cause,
-            budget_exhaustion=result.budget_exhaustion,
-        )
+        return RunResult.from_payload(result.as_payload())
 
     @staticmethod
     def _stream_event(session_id: str, event: StoredEvent) -> StreamEvent:
@@ -208,7 +192,7 @@ class CoreLocalClient(SessionClient):
     def create_session(self, session_id: str | None = None) -> SessionRow:
         if session_id is not None:
             if not session_id:
-                raise CoreClientError("session_id must be a non-empty string", status_code=400, code="invalid_params")
+                raise ClientError("session_id must be a non-empty string", status_code=400, code="invalid_params")
             self._validated(session_id)
         record = self._call(lambda: self._core.create_session(session_id))
         return self._call(lambda: self._core.session_row(record.session_id))
@@ -267,7 +251,7 @@ class CoreLocalClient(SessionClient):
         self._validated(session_id)
         if new_session_id is not None:
             if not new_session_id:
-                raise CoreClientError("new_session_id must be a non-empty string", status_code=400, code="invalid_params")
+                raise ClientError("new_session_id must be a non-empty string", status_code=400, code="invalid_params")
             self._validated(new_session_id)
 
         def _rewind() -> RewindReceipt:
@@ -303,16 +287,7 @@ class CoreLocalClient(SessionClient):
 
     def run(self, session_id: str, spec: RunSpec) -> RunResult:
         self._validated(session_id)
-        result = self._call(
-            lambda: self._core.run(
-                spec.prompt,
-                session_id=session_id,
-                max_steps=spec.max_steps,
-                root_action_budget=spec.root_action_budget,
-                images=spec.images,
-                interaction=spec.interaction,
-            )
-        )
+        result = self._call(lambda: self._core.run_existing(session_id, spec))
         return self._run_result(result)
 
     def resume(
@@ -372,13 +347,13 @@ class CoreLocalClient(SessionClient):
     def _validate_command_request(self, session_id: str, name: str, expected_revision: str) -> None:
         self._validated(session_id)
         if not name or "/" in name or "\0" in name or len(name) > 128:
-            raise CoreClientError(
+            raise ClientError(
                 "command name must be a non-empty string without '/' or NUL within 128 characters",
                 status_code=400,
                 code="invalid_params",
             )
         if not expected_revision:
-            raise CoreClientError("expected_revision must be the revision the client displayed", status_code=400, code="invalid_params")
+            raise ClientError("expected_revision must be the revision the client displayed", status_code=400, code="invalid_params")
 
     def command_input(
         self, session_id: str, name: str, expected_revision: str, *, arguments: Mapping[str, object] | None = None
@@ -405,9 +380,9 @@ class CoreLocalClient(SessionClient):
     ) -> CommandResult:
         self._validated(session_id)
         if decision not in ("allow", "deny"):
-            raise CoreClientError("decision must be 'allow' or 'deny'", status_code=400, code="invalid_params")
+            raise ClientError("decision must be 'allow' or 'deny'", status_code=400, code="invalid_params")
         if not expected_revision:
-            raise CoreClientError("expected_revision must be the revision the client displayed", status_code=400, code="invalid_params")
+            raise ClientError("expected_revision must be the revision the client displayed", status_code=400, code="invalid_params")
         return self._call(lambda: self._core.confirm_action(session_id, request_id, decision, expected_revision=expected_revision))
 
     def views(self, session_id: str) -> ViewsSnapshot:
@@ -483,9 +458,9 @@ class CoreLocalClient(SessionClient):
     def withdraw_followup(self, session_id: str, continuation_id: str, expected_revision: str = "") -> FollowupWithdrawReceipt:
         self._validated(session_id)
         if not isinstance(continuation_id, str) or not continuation_id.strip() or "\0" in continuation_id:
-            raise CoreClientError("continuation_id must be nonempty text without NUL", status_code=400, code="invalid_params")
+            raise ClientError("continuation_id must be nonempty text without NUL", status_code=400, code="invalid_params")
         if not expected_revision:
-            raise CoreClientError("expected_revision must be the revision the client displayed", status_code=400, code="invalid_params")
+            raise ClientError("expected_revision must be the revision the client displayed", status_code=400, code="invalid_params")
         return self._call(lambda: self._core.withdraw_followup(session_id, continuation_id, expected_revision=expected_revision))
 
     def transcript(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> TranscriptPage:

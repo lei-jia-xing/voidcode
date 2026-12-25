@@ -16,6 +16,7 @@ from voidcode import __version__
 from voidcode.core.artifacts import ArtifactError
 from voidcode.core.storage.store import (
     InvalidRevision,
+    SessionAlreadyExists,
     SessionArchived,
     StaleRevision,
     StoredEvent,
@@ -185,6 +186,8 @@ def core_error_status(error: Exception) -> tuple[int, str | None]:
     # any dispatch: the refusal is visible and never retried automatically.
     if isinstance(error, (StaleRevision, ParkRevisionError)):
         return 409, "stale_revision"
+    if isinstance(error, SessionAlreadyExists):
+        return 409, "session_exists"
     if isinstance(error, SessionArchived):
         return 409, "session_archived"
     if isinstance(error, InvalidRevision):
@@ -201,7 +204,9 @@ def core_error_status(error: Exception) -> tuple[int, str | None]:
         return 404, "not_found"
     if isinstance(error, ArtifactError):
         return 400, "invalid_params"
-    if isinstance(error, (KeyError, UnknownSession, UnknownConfirmation, UnknownContinuation, UnknownWorkspace)):
+    if isinstance(error, UnknownSession):
+        return 404, "unknown_session"
+    if isinstance(error, (KeyError, UnknownConfirmation, UnknownContinuation, UnknownWorkspace)):
         return 404, None
     if isinstance(error, PermissionError):
         return 403, None

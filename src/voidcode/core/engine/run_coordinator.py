@@ -24,6 +24,7 @@ from ..storage.store import (
     SessionRecord,
     SessionStatus,
     StoreConflict,
+    UnknownSession,
 )
 from ._resume_flow import (
     execute_resume,
@@ -63,6 +64,7 @@ class RunCoordinator:
         root_action_budget: int | None = None,
         images: tuple[ImageAttachment, ...] = (),
         interaction: Literal["interactive", "unattended"] | None = None,
+        create_if_missing: bool = True,
     ) -> CoreResult:
         return self.run_internal(
             prompt,
@@ -72,6 +74,7 @@ class RunCoordinator:
             prompt_max_bytes=CLIENT_PROMPT_MAX_BYTES,
             images=images,
             interaction=interaction,
+            create_if_missing=create_if_missing,
         )
 
     def _resolve_root_authorization(
@@ -126,6 +129,7 @@ class RunCoordinator:
         _root_id: str | None = None,
         _refuse_reserved_cancelled: bool = False,
         interaction: Literal["interactive", "unattended"] | None = None,
+        create_if_missing: bool = True,
     ) -> CoreResult:
         # A core-driven child run carries a delegated payload (e.g. a review diff).
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > prompt_max_bytes:
@@ -161,6 +165,8 @@ class RunCoordinator:
                 try:
                     session = self._host.store.session(effective_session_id)
                 except KeyError:
+                    if not create_if_missing:
+                        raise UnknownSession(f"unknown session: {effective_session_id}", effective_session_id) from None
                     session = self._host.create_session(effective_session_id)
                 self._host.check_session(session)
                 if session.status in (SessionStatus.RUNNING, SessionStatus.WAITING):

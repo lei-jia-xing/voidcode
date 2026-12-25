@@ -40,6 +40,7 @@ from ..processes import ProcessHost
 from ..storage.store import (
     CheckpointKind,
     InvalidRevision,
+    SessionAlreadyExists,
     SessionRecord,
     SessionStatus,
     SqliteStore,
@@ -408,6 +409,8 @@ class CoreLifecycle:
             recorded = self.store.workspace_current(str(self.workspace)) or self.revision_id
             try:
                 return self.store.create_session(session_id, str(self.workspace), recorded)
+            except SessionAlreadyExists:
+                raise
             except StoreConflict:
                 continue
         raise StoreConflict(f"could not create session {session_id!r}: the workspace revision kept moving")

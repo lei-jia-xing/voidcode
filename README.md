@@ -13,7 +13,7 @@ VoidCode is an open-source, local-first coding agent built as a small trusted co
 - **Plugin architecture**: every product mechanism — tools, commands, providers, hooks, views, and session state — is a plugin using the same public SDK a third-party plugin gets, and the core imports no concrete plugin. The core keeps only its own reserved control surface (`resume`, `help`, `reload` commands and the `reload` tool), which a plugin can neither declare nor shadow.
 - **Trusted plugins, no ceremony**: a plugin is a Python package whose `create_plugin` returns its registration — tools, commands, hooks, views, and state schema in one place. Plugins are trusted code equal to the application; revisions identify configuration and composition, never code bytes.
 - **Append-only durability**: one immutable event stream per session. Views, transcripts, usage, and UI are projections; source session streams are never rewritten, while `/rewind` forks a derived session branch cleanly from a safe historical sequence.
-- **Two client surfaces, one contract**: the product CLI executes commands directly, and the inline terminal UI implements one typed client contract — direct locally via `CoreLocalClient`, or over WebSocket/JSON-RPC remotely via `CoreRpcClient` — with one command catalog, one set of declarative views, and one event stream.
+- **One runtime and client contract**: the product CLI and inline terminal UI share the core with your Python application. Use the async `Client` SDK locally or over WebSocket/JSON-RPC, with one command catalog, one set of declarative views, and one event stream.
 - **Agent-facing delegation**: the primary agent delegates focused work through the `task`/`task_batch` tools; there is no separate human task console.
 - **Explicit execution budgets**: fresh runs have no implicit 32-turn lifetime. Optional provider-turn caps and operator-granted root-action budgets are separate; finite root authorization is shared by descendants and survives restart without refilling.
 - **Immutable result recovery**: selected tool text is projected once; complete machine results and captured resources remain byte-page readable through local or authenticated RPC clients. Viewer/image-terminal presentation is a separate surface; current open work is tracked in the [project](./src/voidcode/TODO.md), [plugins](./src/voidcode/plugins/TODO.md), and [TUI](./src/voidcode/tui/TODO.md) TODOs.
@@ -179,7 +179,7 @@ mise run test             # Python suite
 - [Configuration Guide](./docs/configuration.md): `voidcode.toml` fields and state directory.
 - [Coding Standards](./docs/coding-standards.md): conventions and commit formats.
 - [Testing Policy](./docs/testing.md): test tiers, loopback providers, and offline guards.
-- [Python SDK Client Quickstart](./examples/sdk-client/README.md): runnable local/remote integration using the public client factory.
+- [Python SDK Client Quickstart](./examples/sdk-client/README.md): runnable local/remote integration using the public async client.
 - [Core/SDK Contracts](./docs/contracts/README.md): durability, activation, client transport, and the plugin entry-doc index.
 - [Contributing](./CONTRIBUTING.md): development environment and pull request workflow.
 

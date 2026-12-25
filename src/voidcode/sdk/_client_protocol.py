@@ -1,4 +1,4 @@
-"""The typed ``SessionClient`` protocol and client capability declarations."""
+"""The typed ``SessionTransport`` protocol and client capability declarations."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from .views import ViewsSnapshot
 
 
 class ClientCapability(StrEnum):
-    """Optional client-arm abilities outside the shared ``SessionClient`` surface."""
+    """Optional client-arm abilities outside the shared ``SessionTransport`` surface."""
 
     #: The core runs in this process, so the workspace is the client's own filesystem.
     EMBEDDED = "embedded"
@@ -58,7 +58,7 @@ class ClientCapabilities:
 
 
 @runtime_checkable
-class SessionClient(Protocol):
+class SessionTransport(Protocol):
     """One typed client surface over a core, local or remote."""
 
     #: Optional abilities declared by this arm; never inferred from transport identity.

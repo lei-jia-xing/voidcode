@@ -401,7 +401,7 @@ def test_run_embedded_tui_propagates_sigterm(tmp_path: Path, monkeypatch: pytest
             handler(signal.SIGTERM, None)
             return 0
 
-    monkeypatch.setattr("voidcode.bootstrap.open_session_client", lambda **_kw: nullcontext(StubClient()))
+    monkeypatch.setattr("voidcode._session_transport.open_session_transport", lambda **_kw: nullcontext(StubClient()))
     monkeypatch.setattr(entrypoint, "CoreTuiApp", _FakeApp)
     signal.signal(signal.SIGTERM, fake_prev)
     try:

@@ -9,7 +9,7 @@ from voidcode.config import parse_config
 from voidcode.core.events import EventType
 from voidcode.projections.model_usage import ModelUsage, compute_output_tps
 from voidcode.sdk._client_common import (
-    CoreClientError,
+    ClientError,
     HealthModel,
     HealthStatus,
 )
@@ -445,7 +445,7 @@ def test_trace_empty_report_and_failure_visibility() -> None:
         assert app.active_overlay is None
 
         # Failing client.trace surfaces visible error row and clears loading status
-        failing_client = _TraceStubClient(trace_error=CoreClientError("trace storage unavailable", code="trace_failed"))
+        failing_client = _TraceStubClient(trace_error=ClientError("trace storage unavailable", code="trace_failed"))
         failing_terminal = StubTerminal(width=90, height=24)
         failing_app = CoreTuiApp(failing_client, session_id="s-fail", terminal=failing_terminal)
         try:

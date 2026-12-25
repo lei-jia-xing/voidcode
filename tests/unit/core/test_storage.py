@@ -28,6 +28,7 @@ from voidcode.core.storage.store import (
     EventDraft,
     ForeignDatabaseError,
     RootBudgetGrant,
+    SessionAlreadyExists,
     SessionRecord,
     SessionStatus,
     SqliteStore,
@@ -178,14 +179,19 @@ def test_session_lifecycle_and_foreign_key_invariants(tmp_path: Path) -> None:
         assert session.turn == 0
         assert session.last_event_sequence == 0
 
-        # Duplicate session fails UNIQUE constraint
-        with pytest.raises(sqlite3.IntegrityError):
-            store.record_workspace_revision("/workspace", rev_id)
+        # The atomic UNIQUE constraint is now exposed as a typed conflict.
+        store.record_workspace_revision("/workspace", rev_id)
+        with pytest.raises(SessionAlreadyExists, match="session 'sess-1' already exists"):
             store.create_session("sess-1", "/workspace", rev_id)
+        store.record_workspace_revision("/other-workspace", rev_id)
+        with pytest.raises(SessionAlreadyExists, match="session 'sess-1' already exists"):
+            store.create_session("sess-1", "/other-workspace", rev_id)
 
-        # Lookup methods
+        # Both duplicate writes leave the original row alone.
         loaded = store.session("sess-1")
         assert loaded == session
+        assert [row.session_id for row in store.session_rows("/workspace", limit=10)] == ["sess-1"]
+        assert store.session_rows("/other-workspace", limit=10) == ()
 
         assert store.checkpoint("sess-1") is None
         assert store.events("sess-1") == ()

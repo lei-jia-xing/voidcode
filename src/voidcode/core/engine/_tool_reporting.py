@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import asdict
 
+from ...sdk._client_gate_models import RewriteStep
 from ...sdk.codec import decode_provider_result, encode_tool_call, encode_tool_result
 from ...sdk.json_values import canonical_json_size
 from ...sdk.resources import TOOL_DOCUMENTATION_BODY_TYPE, documented_tool_name
@@ -12,7 +13,7 @@ from ...sdk.services import BudgetExhaustion
 from ...sdk.tools import ToolCall, ToolEffect, ToolFailure, ToolResult, ToolSuccess, UnconfirmedStop
 from ..coverage import _target_paths, canonical_path
 from ..events import EventType
-from ..execution import RewriteStep, _Execution, committed_event, pending_tool_call
+from ..execution import _Execution, committed_event, pending_tool_call
 from ..plugins import EMPTY_STAGED, FrozenStaged
 from ..storage.store import (
     CheckpointKind,

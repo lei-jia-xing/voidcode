@@ -125,6 +125,10 @@ class StoreConflict(StorageError):
     """Raised when an optimistic concurrency check fails or state is stale."""
 
 
+class SessionAlreadyExists(StoreConflict):
+    """An explicit session identity is already in use; creation changed nothing."""
+
+
 class SessionArchived(StoreConflict):
     """A session's branch must be unarchived before accepting work."""
 

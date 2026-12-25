@@ -6,6 +6,12 @@ Historical verification entries describe the tree at the time. References to the
 
 ## Unreleased
 
+### Async client SDK
+
+- **Breaking programming interface**: `voidcode.client.Client.local()` and `Client.remote()` own async contexts; workspace operations stay on Client and session operations are bound to Session handles. The former synchronous client factory, public protocol and their old exports have been removed; the TUI keeps the private shared transport.
+- Typed approval, ask and composition receipts preserve the existing wire fields. `ClientError` supplies stable machine codes, including explicit missing/duplicate session errors. A stale session handle never silently creates a new session.
+- Closing an observer does not cancel a model run. Async callers own their operations until the client drains them on close; explicit session cancellation remains separate. See the [SDK quickstart](../examples/sdk-client/README.md).
+
 ### Batch O: Documentation sync, cancel gate closure, completion UX & test hygiene
 
 - **Cancel & boundary fixes**: closed non-composition parked `ask` and `approval` gates atomically in `cancel_session()` (`_lifecycle_cancel.py`), extracted shared `parked_ask_request_id()` in `core/execution.py` to fix `ASK_REQUESTED.request.request_id` lookup across `_lifecycle_cancel.py`, `deferred_cancellation.py`, and `foreground_composition.py`, and captured `had_batch` before `interrupt_batch` so the terminal commit no longer triggers `AskAnswerConflict` after writing `ASK_ANSWERED`. Narrowed 3 broad `except Exception: pass` sites (`transport/http.py`, `_cli_commands.py`, `tui/entrypoint.py`), immediately evicted zero-refcount stale digests on same-`(root, plugin_id)` cache insert (`core/plugins/_catalog.py`), and deferred `resource_read_cancel_plugin` gate import to `create_plugin()`.

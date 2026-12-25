@@ -157,7 +157,7 @@ class ErrorEnvelope:
         return _decode(ErrorEnvelope, payload, "error")
 
 
-class CoreClientError(ValueError):
+class ClientError(ValueError):
     """One failed client call: the decoded official refusal plus its HTTP status.
 
     ``str(exc)`` is the server's message verbatim; ``code`` is its machine
@@ -170,15 +170,30 @@ class CoreClientError(ValueError):
     def __init__(self, message: str, *, status_code: int = 0, code: str | None = None) -> None:
         super().__init__(message)
         self.status_code = status_code
-        self.code = code
+        self.code: str = code or {
+            0: "transport_error",
+            400: "invalid_params",
+            401: "unauthorized",
+            403: "permission_denied",
+            404: "not_found",
+            409: "conflict",
+            500: "internal_error",
+            502: "protocol_error",
+            503: "service_unavailable",
+        }.get(status_code, "client_error")
+
+    @property
+    def outcome_unknown(self) -> bool:
+        """The operation may have committed; inspect durable state before retrying."""
+        return self.code == "outcome_unknown"
 
     @staticmethod
-    def from_refusal(payload: object, *, status_code: int) -> CoreClientError:
+    def from_refusal(payload: object, *, status_code: int) -> ClientError:
         """Decode one official refusal body; malformed bodies fail visibly."""
         if not isinstance(payload, Mapping):
             raise ValueError(f"refusal body must be an object, got {type(payload).__name__}")
         envelope = ErrorEnvelope.from_payload(payload)
-        return CoreClientError(envelope.error, status_code=status_code, code=envelope.code)
+        return ClientError(envelope.error, status_code=status_code, code=envelope.code)
 
 
 @dataclass(frozen=True, slots=True)

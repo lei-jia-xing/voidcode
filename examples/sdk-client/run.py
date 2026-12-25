@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import sys
 from pathlib import Path
 
-from voidcode.bootstrap import open_session_client
-from voidcode.sdk import CoreClientError, RunSpec
+from voidcode.client import Client
+from voidcode.sdk import ClientError, RunSpec
 
 
 def main() -> int:
@@ -26,15 +27,23 @@ def main() -> int:
     if args.server and (args.state_dir is not None or not token):
         parser.error("--server requires VOIDCODE_SDK_TOKEN and does not accept --state-dir")
 
-    spec = RunSpec(prompt=args.prompt, max_steps=args.max_steps)
     try:
-        with open_session_client(workspace=args.workspace, state_dir=args.state_dir, server_url=args.server, token=token) as client:
-            session = client.resolve_session(args.session, include_archived=False) if args.session is not None else client.create_session()
-            result = client.run(session.session_id, spec)
-            print(json.dumps(result.as_payload(), ensure_ascii=False))
-    except CoreClientError as exc:
+        spec = RunSpec(prompt=args.prompt, max_steps=args.max_steps)
+    except ValueError as exc:
+        parser.error(str(exc))
+    try:
+        return asyncio.run(run(args, token, spec))
+    except ClientError as exc:
         print(f"Client error ({exc.status_code}, {exc.code}): {exc}", file=sys.stderr)
         return 1
+
+
+async def run(args: argparse.Namespace, token: str | None, spec: RunSpec) -> int:
+    target = Client.remote(args.server, token=token) if args.server else Client.local(args.workspace, state_dir=args.state_dir)
+    async with target as client:
+        session = await client.session(args.session, include_archived=False) if args.session is not None else await client.create_session()
+        result = await session.run(spec)
+        print(json.dumps(result.as_payload(), ensure_ascii=False))
 
     # A parked or queued receipt is not completed work. Never auto-approve.
     return 0 if result.status == "completed" else 2 if result.status in ("waiting", "queued") else 1

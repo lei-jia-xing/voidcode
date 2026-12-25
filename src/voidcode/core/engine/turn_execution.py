@@ -10,6 +10,7 @@ from collections.abc import Mapping, Sequence
 from typing import Literal
 from uuid import uuid4
 
+from ...sdk._client_gate_models import RewriteStep
 from ...sdk.codec import decode_provider_result, decode_tool_call, encode_tool_call
 from ...sdk.hooks import StopCause, ToolPolicyAsk, ToolPolicyDecision, ToolPolicyDeny
 from ...sdk.provider import ProviderTurnRequest, ProviderTurnResult
@@ -18,7 +19,6 @@ from ...sdk.tools import ApprovalDiffPreview, ToolCall, ToolDiagnostics, ToolEff
 from ..cancellation import Cancellation
 from ..events import EventType
 from ..execution import (
-    RewriteStep,
     ToolIntentPayload,
     _Cursor,
     _Execution,

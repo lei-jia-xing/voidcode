@@ -1,9 +1,9 @@
 # Python client quickstart
 
 Embed VoidCode in a Python application, automation script, or custom interface
-using the same typed client that powers the terminal UI. There is one runtime
-and one client contract; you can switch from an embedded core to an existing
-loopback server without rewriting the client code.
+using one async client API over the same runtime that powers the terminal UI.
+Switch from an embedded core to an existing loopback server by changing only
+the client constructor.
 
 ## Install and configure
 
@@ -24,29 +24,39 @@ chosen provider (and may incur charges).
 ## A first turn
 
 ```python
+import asyncio
 from pathlib import Path
 
-from voidcode.bootstrap import open_session_client
-from voidcode.sdk import RunSpec
+from voidcode.client import Client
 
-with open_session_client(workspace=Path.cwd()) as client:
-    session = client.create_session()
-    result = client.run(session.session_id, RunSpec(prompt="Summarize this repository", max_steps=8))
-    print(result.session_id, result.status, result.output)
+
+async def main():
+    async with Client.local(Path.cwd()) as client:
+        session = await client.create_session()
+        result = await session.run("Summarize this repository")
+        print(session.id, result.status, result.output)
+
+
+asyncio.run(main())
 ```
 
 The context owns and closes the local core. History is stored in the usual
 workspace state directory; optionally pass `state_dir=Path(...)` outside the
 workspace for isolation. Save the session ID to continue that conversation in
-a later process.
+a later process with `await client.session(saved_id)`. A session handle belongs
+to its open client. Resolving an unknown ID never creates a session; call
+`create_session()` explicitly for new work. Pass a `RunSpec` instead of a plain
+prompt to set per-turn options such as `max_steps` or image attachments.
 
 `result.status` is `completed`, `waiting`, `failed`, `interrupted`, or
-`queued`. A waiting receipt may include `pending_approval`, `pending_ask`,
-or another pending operation; a queued receipt acknowledges accepted work, not
+`queued`. A waiting receipt may include typed `pending_approval`, `pending_ask`, or
+`pending_composition` objects (these may coexist); a queued receipt acknowledges accepted work, not
 a completed turn. Inspect the status and receipt rather than treating any
 returned value as success. A refused client operation can raise the public
-`CoreClientError` (message, `status_code`, and optional machine `code`). A
+`ClientError` (message, `status_code`, and machine-readable `code`). A
 provider/model failure can instead be a `RunResult` with `status="failed"`.
+For example, an unknown session uses `unknown_session` (404); a handle whose
+client has closed uses `client_closed` (no HTTP status, represented as 0).
 
 ## Run the executable example
 
@@ -80,10 +90,9 @@ does not choose its state directory.
 python /path/to/voidcode/examples/sdk-client/run.py --server http://127.0.0.1:8000 --session SESSION_ID "Continue remotely"
 ```
 
-The programmatic form uses the same factory:
-`open_session_client(server_url=endpoint, token=token)`. All shared client
-methods and result types are unchanged. Closing the remote client closes its
-connection, not the server.
+The programmatic form is `Client.remote(endpoint, token=token)` in the same
+async context manager. All shared session methods and result types are unchanged.
+Closing a remote client releases its connection, not the server.
 
 ## Handle the receipt, not another prompt
 
@@ -94,16 +103,17 @@ tool request. Once the operator decides, resume the existing request:
 ```python
 from typing import Literal
 
-from voidcode.sdk import ResumeSpec, RunResult, SessionClient
+from voidcode.client import Session
+from voidcode.sdk import ApprovalDecision, RunResult
 
 
-def resume_approval(client: SessionClient, parked: RunResult, decision: Literal["allow", "deny"]) -> RunResult:
-    if parked.status != "waiting" or parked.pending_approval is None:
-        raise ValueError("No parked tool approval")
-    return client.resume(
-        parked.session_id,
-        ResumeSpec(approval_request_id=str(parked.pending_approval["request_id"]), decision=decision),
-    )
+async def resume_approval(session: Session, parked: RunResult, decision: Literal["allow", "deny"]) -> RunResult:
+    approval = parked.pending_approval
+    if parked.status != "waiting" or approval is None or parked.session_id != session.id:
+        raise ValueError("No parked tool approval in this session")
+    # Present approval.call, approval.approval_preview and any
+    # approval.policy_context to the operator before using their decision.
+    return await session.resume(approval=ApprovalDecision(approval.request_id, decision))
 ```
 
 Model asks and plugin confirmations have their own typed client methods;
@@ -113,14 +123,14 @@ for decision and revision semantics.
 
 ## Inspect durable conversation history
 
-To restore a saved session, call `client.resolve_session(session_id)` (full
-ID or unique prefix), then use its ID. Page the typed transcript without
-loading the entire history at once:
+Within an open client context, look up the saved conversation by full ID or
+unique prefix. Page the typed transcript without loading the entire history:
 
 ```python
+session = await client.session(saved_id)
 cursor = 0
 while True:
-    page = client.transcript(session_id, after_sequence=cursor, limit=100)
+    page = await session.transcript(after_sequence=cursor, limit=100)
     for entry in page.entries:
         print(entry)
     if not page.has_more:
@@ -129,9 +139,34 @@ while True:
 ```
 
 Advance the source cursor even when a page contains no projected entries.
-Live integrations can separately subscribe through `client.events_stream(...)`;
-it is a session event feed, not a live turn handle. See the
-[stream recovery and flow-control contract](../../docs/contracts/client-transport.md#event-subscriptions-and-recovery).
+
+## Observe and cancel independently
+
+Use an owned subscription for live events or finite replay. It is a session
+feed, not a run-scoped handle:
+
+```python
+async with session.events(after_sequence=cursor, follow=False) as events:
+    async for frame in events:
+        print(frame)
+```
+
+The first frame is normally a bounded head; subsequent frames carry ordered
+events. Keep the last sequence you actually apply, not the session tip in the
+head. A terminal error frame is a failure, not a new cursor. With
+`follow=False` the subscription ends at its captured tip. For an ongoing UI,
+omit that option and consume events concurrently with `await session.run(...)`.
+The context manager closes the subscription even when its consumer stops early.
+
+An event consumer stopping or timing out **does not stop model work**.
+Canceling the await of a run also does not imply a cancellation of work that
+was already admitted. To really stop the model turn, explicitly call
+`await session.cancel()`. Do not retry a mutation solely because its await
+timed out; inspect session history or stop it first. The client context owns
+outstanding operations and waits for them when closing. A caller that needs
+to stop in-flight work should request cancellation before exiting the context.
+
+See the [stream recovery and flow-control contract](../../docs/contracts/client-transport.md#event-subscriptions-and-recovery).
 
 For registering agent tools, commands and views, see the separate
 [plugin SDK author contract](../../docs/contracts/plugin.md).
