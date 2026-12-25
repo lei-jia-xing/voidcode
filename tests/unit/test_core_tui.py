@@ -275,14 +275,26 @@ def test_interactive_choices_navigation_and_selection() -> None:
     assert choices.handle_key(Key("esc")) == OverlayCancelled()
 
     conf = InteractiveConfirmation(ConfirmationViewData(request_id="req-abc", message="Are you sure?", actions=("allow", "deny")))
-    assert conf.selected_index == 0
+    assert conf.selected_index is None
+    assert conf.handle_key(Key("enter")) is None
 
-    # Enter on first action allows
+    # Selection alone is not enough: keyboard input coalesced in one batch
+    # cannot commit until the chosen action was visibly painted.
+    conf.handle_key(Key("tab"))
+    assert conf.handle_key(Key("enter")) is None
+    conf.render_rows(90)
+    conf.acknowledge_painted()
     assert conf.handle_key(Key("enter")) == ConfirmationDecided(request_id="req-abc", decision="allow")
 
-    # Navigate right to deny
-    conf.handle_key(Key("right"))
+    conf.handle_key(Key("tab"))
+    conf.render_rows(90)
+    conf.acknowledge_painted()
+    assert conf.handle_key(Key("h", "h")) is None
+    assert conf.handle_key(Key("enter")) is None
+    conf.handle_key(Key("shift+tab"))
     assert conf.selected_index == 1
+    conf.render_rows(90)
+    conf.acknowledge_painted()
     assert conf.handle_key(Key("enter")) == ConfirmationDecided(request_id="req-abc", decision="deny")
 
     # Esc automatically denies

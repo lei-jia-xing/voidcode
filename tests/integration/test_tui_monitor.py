@@ -585,10 +585,47 @@ def test_live_remote_tui_cancel_deny_preserves_and_allow_settles(live_server: _L
             assert client.get_session(scene.child_id).status == "running"
             assert client.get_session(scene.grandchild_id).status == "running"
             assert client.get_session(scene.sibling_id).status == "running"
-            # One Enter reopens a fresh confirmation for the same target; the
-            # default decision is allow.
+            # Reopen a fresh confirmation for the same target. Neither bare
+            # Enter, ordinary text, pasted text nor unpainted navigation
+            # may grant the pending subtree cancellation.
             terminal.send(b"\r")
             terminal.until("Action Confirmation")
+
+            def still_running() -> None:
+                visible = terminal.settle(0.2)
+                assert "Action Confirmation" in visible
+                assert client.get_session(scene.child_id).status == "running"
+                assert client.get_session(scene.grandchild_id).status == "running"
+                assert client.get_session(scene.sibling_id).status == "running"
+
+            for keys in (b"\r", b"/help", b"\r", b"hjkl\r", b"\x1b[200~/help\nallow\x1b[201~\r", b"\t\r\r"):
+                terminal.send(keys)
+                still_running()
+            terminal.until("Selected:")
+            terminal.send(b"mistyped\r")
+            terminal.until("Choose:")
+            still_running()
+            terminal.send(b"\x1b[Z")
+            terminal.until("Selected:")
+            terminal.send(b"\r")
+            terminal.until_gone("Action Confirmation")
+            assert client.get_session(scene.child_id).status == "running"
+
+            # A deliberate allow works after inspection at a smaller terminal.
+            terminal.send(b"\r")
+            terminal.until("Action Confirmation")
+            terminal.resize(40, 14)
+            terminal.await_repaint()
+            terminal.until("Action Confirmation")
+            terminal.send(b"\x1b[H")
+            assert "Cancel" in terminal.settle(0.2)
+            terminal.send(b"\x1b[F")
+            assert "siblings are" in terminal.settle(0.2) or "unaffected" in terminal.screen.visible()
+            still_running()
+            terminal.resize(80, 24)
+            terminal.await_repaint()
+            terminal.send(b"\t")
+            terminal.until("Selected:")
             terminal.send(b"\r")
             terminal.until("Cancellation requested")
             visible = terminal.settle(0.05)
