@@ -243,8 +243,8 @@ def _tool_target_hint(arguments: object) -> str:
     return ""
 
 
-def _ask_text(text: str) -> str:
-    """Keep model-supplied question labels on one safe terminal line."""
+def _safe_terminal_line(text: str) -> str:
+    """Keep untrusted text on one safe terminal line."""
     return "".join(ch if ch.isprintable() else repr(ch)[1:-1] for ch in text)
 
 
@@ -263,11 +263,11 @@ def _ask_request(envelope: Mapping[str, object]) -> AskRequest | None:
 def _ask_question_lines(request: AskRequest) -> list[str]:
     from voidcode.sdk._ask_models import AskMultiSelect
 
-    lines = [f"Question: {_ask_text(request.title)}"]
+    lines = [f"Question: {_safe_terminal_line(request.title)}"]
     if request.timeout_ms is not None:
         lines.append(f"  Time limit: {request.timeout_ms} ms from request")
     for question in request.questions:
-        key = _ask_text(json.dumps(question.name, ensure_ascii=False))
+        key = _safe_terminal_line(json.dumps(question.name, ensure_ascii=False))
         requirement = "required" if question.required else "optional"
         if isinstance(question, AskMultiSelect):
             kind = "list of choice ids"
@@ -277,13 +277,13 @@ def _ask_question_lines(request: AskRequest) -> list[str]:
                 requirement += f", max {question.max_selections}"
         else:
             kind = "choice id" if question.options is not None else question.field_type
-        lines.append(f"  {key} ({kind}; {requirement}): {_ask_text(question.label)}")
+        lines.append(f"  {key} ({kind}; {requirement}): {_safe_terminal_line(question.label)}")
         if isinstance(question, AskMultiSelect) and question.context:
-            lines.append(f"    {_ask_text(question.context)}")
+            lines.append(f"    {_safe_terminal_line(question.context)}")
         for option in question.options or ():
-            option_id = _ask_text(json.dumps(option.id, ensure_ascii=False))
+            option_id = _safe_terminal_line(json.dumps(option.id, ensure_ascii=False))
             recommended = " (recommended)" if option.recommended else ""
-            lines.append(f"    {option_id}: {_ask_text(option.label)}{recommended}")
+            lines.append(f"    {option_id}: {_safe_terminal_line(option.label)}{recommended}")
     return lines
 
 
@@ -329,9 +329,9 @@ def render_run_progress_event(event_type: str, payload: Mapping[str, object], *,
         if request is None:
             nested = _as_mapping(payload.get("request")) or {}
             request_id = _as_str(nested.get("request_id"), "")
-            detail = f" ({_ask_text(request_id)})" if request_id else ""
+            detail = f" ({_safe_terminal_line(request_id)})" if request_id else ""
             return _style(f"  ? input requested{detail}", "33", color=color)
-        return _style(f"  ? input requested: {_ask_text(request.title)} ({_ask_text(request.request_id)})", "33", color=color)
+        return _style(f"  ? input requested: {_safe_terminal_line(request.title)} ({_safe_terminal_line(request.request_id)})", "33", color=color)
     if event_type == "core.child_spawned":
         child_id = _as_str(payload.get("child_session_id"), "")[:10]
         return _dim(f"  ↳ spawned child {child_id}", color=color)
@@ -432,6 +432,13 @@ def render_run_result_human(
     return stdout_text, "\n".join(stderr_lines)
 
 
+def _child_parent_tag(row: Mapping[str, object], *, color: bool) -> str:
+    parent = _as_str(row.get("parent_session_id"))
+    if not parent:
+        return ""
+    return _cyan(f"child of {_safe_terminal_line(parent[:8])}", color=color) + " "
+
+
 def render_session_list_human(payload: Mapping[str, object], *, color: bool) -> str:
     rows_raw = _as_seq(payload.get("sessions"))
     if not rows_raw:
@@ -457,6 +464,7 @@ def render_session_list_human(payload: Mapping[str, object], *, color: bool) -> 
         if fork_src:
             fork_tag = f"↳ {fork_src[:8]}@{fork_seq}" if fork_seq is not None else f"↳ {fork_src[:8]}"
             note = f"{_cyan(fork_tag, color=color)} {note}"
+        note = _child_parent_tag(row, color=color) + note
         table_rows.append([_cyan(sid[:12], color=color), status_cell, f"{turn}/{seq}", updated, note])
     return render_table(["SESSION", "STATUS", "TURN/SEQ", "UPDATED", "SUMMARY"], table_rows, right_align=frozenset({2}), color=color)
 
@@ -476,7 +484,7 @@ def render_session_search_human(payload: Mapping[str, object], *, color: bool) -
         seq = str(_as_int(hit.get("match_sequence")) or 0)
         role = _as_str(hit.get("match_role"))
         snippet = truncate_one_line(_as_str(hit.get("snippet")), 72)
-        rows.append([_cyan(sid[:12], color=color), seq, role, snippet])
+        rows.append([_cyan(sid[:12], color=color), seq, role, _child_parent_tag(sess, color=color) + snippet])
     return render_table(["SESSION", "SEQ", "ROLE", "SNIPPET"], rows, right_align=frozenset({1}), color=color)
 
 
