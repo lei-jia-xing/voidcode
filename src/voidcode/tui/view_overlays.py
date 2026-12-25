@@ -771,6 +771,15 @@ class InteractiveApproval:
         header_rows.append(resolved.fg("text", f"  tool: {escape_terminal_controls(self.tool_name)}"))
 
         body_rows: list[str] = []
+        policy = self.gate.policy_context
+        if policy is not None:
+            evidence = Text()
+            evidence.append(f"Policy: {escape_terminal_controls(policy.owner)}\n", style=resolved.style("warning", bold=True))
+            evidence.append(escape_terminal_controls(policy.ask.question, preserve_newlines=True), style=resolved.style("text", bold=True))
+            if policy.ask.preview is not None:
+                evidence.append("\nPolicy preview:\n", style=resolved.style("dim"))
+                evidence.append(escape_terminal_controls(policy.ask.preview, preserve_newlines=True), style=resolved.style("text"))
+            body_rows.extend(render_lines(evidence, width, theme=resolved.rich_theme(), color_system=resolved.color_system))
         preview = self._structured_preview()
         if preview is not None:
             body_rows.extend(render_diff(DiffViewData(before=preview.before, after=preview.after, path=preview.path), width, resolved))

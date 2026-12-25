@@ -8,7 +8,7 @@ on a persistent WebSocket; there are no business HTTP routes or SSE streams.
 
 | Surface | Transport |
 |---|---|
-| One-shot CLI | Direct core invocation; rescue `show` can read SQLite without a core. |
+| One-shot CLI | Direct core invocation; rescue `session show` can read SQLite without a core. |
 | Local TUI | `CoreLocalClient`, implementing the SDK `SessionClient`. |
 | Remote TUI | `CoreRpcClient`, implementing the same contract over WebSocket. |
 | HTTP | Authenticated `/api/health` and `/api/openapi.json` only. |
@@ -21,21 +21,37 @@ return 404 JSON. Explicit `allow_origin` restrictions apply to both HTTP and Web
 
 | Subcommand | Purpose | Exit code |
 |---|---|---|
-| `run "<prompt>" [--session-id] [--max-steps] [--root-action-budget]` | Execute one agent turn; prints the `CoreResult` JSON. | `0` ok, `1` failed or `stop_cause == "limit_reached"`, `130` interrupted (user/signal) |
-| `resume <session_id> [--approval-request-id --decision allow\|deny] [--max-steps] [--extend-root-actions]` | Continue a session, optionally resolving approval or adding explicit finite authorization. | same as `run` |
-| `create-session [--session-id]` | Create an empty session. | `0` |
-| `sessions [--limit]` | List this workspace's sessions. | `0` |
-| `show <session_id> [--events]` | Read durable state (and optionally the raw event history) without configuration, runtime, or revision checks. | `0` |
-| `catalog` | Print the admitted command catalog (`revision_id` + commands). | `0` |
-| `invoke <session_id> <name> --arguments JSON --expected-revision ID` | Invoke one admitted command. | `0` ok, `2` pending confirmation, `1` error |
-| `confirm <session_id> <request_id> --decision allow\|deny --expected-revision ID` | Resolve a stored plugin confirmation. | `0` ok, `2` pending confirmation, `1` error |
-| `views <session_id>` | Print the rendered plugin views envelope. | `0` |
-| `drain <session_id> [--limit]` | Execute pending durable continuations. | `0` |
-| `usage <session_id> [--since-sequence --until-sequence]` | Print the truthful session usage report. | `0` |
-| *(bare command)* `[--server --token --session-id]` | Start the TUI (direct local core unless `--server` is given). | — |
-| `serve [--host --port --bearer-token]` | Run the loopback WebSocket/HTTP RPC server. | — |
+| `run [PROMPT] [-c \| --session ID] [--max-steps N] [--root-action-budget N]` | Execute an agent turn. Read a prompt from stdin with `-` or no positional prompt, or append piped text to an explicit prompt. | `0` completed/queued, `1` failed or interrupted with `stop_cause == "limit_reached"`, `2` waiting, `130` other interruption |
+| `resume <session_id> [--approval-request-id ID --decision allow\|deny] [--max-steps N] [--extend-root-actions N]` | Continue a parked session, optionally resolving approval or adding explicit finite authorization. | same as `run` |
+| `session new [--session ID]` | Create an empty session. | `0` |
+| `session list [--limit N]` | List this workspace's sessions. | `0` |
+| `session show <session_id> [--events]` | Read durable state (and optionally the raw event history), without opening a core or loading configuration. | `0` |
+| `rpc catalog` | Print the admitted command catalog (`revision_id` + commands). | `0` |
+| `rpc invoke <session_id> <name> --arguments JSON --expected-revision ID` | Invoke one admitted command. | `0` ok, `2` pending confirmation, `1` error |
+| `rpc confirm <session_id> <request_id> --decision allow\|deny --expected-revision ID` | Resolve a stored plugin confirmation. | `0` ok, `2` pending confirmation, `1` error |
+| `rpc views <session_id>` | Print the rendered plugin views envelope. | `0` |
+| `rpc drain <session_id> [--limit N]` | Execute pending durable continuations. | `0` |
+| `session usage <session_id> [--since-sequence N --until-sequence N]` | Print the truthful session usage report. | `0` |
+| `voidcode [PROMPT]` | Start a fresh interactive session; `-c` restores the latest active root conversation, `--session ID` restores an explicit session. `--server URL --token TOKEN` attaches remotely. | — |
+| `serve [--host HOST --port N --bearer-token TOKEN]` | Run the loopback WebSocket/HTTP RPC server. | — |
 
-Root options: `--workspace PATH` (default: current directory), `--state-dir PATH`. `invoke` arguments must be a JSON object. Every failure (including malformed arguments or a missing config) prints `{"status": "failed", "error": "..."}` and exits non-zero.
+Root options include `--workspace PATH` (default: current directory) and
+`--state-dir PATH`. Use `--help` on any subcommand for the full current
+argument schema. `rpc invoke` arguments must be a JSON object.
+
+Ordinary commands use human text on a terminal and JSON when stdout is piped;
+force JSON with `--json`, or human output with `--text`. An accepted
+invocation that fails before producing a result emits
+`{"status":"failed","error":"..."}` in JSON mode and exits 1. Human errors use
+stderr. Argument-parser errors remain usage diagnostics on stderr at exit 2.
+
+`run --stream-jsonl` instead emits committed event JSON lines and one terminal
+`{"type":"run_result","result":{...}}` line, including an accepted invocation
+that fails during setup, dispatch, or cleanup. This mode is incompatible with
+`--text`. Output status and exit code have different roles: in particular a
+waiting or queued receipt is not a completed turn. `run --ephemeral` removes
+its temporary state on exit; valid results include `state_retained: false` in
+machine output, so parked requests cannot be resumed.
 
 `max_steps` caps provider dispatches only. A fresh omitted cap is unbounded;
 omitting it on resume retains the checkpoint's existing total cap. An explicit
@@ -67,7 +83,7 @@ execute concurrently, so a long run never blocks session cancellation.
 | `session.list` | Optional `limit` and `include_archived` → `sessions`. Delegated children carry `parent_session_id`; this is distinct from rewind provenance `forked_from_session_id`. |
 | `session.set_archived` | `session_id` and `archived` → updated `SessionRow`. The ID identifies the branch root. Archived rows carry `archived_at` in Unix milliseconds. |
 | `session.prune_plan` | `session_id` → archived branch counts and known prune blockers. Permanent pruning takes the offline state directory lease through the CLI. |
-| `state.gc_plan` | Optional `spool_age_days` → artifact and process-spool reclamation preview. The offline CLI recomputes the plan before applying it. |
+| `state.gc_plan` | Optional `spool_age_days` → artifact, orphan scratch and process-spool reclamation preview. The offline CLI recomputes the plan before applying it. |
 | `session.create` | Optional `session_id` → session record. |
 | `session.get` | `session_id` → session record. |
 | `session.resolve` | `reference` (exact ID, unique prefix, or `latest`) and optional `include_archived` → session record within this workspace; ambiguous references are rejected. Archived visibility applies to latest/prefix; an exact ID can intentionally select an archived session. |
@@ -196,7 +212,7 @@ A request id from one gate is never sent to the other endpoint. Both are project
 
 ## TUI Client
 
-- Launched embedded against a direct in-process core (`CoreLocalClient`: no socket, same refusals and session-frame contract as the RPC arm) or remote with `--server`/`--token` (`CoreRpcClient`). Both implement the typed `SessionClient` Protocol (`sdk/client.py`); programmatic callers open either arm with `bootstrap.open_session_client()`.
+- Launched embedded against a direct in-process core (`CoreLocalClient`: no socket, same refusals and session-frame contract as the RPC arm) or remote with `--server`/`--token` (`CoreRpcClient`). Both implement the public `voidcode.sdk.SessionClient` Protocol; programmatic callers open either arm with `voidcode.bootstrap.open_session_client()` (see the [SDK client quickstart](../../examples/sdk-client/README.md)).
 - Optional arm abilities are declared, never inferred: each `SessionClient`
   exposes an immutable `ClientCapabilities` set. The local arm declares
   `embedded`, `model_switch`, and reasoning-effort switching; the remote arm
@@ -235,11 +251,13 @@ The footer reads the admitted generation DTO only — `GET /api/health` — refr
 
 ## Typed Programmatic Clients
 
-Both arms satisfy `sdk._client_protocol.SessionClient` (runtime-checkable Protocol) and
+Start with the [runnable Python SDK client quickstart](../../examples/sdk-client/README.md) for local and remote setup, actual run receipts, explicit approval handling and transcript paging.
+
+Both arms satisfy the public `voidcode.sdk.SessionClient` (runtime-checkable Protocol) and
 return the same SDK types; only the transport differs. Each arm additionally
 declares `client.capabilities.supports(ClientCapability.EMBEDDED |
 MODEL_SWITCH | THINKING_SWITCH)`; callers dispatch on that declaration rather
-than the concrete class. Failures raise `sdk._client_common.CoreClientError` (`str` =
+than the concrete class. Client-operation refusals raise `voidcode.sdk.CoreClientError` (`str` =
 server message, `.code` machine code, `.status_code` HTTP-equivalent
 application status).
 

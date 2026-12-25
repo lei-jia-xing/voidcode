@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from voidcode.sdk._ask_models import AskRequest
 from voidcode.sdk.codec import decode_tool_call
 from voidcode.sdk.commands import ConfirmationRequest
+from voidcode.sdk.hooks import PolicyApprovalContext
 from voidcode.sdk.tools import ApprovalDiffPreview, ToolCall
 from voidcode.sdk.views import ConfirmationViewData, parse_view_data
 
@@ -27,6 +28,7 @@ class ApprovalGate:
     run_id: str
     revision_id: str = ""
     preview: ApprovalDiffPreview | None = None
+    policy_context: PolicyApprovalContext | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.call, ToolCall):
@@ -253,7 +255,14 @@ def approval_gate_from_payload(payload: Mapping[str, object], *, run_id: str, re
         raise ValueError("approval payload requires a call object")
     call = decode_tool_call(raw_call)
     preview = ApprovalDiffPreview.from_payload(payload.get("approval_preview"))
-    return ApprovalGate(call=call, request_id=request_id, run_id=run_id, revision_id=revision_id, preview=preview)
+    return ApprovalGate(
+        call=call,
+        request_id=request_id,
+        run_id=run_id,
+        revision_id=revision_id,
+        preview=preview,
+        policy_context=PolicyApprovalContext.from_payload(payload),
+    )
 
 
 def pending_gates(state: GateState) -> tuple[PendingGate, ...]:

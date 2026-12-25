@@ -572,6 +572,29 @@ type ToolPolicyDecision = ToolPolicyAllow | ToolPolicyDeny | ToolPolicyAsk
 
 
 @dataclass(frozen=True, slots=True)
+class PolicyApprovalContext:
+    """The admitted policy's question and evidence in a parked approval payload."""
+
+    owner: str
+    ask: ToolPolicyAsk
+
+    @classmethod
+    def from_payload(cls, payload: Mapping[str, object]) -> PolicyApprovalContext | None:
+        owner = payload.get("policy_owner")
+        question = payload.get("policy_question")
+        preview = payload.get("policy_preview")
+        if owner is None and question is None and preview is None:
+            return None
+        if not isinstance(owner, str) or not owner.strip():
+            raise ValueError("pending approval policy owner must be a non-empty string")
+        if not isinstance(question, str):
+            raise ValueError("pending approval policy question must be a non-empty string")
+        if preview is not None and not isinstance(preview, str):
+            raise ValueError("pending approval policy preview must be a string")
+        return cls(owner, ToolPolicyAsk(question, preview))
+
+
+@dataclass(frozen=True, slots=True)
 class RunLifecycle:
     """One lifecycle point of a governed run, offered to a session_start/session_end hook.
 
