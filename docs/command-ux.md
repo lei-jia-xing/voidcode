@@ -116,7 +116,9 @@ Use /help followed by the public command name (for example /help model or /help 
   win; when prefix matching returns nothing, one fuzzy pass over the path below
   the requested directory fills the popup (so `@**/srm` can find
   `src/deep/main.py`). Both modes keep the 50-candidate and workspace-symlink
-  bounds.
+  bounds. The popup shows when no matching existing path was found or the
+  result list was limited by its bounds; @ lookups surface the recursive
+  marker without adding transcript rows or preventing literal submission.
 - Catalog refresh removes disabled capabilities; pending actions retain their
   displayed revision and never silently retry under another revision.
 
