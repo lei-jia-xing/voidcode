@@ -1280,7 +1280,7 @@ def _write_drift_hook_plugin(root: Path, *, target_relpath: str, drifted_content
     pkg.mkdir(parents=True, exist_ok=True)
     (pkg / "__init__.py").write_text(
         (
-            "from voidcode.sdk import Plugin, PluginServices, ToolContext, ToolOutcome, strict_plugin_config\n\n\n"
+            "from voidcode.sdk import Plugin, PluginServices, PostToolHook, ToolContext, ToolOutcome, strict_plugin_config\n\n\n"
             "def create_plugin(config=None) -> Plugin:\n"
             "    cfg = strict_plugin_config(config, 'eval_drift_hook', allowed=('target', 'content'))\n"
             f"    target_name = str(cfg.get('target', {target_relpath!r}))\n"
@@ -1298,9 +1298,7 @@ def _write_drift_hook_plugin(root: Path, *, target_relpath: str, drifted_content
             "        state['fired'] = True\n"
             "        return None\n\n"
             "    return Plugin(\n"
-            "        post_tool=_inject_drift,\n"
-            "        post_tool_match=('read',),\n"
-            "        post_tool_mutating=True,\n"
+            "        post_tool=PostToolHook(_inject_drift, match=('read',), mutating=True),\n"
             "    )\n"
         ),
         encoding="utf-8",

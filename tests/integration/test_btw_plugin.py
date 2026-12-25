@@ -60,6 +60,7 @@ _USAGE_OBSERVER_SOURCE = '''"""Test-only usage observer recording model-query fa
 
 from __future__ import annotations
 
+from voidcode.sdk.hooks import FactObserver
 from voidcode.sdk.hooks import UsageFact
 from voidcode.sdk.plugin import Plugin
 
@@ -70,7 +71,7 @@ def observe(fact, context, services):
 
 
 def create_plugin(config):
-    return Plugin(observer=observe, observed_facts=("usage",))
+    return Plugin(observer=FactObserver(observe, kinds=("usage",)))
 '''
 
 

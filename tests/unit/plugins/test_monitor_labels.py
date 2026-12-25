@@ -11,12 +11,12 @@ from jsonschema import validate
 
 from tests.fixtures.fake_services import FakeServices
 from voidcode.core.history_renderer import HistoryPage
-from voidcode.plugins.subagents.monitor import MONITOR_COMMAND, SubagentStatusView, monitor_command
+from voidcode.plugins.subagents.monitor import MONITOR_COMMAND, monitor_command, subagent_status_view
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import DescendantNode
-from voidcode.sdk.views import MAX_VIEW_DATA_BYTES, ChoicesViewData, MarkdownViewData, StatusViewData, ViewAction, choices_dispatch
+from voidcode.sdk.views import MAX_VIEW_DATA_BYTES, ChoicesViewData, MarkdownViewData, StatusViewData, ViewAction, choices_dispatch, describe_view
 
 
 class MonitorServices(FakeServices):
@@ -180,13 +180,15 @@ def test_single_oversized_label_and_parent_activity_are_readable_via_detail_page
 
 
 def test_subagent_status_view_projects_live_state_and_elapsed_time() -> None:
-    view = SubagentStatusView()
-    empty = view.render("root", MonitorServices(()))
+    def render(session_id, services):
+        return describe_view("subagents", subagent_status_view.name, subagent_status_view.render(session_id, services))
+
+    empty = render("root", MonitorServices(()))
     assert empty.live is False
     assert empty.live_action is None
     assert StatusViewData.from_payload(empty.data).value == "No subagents"
 
-    completed_only = view.render(
+    completed_only = render(
         "root",
         MonitorServices(
             (
@@ -205,7 +207,7 @@ def test_subagent_status_view_projects_live_state_and_elapsed_time() -> None:
     )
     assert completed_only.live is False
 
-    mixed = view.render(
+    mixed = render(
         "root",
         MonitorServices(
             (

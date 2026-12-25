@@ -1,4 +1,4 @@
-"""Multiplexed WebSocket JSON-RPC client implementing SessionClient."""
+"""Multiplexed WebSocket JSON-RPC client implementing SessionTransport."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from websockets.typing import Origin, Subprotocol
 
 from voidcode.sdk._client_common import (
     ArtifactPageWire,
-    CoreClientError,
+    ClientError,
     HealthStatus,
     SessionRow,
     SessionSearchHit,
@@ -34,7 +34,7 @@ from voidcode.sdk._client_frames import (
 )
 from voidcode.sdk._client_protocol import (
     ClientCapabilities,
-    SessionClient,
+    SessionTransport,
 )
 from voidcode.sdk._client_rewind_models import (
     RewindPlanReceipt,
@@ -110,7 +110,7 @@ class _StreamSubscription:
             return self._claimed
 
 
-class CoreRpcClient(SessionClient):
+class CoreRpcClient(SessionTransport):
     """One reconnectable connection; lost operations are never transparently retried."""
 
     #: Remote core: its workspace is not this process's filesystem, and model
@@ -153,7 +153,7 @@ class CoreRpcClient(SessionClient):
     def _connect(self) -> ClientConnection:
         # Caller owns _lock, including registration of the first pending call.
         if self._closed:
-            raise CoreClientError("RPC client is closed")
+            raise ClientError("RPC client is closed")
         if self._socket is not None:
             return self._socket
         socket: ClientConnection | None = None
@@ -173,26 +173,24 @@ class CoreRpcClient(SessionClient):
             if "error" in raw:
                 error = RpcFailure.model_validate(raw).error
                 socket.close()
-                raise CoreClientError(error.message, status_code=int((error.data or {}).get("status", 0)), code=(error.data or {}).get("code"))
+                raise ClientError(error.message, status_code=int((error.data or {}).get("status", 0)), code=(error.data or {}).get("code"))
             response = RpcSuccess.model_validate(raw)
             if response.id != identity or response.result != {"protocol_version": 1}:
                 socket.close()
-                raise CoreClientError("malformed RPC authentication response")
-        except CoreClientError:
+                raise ClientError("malformed RPC authentication response")
+        except ClientError:
             raise
         except Exception as exc:
             if socket is not None:
                 socket.close()
-            raise CoreClientError(f"RPC connection failed: {type(exc).__name__}") from exc
+            raise ClientError(f"RPC connection failed: {type(exc).__name__}") from exc
         self._socket = socket
         self._reader_thread = threading.Thread(target=self._reader, args=(socket,), name="voidcode-rpc-reader", daemon=True)
         self._reader_thread.start()
         return socket
 
     def _reader(self, socket: ClientConnection) -> None:
-        error = CoreClientError(
-            "RPC connection lost; operation outcome may be unknown; inspect session history before retrying", code="outcome_unknown"
-        )
+        error = ClientError("RPC connection lost; operation outcome may be unknown; inspect session history before retrying", code="outcome_unknown")
         try:
             for text in socket:
                 if not isinstance(text, str):
@@ -218,18 +216,16 @@ class CoreRpcClient(SessionClient):
                     if future is not None:
                         if isinstance(response, RpcFailure):
                             data = response.error.data or {}
-                            future.set_exception(
-                                CoreClientError(response.error.message, status_code=int(data.get("status", 0)), code=data.get("code"))
-                            )
+                            future.set_exception(ClientError(response.error.message, status_code=int(data.get("status", 0)), code=data.get("code")))
                         else:
                             future.set_result(response.result)
         except ValueError as exc:
-            error = CoreClientError(f"malformed RPC message: {type(exc).__name__}", status_code=400, code="protocol_error")
+            error = ClientError(f"malformed RPC message: {type(exc).__name__}", status_code=400, code="protocol_error")
         except queue.Full:
-            error = CoreClientError("RPC event queue overflow; reconnect from applied cursor", code="stream_overflow")
+            error = ClientError("RPC event queue overflow; reconnect from applied cursor", code="stream_overflow")
         except Exception as exc:
             if not self._closed:
-                error = CoreClientError(f"RPC connection lost ({type(exc).__name__}); operation outcome may be unknown", code="outcome_unknown")
+                error = ClientError(f"RPC connection lost ({type(exc).__name__}); operation outcome may be unknown", code="outcome_unknown")
         finally:
             socket.close()
             with self._lock:
@@ -269,17 +265,17 @@ class CoreRpcClient(SessionClient):
                 socket.send(json.dumps({"jsonrpc": "2.0", "id": identity, "method": method, "params": dict(params or {})}, allow_nan=False))
             except Exception as exc:
                 self._pending.pop(identity, None)
-                raise CoreClientError("RPC send failed; operation outcome may be unknown", code="outcome_unknown") from exc
+                raise ClientError("RPC send failed; operation outcome may be unknown", code="outcome_unknown") from exc
         try:
             result = future.result(timeout=timeout)
         except TimeoutError as exc:
             with self._lock:
                 self._pending.pop(identity, None)
-            raise CoreClientError("RPC response timed out; operation outcome may be unknown", code="outcome_unknown") from exc
+            raise ClientError("RPC response timed out; operation outcome may be unknown", code="outcome_unknown") from exc
         if not isinstance(result, dict):
-            raise CoreClientError("RPC result must be an object")
+            raise ClientError("RPC result must be an object")
         if not all(isinstance(key, str) for key in result):
-            raise CoreClientError("RPC result keys must be strings")
+            raise ClientError("RPC result keys must be strings")
         return dict(result)
 
     def health(self) -> HealthStatus:
@@ -287,10 +283,10 @@ class CoreRpcClient(SessionClient):
         try:
             response = httpx.get(self.base_url + "/api/health", headers=headers, timeout=10, trust_env=False)
             if response.is_error:
-                raise CoreClientError.from_refusal(response.json(), status_code=response.status_code)
+                raise ClientError.from_refusal(response.json(), status_code=response.status_code)
             return HealthStatus.from_payload(response.json())
         except httpx.RequestError as exc:
-            raise CoreClientError(f"health connection failed: {type(exc).__name__}") from exc
+            raise ClientError(f"health connection failed: {type(exc).__name__}") from exc
 
     def command_catalog(self) -> CommandCatalog:
         return CommandCatalog.from_payload(self._call("command.catalog"))
@@ -299,14 +295,14 @@ class CoreRpcClient(SessionClient):
         payload = self._call("session.list", {"limit": limit, "include_archived": include_archived})
         rows = payload.get("sessions")
         if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
-            raise CoreClientError("malformed session.list response", status_code=502, code="protocol_error")
+            raise ClientError("malformed session.list response", status_code=502, code="protocol_error")
         return [SessionRow.from_payload(row) for row in rows]
 
     def search_sessions(self, query: str, *, limit: int = 20, include_archived: bool = False) -> list[SessionSearchHit]:
         payload = self._call("session.search", {"query": query, "limit": limit, "include_archived": include_archived})
         hits = payload.get("hits")
         if not isinstance(hits, list) or not all(isinstance(hit, Mapping) for hit in hits):
-            raise CoreClientError("malformed session.search response", status_code=502, code="protocol_error")
+            raise ClientError("malformed session.search response", status_code=502, code="protocol_error")
         return [SessionSearchHit.from_payload(hit) for hit in hits]
 
     def set_session_archived(self, session_id: str, *, archived: bool) -> SessionRow:
@@ -325,7 +321,7 @@ class CoreRpcClient(SessionClient):
         raw = self._call("session.rewind_points", {"session_id": session_id})
         points = raw.get("points")
         if not isinstance(points, list):
-            raise CoreClientError("malformed rewind_points response", status_code=502, code="protocol_error")
+            raise ClientError("malformed rewind_points response", status_code=502, code="protocol_error")
         return tuple(RewindPoint.from_payload(item) for item in points)
 
     def rewind_plan(
@@ -382,10 +378,10 @@ class CoreRpcClient(SessionClient):
         try:
             wire = ArtifactPageWire.from_payload(payload)
         except (TypeError, ValueError) as exc:
-            raise CoreClientError("malformed artifact page response", status_code=502, code="protocol_error") from exc
+            raise ClientError("malformed artifact page response", status_code=502, code="protocol_error") from exc
         page = wire.as_page()
         if page.artifact.sha256 != sha256 or page.offset != offset or len(page.data) > limit:
-            raise CoreClientError("malformed artifact page response", status_code=502, code="protocol_error")
+            raise ClientError("malformed artifact page response", status_code=502, code="protocol_error")
         return page
 
     def run(self, session_id: str, spec: RunSpec) -> RunResult:
@@ -404,7 +400,7 @@ class CoreRpcClient(SessionClient):
         try:
             request = ResumeRequest(session_id=session_id, **(spec or ResumeSpec()).model_dump())
         except ValidationError as exc:
-            raise CoreClientError(validation_error_message("resume", exc), status_code=400, code="invalid_params") from None
+            raise ClientError(validation_error_message("resume", exc), status_code=400, code="invalid_params") from None
         params = request.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
         return RunResult.from_payload(self._call("session.resume", params))
 
@@ -494,7 +490,7 @@ class CoreRpcClient(SessionClient):
         """Ask the server's files query; typed absence/contract failures survive RPC."""
         try:
             payload = self._call("workspace.complete_paths", {"session_id": session_id, **dict(request)})
-        except CoreClientError as exc:
+        except ClientError as exc:
             if exc.code == "query_unavailable":
                 raise QueryUnavailable(str(exc)) from None
             if exc.code == "query_contract":
@@ -513,7 +509,7 @@ class CoreRpcClient(SessionClient):
         """List server-scoped ``@local://``, ``@artifact://``, or ``@skill://`` candidates."""
         try:
             payload = self._call("resource.complete", {"session_id": session_id, "query": query, "limit": limit})
-        except CoreClientError as exc:
+        except ClientError as exc:
             if exc.code == "resource_unavailable":
                 raise ResourceUnavailable(str(exc)) from None
             if exc.code == "resource_contract":
@@ -527,7 +523,7 @@ class CoreRpcClient(SessionClient):
         """Read one compact server-side preview for a highlighted ``@`` resource candidate."""
         try:
             payload = self._call("resource.preview", {"session_id": session_id, "uri": uri})
-        except CoreClientError as exc:
+        except ClientError as exc:
             if exc.code == "resource_unavailable":
                 raise ResourceUnavailable(str(exc)) from None
             if exc.code == "resource_contract":
@@ -544,7 +540,7 @@ class CoreRpcClient(SessionClient):
         payload = self._call("session.drain", {"session_id": session_id, "limit": limit})
         rows = payload.get("continuations")
         if not isinstance(rows, list) or not all(isinstance(row, Mapping) for row in rows):
-            raise CoreClientError("malformed session.drain response", status_code=502, code="protocol_error")
+            raise ClientError("malformed session.drain response", status_code=502, code="protocol_error")
         return [ContinuationResult.from_payload(row) for row in rows]
 
     def usage(self, session_id: str, *, since_sequence: int = 0, until_sequence: int | None = None) -> SessionUsageReport:
@@ -629,7 +625,7 @@ class CoreRpcClient(SessionClient):
         if connected and not self._closed:
             try:
                 self._call("session.unsubscribe", {"subscription_id": identity}, timeout=5)
-            except CoreClientError:
+            except ClientError:
                 pass
 
     async def events_stream(

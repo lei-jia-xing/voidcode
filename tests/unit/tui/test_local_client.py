@@ -14,7 +14,7 @@ import pytest
 
 from voidcode.bootstrap import open_core
 from voidcode.config import dumps_toml
-from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_common import ClientError
 from voidcode.sdk._client_frames import (
     EventFrame,
     HeadFrame,
@@ -53,21 +53,21 @@ def test_local_client_matches_http_shapes_and_refusals(tmp_path: Path) -> None:
         usage = client.usage(session_id)
         assert usage.session_id == session_id
 
-        with pytest.raises(CoreClientError) as stale:
+        with pytest.raises(ClientError) as stale:
             client.invoke_command(session_id, "help", {}, expected_revision="not-the-displayed-revision")
         assert stale.value.status_code == 409
         assert stale.value.code == "stale_revision"
 
-        with pytest.raises(CoreClientError) as unknown:
+        with pytest.raises(ClientError) as unknown:
             client.get_session("no-such-session")
         assert unknown.value.status_code == 404
 
-        with pytest.raises(CoreClientError) as bad_id:
+        with pytest.raises(ClientError) as bad_id:
             client.get_session("has/slash")
         assert bad_id.value.status_code == 400
         assert bad_id.value.code == "invalid_params"
 
-        with pytest.raises(CoreClientError) as bad_command:
+        with pytest.raises(ClientError) as bad_command:
             client.invoke_command(session_id, "no-such-command", {}, expected_revision=catalog.revision_id)
         assert bad_command.value.status_code == 400
 

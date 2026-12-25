@@ -44,6 +44,7 @@ import signal
 import time
 from pathlib import Path
 
+from voidcode.sdk.hooks import FactObserver
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.commands import command
 from voidcode.sdk.commands import CommandResult, ConfirmationRequest
@@ -505,8 +506,7 @@ def create_plugin(config):
             gov_confirm_cancel_command,
         ),
         context=gov_context,
-        observer=gov_observer,
-        observed_facts=("usage", "invocation_finished", "run_finished"),
+        observer=FactObserver(gov_observer, kinds=("usage", "invocation_finished", "run_finished")),
     )
 '''
     (root / "__init__.py").write_text(code, encoding="utf-8")
@@ -522,6 +522,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from voidcode.sdk.hooks import FactObserver
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.commands import command, CommandResult
 from voidcode.sdk.hooks import UsageFact
@@ -583,7 +584,11 @@ def obs2_foreign_cancel_command(args, *, invocation, services):
 
 def create_plugin(config):
     cancel_tool = obs2_foreign_cancel_tool
-    return Plugin(tools=(cancel_tool,), commands=(obs2_foreign_cancel_command,), observer=obs2_observer, observed_facts=("usage",))
+    return Plugin(
+        tools=(cancel_tool,),
+        commands=(obs2_foreign_cancel_command,),
+        observer=FactObserver(obs2_observer, kinds=("usage",)),
+    )
 '''
     (root / "__init__.py").write_text(code, encoding="utf-8")
 

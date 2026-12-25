@@ -20,7 +20,7 @@ from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
 from voidcode.projections.model_usage import ModelUsage, compute_output_tps
 from voidcode.projections.usage import UsageProjector
-from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_common import ClientError
 from voidcode.sdk._client_frames import (
     EventFrame,
     HeadFrame,
@@ -157,7 +157,7 @@ def test_head_hydration_round_trip_and_strict_validation() -> None:
         {**payload, "prefix_usage": {"session_id": "sess-1"}},
     ]
     for bad in bad_payloads:
-        with pytest.raises((CoreClientError, ValueError)):
+        with pytest.raises((ClientError, ValueError)):
             if isinstance(bad, Mapping):
                 HeadHydration.from_payload(as_mapping(bad, what="head hydration payload"))
             else:

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from voidcode.sdk._client_common import HealthStatus
 from voidcode.sdk._client_protocol import (
     ClientCapability,
-    SessionClient,
+    SessionTransport,
 )
 from voidcode.sdk.views import (
     ComponentStyle,
@@ -43,7 +43,7 @@ class StatuslineSnapshot:
 
     chrome: ChromeConfig
     upgrade: HealthStatus | None
-    client: SessionClient
+    client: SessionTransport
     session_id: str
     show_session: bool
     catalog_revision: str
@@ -332,7 +332,7 @@ def render_statusline_row(snap: StatuslineSnapshot, *, width: int, styles: Style
     local = snap.client.capabilities.supports(ClientCapability.EMBEDDED)
     workspace = short_workspace(snap.upgrade.workspace, local=local) if snap.upgrade is not None and snap.upgrade.workspace else ""
 
-    statusline_views = {f"{view.owner}.{view.name}": view for view in snap.live_views if view.is_statusline}
+    statusline_views = {view.qualified_name: view for view in snap.live_views if view.is_statusline}
     # Keep transparent native classic clean without bright_black chrome or opaque bg slabs;
     # named palettes and surface-tinted classic use rich segment styling directly.
     if (

@@ -13,7 +13,7 @@ from .lifecycle import (
     prepare_subagents_deactivation,
     prepare_subagents_fork,
 )
-from .monitor import SubagentStatusView, monitor_cancel_command, monitor_command
+from .monitor import monitor_cancel_command, monitor_command, subagent_status_view
 from .profiles.resolution import agent_definition
 from .state import SUBAGENTS_STATE_SCHEMA
 from .task_batch_tool import task_batch_tool
@@ -28,7 +28,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         tool_source=subagents_tool_source,
         commands=(monitor_command, monitor_cancel_command),
         queries=(AGENT_DEFINITIONS.bind(agent_definition),),
-        views=(SubagentStatusView(),),
+        views=(subagent_status_view,),
         resource_readers=(AGENT_READER, CONFLICT_READER),
         state=StateSchema(version=SCHEMA_VERSION, schema=SUBAGENTS_STATE_SCHEMA),
         prepare_deactivate=prepare_subagents_deactivation,

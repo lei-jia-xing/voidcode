@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-
 from pydantic import Field
 
 from voidcode.sdk.arguments import Arguments
@@ -14,11 +12,21 @@ from voidcode.sdk.commands import (
     CommandResult,
     SlashEntry,
     command,
+    present,
 )
-from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
-from voidcode.sdk.views import MAX_VIEW_DATA_BYTES
+from voidcode.sdk.views import (
+    MAX_VIEW_DATA_BYTES,
+    ChoiceOption,
+    ChoicesViewData,
+    FormField,
+    FormViewData,
+    MarkdownViewData,
+    NoticeViewData,
+    ViewAction,
+    view_data_bytes,
+)
 
 from .config import SkillsConfig
 from .discovery import SkillLoadFailure
@@ -111,17 +119,17 @@ def create_skills_command(config: SkillsConfig) -> Command:
                 lines.extend(("", "Configuration diagnostics:"))
                 lines.extend(f"- {error}" for error in registry.config_errors)
             output = "\n".join(lines)
-        options = [
-            {
-                "id": str(row["name"]),
-                "label": (
+        options = tuple(
+            ChoiceOption(
+                str(row["name"]),
+                (
                     f"{row['name']} — broken · {str(row['error'])[:160]}"
                     if row["status"] == "broken"
                     else f"{row['name']} — {row['status']} · {str(row['description'])[:200]}"
                 ),
-            }
+            )
             for row in page_rows
-        ]
+        )
         title = (
             f"Skills ({start + 1}-{start + len(page_rows)} of {total}, page {page}/{total_pages})"
             if total_pages > 1
@@ -132,15 +140,7 @@ def create_skills_command(config: SkillsConfig) -> Command:
             if query
             else "No skills discovered. Add a SKILL.md under .voidcode/skills/<name>/, then run /skills again."
         )
-        presentation = (
-            CommandPresentation(
-                title=title,
-                view_type="choices",
-                data={"options": options, "action": "skills.show", "argument_name": "name"},
-            )
-            if options
-            else _skills_notice(empty_message)
-        )
+        presentation = present(title, ChoicesViewData(options, "skills.show", argument_name="name")) if options else _skills_notice(empty_message)
         return CommandResult(
             status="ok",
             output=output,
@@ -163,7 +163,7 @@ def _broken_skill_recovery(failure: SkillLoadFailure) -> str:
 
 
 def _skills_notice(message: str) -> CommandPresentation:
-    return CommandPresentation(title="Skills", view_type="notice", data={"message": message})
+    return present("Skills", NoticeViewData(message))
 
 
 class _SkillShowArgs(Arguments):
@@ -184,27 +184,17 @@ def create_skill_show_command(config: SkillsConfig) -> Command:
         except (ValueError, OSError) as exc:
             return _skills_notice(f"Skills could not be discovered: {bounded_message(exc)}")
         skills = sorted(registry.all(), key=lambda skill: skill.name)
-        options = [{"id": skill.name, "label": f"{skill.name} — {skill.description[:200]}"} for skill in skills]
+        options = [ChoiceOption(skill.name, f"{skill.name} — {skill.description[:200]}") for skill in skills]
         options.extend(
-            {"id": failure.display_name, "label": f"{failure.display_name} — broken · {failure.message[:200]}"} for failure in registry.failures
+            ChoiceOption(failure.display_name, f"{failure.display_name} — broken · {failure.message[:200]}") for failure in registry.failures
         )
         if not options:
             if registry.config_errors:
                 return _skills_notice("Skills could not be discovered: " + "; ".join(registry.config_errors))
             return _skills_notice("No skills discovered. Add a SKILL.md under .voidcode/skills/<name>/ and retry.")
-        return CommandPresentation(
-            title=f"Inspect skill ({min(len(options), 100)} of {len(options)})",
-            view_type="form",
-            data={
-                "action": _registered_name,
-                "fields": [
-                    {
-                        "name": "name",
-                        "label": "Skill",
-                        "options": options[:100],
-                    }
-                ],
-            },
+        return present(
+            f"Inspect skill ({min(len(options), 100)} of {len(options)})",
+            FormViewData((FormField("name", "Skill", options=tuple(options[:100])),), action=_registered_name),
         )
 
     @command(
@@ -245,21 +235,14 @@ def create_skill_show_command(config: SkillsConfig) -> Command:
                 f"Status: {'enabled' if skill.enabled else 'disabled'}\n\nSource: `{str(skill.entry_path)[:1500]}`\n\n"
                 f"Instructions (characters {offset}–{end} of {len(skill.content)}):\n\n{skill.content[offset:end]}"
             )
-            actions: list[dict[str, object]] = []
+            actions = []
             if offset:
-                actions.append(
-                    {
-                        "label": "Previous page",
-                        "action": "skills.show",
-                        "arguments": {"name": skill.name, "offset": max(0, offset - limit), "limit": limit},
-                    }
-                )
+                actions.append(ViewAction("Previous page", "skills.show", {"name": skill.name, "offset": max(0, offset - limit), "limit": limit}))
             if end < len(skill.content):
-                actions.append({"label": "Next page", "action": "skills.show", "arguments": {"name": skill.name, "offset": end, "limit": limit}})
-            actions.append({"label": "Back to skills", "action": "skills"})
-            # Exact SDK acceptance: validate_view_data measures this same data mapping
-            # with json.dumps(json_wire_object(data), allow_nan=False); no headroom fudge.
-            if len(json.dumps(json_wire_object({"content": content, "actions": actions}), allow_nan=False).encode("utf-8")) <= MAX_VIEW_DATA_BYTES:
+                actions.append(ViewAction("Next page", "skills.show", {"name": skill.name, "offset": end, "limit": limit}))
+            actions.append(ViewAction("Back to skills", "skills"))
+            page = MarkdownViewData(content, actions=tuple(actions))
+            if view_data_bytes(page) <= MAX_VIEW_DATA_BYTES:
                 break
             if end <= offset + 1:
                 return CommandResult(status="error", error="Skill metadata exceeds the detail view limit; shorten its name or description")
@@ -275,7 +258,7 @@ def create_skill_show_command(config: SkillsConfig) -> Command:
                 "next_offset": end if end < len(skill.content) else None,
                 "total_characters": len(skill.content),
             },
-            presentation=CommandPresentation(title=f"Skill: {skill.name[:256]}", view_type="markdown", data={"content": content, "actions": actions}),
+            presentation=present(f"Skill: {skill.name[:256]}", page),
         )
 
     return handle

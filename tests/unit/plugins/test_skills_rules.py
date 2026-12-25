@@ -504,7 +504,7 @@ def test_context_contribution_keeps_rules_when_skills_are_disabled(tmp_path: Pat
     assert dynamic_part.content == (
         f"{FILE_RULE_PREFIX}\nRule file: AGENTS.md\nroot rules\n\n{FILE_RULE_PREFIX}\nRule file: sub/AGENTS.md\nsub rules"
     )
-    assert plugin.observer is skills_observer
+    assert plugin.observer is not None and plugin.observer.handler is skills_observer
     assert plugin.tools == ()
     assert [reader.scheme for reader in plugin.resource_readers] == ["skill"]
     assert [command.definition.name for command in plugin.commands] == ["skills", "skills.show"]

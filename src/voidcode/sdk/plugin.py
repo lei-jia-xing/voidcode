@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final, Literal, get_args
+from typing import Literal
 
 import jsonschema
 from jsonschema.protocols import Validator
@@ -22,15 +22,11 @@ from .hooks import (
     ContextContribution,
     ContextOverflowContext,
     DynamicContextSegment,
-    ObservedFactKind,
-    PluginFact,
-    PostToolDecision,
-    PreToolDecision,
+    FactObserver,
+    PostToolHook,
+    PreToolHook,
     RunLifecycle,
-    ToolIntent,
-    ToolOutcome,
-    ToolPolicyDecision,
-    ToolPolicyIntent,
+    ToolPolicy,
     TurnGuardDecision,
 )
 from .invocation import ToolContext
@@ -39,21 +35,11 @@ from .provider import TurnProvider
 from .resources import ResourceReader
 from .result_schema import schema_validator
 from .services import PluginServices
-from .tools import Tool, ToolEffect, ToolSource
+from .tools import Tool, ToolSource
 from .views import PluginView
-
-#: The fact kinds a plugin observer may subscribe to; the single source is ``ObservedFactKind``.
-_VALID_OBSERVED_FACTS: Final[frozenset[str]] = frozenset(get_args(ObservedFactKind))
 
 #: The scope an owner-state record belongs to: session-bound or workspace-bound.
 type StateScope = Literal["session", "workspace"]
-
-
-def _validated_match(match: tuple[str, ...], *, field_name: str) -> tuple[str, ...]:
-    patterns = tuple(match)
-    if not patterns or any(not isinstance(pattern, str) or not pattern for pattern in patterns):
-        raise ValueError(f"{field_name} must list at least one non-empty tool name or '*'")
-    return patterns
 
 
 def strict_plugin_config(
@@ -99,15 +85,6 @@ def parse_plugin_config[ModelT: BaseModel](
     )
     # Admission freezes JSON containers. Strict config models expect the original arrays and objects.
     return model_cls.model_validate(json_wire_object(filtered))
-
-
-def _validated_effects(effects: tuple[ToolEffect, ...] | None, *, field_name: str) -> tuple[ToolEffect, ...] | None:
-    if effects is None:
-        return None
-    items = tuple(effects)
-    if not items or any(not isinstance(effect, ToolEffect) for effect in items):
-        raise ValueError(f"{field_name} must be None or list at least one ToolEffect")
-    return items
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,42 +167,15 @@ class Plugin:
     #: and billing a provider turn. Return a dynamic ``ContextContribution`` to steer the
     #: turn, ``TurnAbort`` to fail the run before dispatch, or ``None`` to allow normally.
     before_turn: Callable[[ToolContext, PluginServices], TurnGuardDecision] | None = None
-    observer: Callable[[PluginFact, ToolContext, PluginServices], None] | None = None
-    #: Fact kinds this plugin's observer wants delivered.
-    observed_facts: tuple[ObservedFactKind, ...] = ()
+    observer: FactObserver | None = None
     #: Driver for one suspended foreground composition; called outside the parked tool callback.
     foreground_composition: Callable[[ForegroundContext], None] | None = None
-    #: Lifecycle notifications: run once at the start and once at the end of each run.
-    #: The end notification covers completed, failed, and interrupted/stopped runs; each
-    #: call's note or failure is durable as ``core.hook_invoked``.
-    session_start: Callable[[RunLifecycle, ToolContext, PluginServices], str | None] | None = None
-    session_end: Callable[[RunLifecycle, ToolContext, PluginServices], str | None] | None = None
-    #: Pre-tool gate: str denies, failure denies (fail-closed); a *mutating* gate may
-    #: return ``ToolRewrite`` (core re-governs it and records the chain durably).
-    #: Mutating gates are skipped under read-only/plan (``core.hook_skipped``).
-    pre_tool: Callable[[ToolIntent, ToolContext, PluginServices], PreToolDecision] | None = None
-    #: Tool names this gate matches; ignored when ``pre_tool`` is absent.
-    pre_tool_match: tuple[str, ...] = ("*",)
-    #: Optional effect filter: gate only fires for tools sharing at least one effect.
-    pre_tool_effects: tuple[ToolEffect, ...] | None = None
-    #: Whether the gate may mutate the workspace while deciding.
-    pre_tool_mutating: bool = False
-    #: The generation's single tool policy: allow, deny, or ask per effective call.
-    #: Replaces the core approval decision for matching tools (schema validation and
-    #: the restrictive read-only stance still apply); admission refuses a second one.
-    tool_policy: Callable[[ToolPolicyIntent, ToolContext, PluginServices], ToolPolicyDecision] | None = None
-    #: Tool names this policy matches; ignored when ``tool_policy`` is absent.
-    tool_policy_match: tuple[str, ...] = ("*",)
-    #: Optional effect filter: policy only fires for tools sharing at least one effect.
-    tool_policy_effects: tuple[ToolEffect, ...] | None = None
-    #: Post-tool hook (successful results, pre-commit): note, or ``ToolOutputReplacement``.
-    post_tool: Callable[[ToolOutcome, ToolContext, PluginServices], PostToolDecision] | None = None
-    #: Tool names this hook matches; ignored when ``post_tool`` is absent.
-    post_tool_match: tuple[str, ...] = ("*",)
-    #: Optional effect filter: hook only fires for tools sharing at least one effect.
-    post_tool_effects: tuple[ToolEffect, ...] | None = None
-    #: Whether the hook may mutate the workspace while observing.
-    post_tool_mutating: bool = False
+    #: Per-run lifecycle evidence. See RunLifecycle for the precise invocation points.
+    run_start: Callable[[RunLifecycle, ToolContext, PluginServices], str | None] | None = None
+    run_end: Callable[[RunLifecycle, ToolContext, PluginServices], str | None] | None = None
+    pre_tool: PreToolHook | None = None
+    tool_policy: ToolPolicy | None = None
+    post_tool: PostToolHook | None = None
     #: Owner-state schema the deactivation operator below assumes.
     state: StateSchema = StateSchema()
     #: Pure deactivation transform, run in the current runtime when this owner is disabled.
@@ -238,23 +188,9 @@ class Plugin:
         for name in ("tools", "commands", "providers", "views", "queries", "resource_readers"):
             if not isinstance(getattr(self, name), tuple):
                 object.__setattr__(self, name, tuple(getattr(self, name)))
-        facts = tuple(self.observed_facts)
-        for fact in facts:
-            if fact not in _VALID_OBSERVED_FACTS:
-                raise ValueError(f"invalid observed fact kind: {fact!r}")
-        object.__setattr__(self, "observed_facts", facts)
-        object.__setattr__(self, "pre_tool_match", _validated_match(self.pre_tool_match, field_name="pre_tool_match"))
-        object.__setattr__(self, "tool_policy_match", _validated_match(self.tool_policy_match, field_name="tool_policy_match"))
-        object.__setattr__(self, "post_tool_match", _validated_match(self.post_tool_match, field_name="post_tool_match"))
-        object.__setattr__(self, "pre_tool_effects", _validated_effects(self.pre_tool_effects, field_name="pre_tool_effects"))
-        object.__setattr__(self, "tool_policy_effects", _validated_effects(self.tool_policy_effects, field_name="tool_policy_effects"))
-        object.__setattr__(self, "post_tool_effects", _validated_effects(self.post_tool_effects, field_name="post_tool_effects"))
-        for name in ("pre_tool_mutating", "post_tool_mutating"):
-            if type(getattr(self, name)) is not bool:
-                raise ValueError(f"plugin {name} must be a boolean")
+        for name, contract in (("pre_tool", PreToolHook), ("post_tool", PostToolHook), ("tool_policy", ToolPolicy), ("observer", FactObserver)):
+            registration = getattr(self, name)
+            if registration is not None and not isinstance(registration, contract):
+                raise ValueError(f"plugin {name} must be a {contract.__name__} registration")
         if not isinstance(self.state, StateSchema):
             raise ValueError("plugin state must be a StateSchema")
-        if self.observed_facts and self.observer is None:
-            raise ValueError("plugin declares observed_facts but provides no observer callback")
-        if self.observer is not None and not self.observed_facts:
-            raise ValueError("plugin provides an observer callback but declares no observed_facts")

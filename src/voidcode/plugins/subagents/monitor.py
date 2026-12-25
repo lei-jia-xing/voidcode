@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import uuid4
 
 from pydantic import Field
@@ -24,10 +24,22 @@ from voidcode.sdk.commands import (
     ConfirmationRequest,
     SlashEntry,
     command,
+    present,
 )
 from voidcode.sdk.services import ChildStatus, DescendantNode, PluginServices
 from voidcode.sdk.tools import ToolEffect
-from voidcode.sdk.views import MAX_VIEW_DATA_BYTES, PluginViewDescriptor, ViewAction
+from voidcode.sdk.views import (
+    MAX_VIEW_DATA_BYTES,
+    ChoiceOption,
+    ChoicesViewData,
+    MarkdownViewData,
+    StatusViewData,
+    UiViewData,
+    ViewAction,
+    ViewContent,
+    view,
+    view_data_bytes,
+)
 
 MONITOR_COMMAND = "subagents.monitor"
 MONITOR_CANCEL_COMMAND = "subagents.monitor.cancel"
@@ -62,18 +74,13 @@ def _node_label(node: DescendantNode, *, indent: str = "") -> str:
     return indent + " · ".join(parts)
 
 
-def _view_bytes(data: Mapping[str, object]) -> int:
-    # Match validate_view_data's JSON escaping, not just UTF-8 source length.
-    return len(json.dumps(data, allow_nan=False).encode("utf-8"))
-
-
 #: Fold marker for a truncated roster label; the row's own detail pages still carry every full field.
 _TRUNCATION_SUFFIX = "… [open full details]"
 
 
 def _escaped_bytes(text: str) -> int:
     # Escaped payload length of one JSON string value, without its quotes;
-    # same encoder settings as _view_bytes, so per-character costs sum exactly.
+    # same encoder settings as view_data_bytes, so per-character costs sum exactly.
     return len(json.dumps(text).encode("utf-8")) - 2
 
 
@@ -172,27 +179,21 @@ def _ordered_descendants(nodes: tuple[DescendantNode, ...]) -> list[tuple[Descen
 def _roster(nodes: tuple[DescendantNode, ...], *, offset: int = 0) -> CommandPresentation:
     ordered = _ordered_descendants(nodes)
 
-    options: list[dict[str, object]] = []
+    options: list[ChoiceOption] = []
     if offset:
-        options.append({"id": _ChoiceId(roster_offset=0).encode(), "label": "Back to first roster page", "recommended": False})
+        options.append(ChoiceOption(_ChoiceId(roster_offset=0).encode(), "Back to first roster page"))
 
-    def _data(rows: list[dict[str, object]]) -> dict[str, object]:
-        return {"options": rows, "action": MONITOR_COMMAND, "argument_name": "selection", "prepare_input": True, "style": None}
+    def _data(rows: list[ChoiceOption]) -> ChoicesViewData:
+        return ChoicesViewData(tuple(rows), MONITOR_COMMAND, argument_name="selection", prepare_input=True)
 
-    def _next(index: int) -> list[dict[str, object]]:
-        return [{"id": _ChoiceId(roster_offset=index).encode(), "label": "Next roster page", "recommended": False}] if index < len(ordered) else []
+    def _next(index: int) -> list[ChoiceOption]:
+        return [ChoiceOption(_ChoiceId(roster_offset=index).encode(), "Next roster page")] if index < len(ordered) else []
 
     for index in range(offset, len(ordered)):
         node, level = ordered[index]
-        # Options carry "recommended" explicitly: validation materializes the
-        # default, and _view_bytes must measure the stored (canonical) form.
-        row: dict[str, object] = {
-            "id": _ChoiceId(roster_offset=offset, target_session_id=node.session_id).encode(),
-            "label": _node_label(node, indent="  " * level),
-            "recommended": False,
-        }
+        row = ChoiceOption(_ChoiceId(roster_offset=offset, target_session_id=node.session_id).encode(), _node_label(node, indent="  " * level))
         following = _next(index + 1)
-        if _view_bytes(_data([*options, row, *following])) > MAX_VIEW_DATA_BYTES:
+        if view_data_bytes(_data([*options, row, *following])) > MAX_VIEW_DATA_BYTES:
             if index != offset:
                 break
             # Only an individually oversized row is folded. Full, unchanged fields
@@ -200,9 +201,9 @@ def _roster(nodes: tuple[DescendantNode, ...], *, offset: int = 0) -> CommandPre
             # The frame is measured once with an empty label; the folded payload is
             # then sized with exact escaped-byte accounting instead of a re-serializing
             # binary search.
-            frame = _view_bytes(_data([*options, {**row, "label": ""}, *following]))
-            row["label"] = _fold_label(str(row["label"]), MAX_VIEW_DATA_BYTES - frame)
-            if _view_bytes(_data([*options, row, *following])) > MAX_VIEW_DATA_BYTES:
+            frame = view_data_bytes(_data([*options, replace(row, label=""), *following]))
+            row = replace(row, label=_fold_label(row.label, MAX_VIEW_DATA_BYTES - frame))
+            if view_data_bytes(_data([*options, row, *following])) > MAX_VIEW_DATA_BYTES:
                 raise ValueError("monitor navigation exceeds the view-data budget")
         options.append(row)
     else:
@@ -210,12 +211,7 @@ def _roster(nodes: tuple[DescendantNode, ...], *, offset: int = 0) -> CommandPre
 
     # On a budget break, index names the first undisplayed descendant.
     options.extend(_next(index))
-    return CommandPresentation(
-        title="Running subagents" if nodes else "Running subagents (none)",
-        view_type="choices",
-        data=_data(options),
-        refresh_after_ms=MONITOR_REFRESH_MS,
-    )
+    return present("Running subagents" if nodes else "Running subagents (none)", _data(options), refresh_after_ms=MONITOR_REFRESH_MS)
 
 
 def _detail_text(node: DescendantNode, parent: DescendantNode | None, history: str, *, truncated: bool) -> str:
@@ -257,25 +253,16 @@ def _detail_stale(node: DescendantNode, *, roster_offset: int, limit: int) -> Co
         "The saved page cursor no longer lines up with the fresh detail text, so paging is paused "
         "instead of showing shifted content. Re-open the detail view to continue."
     )
-    data: dict[str, object] = {
-        "content": text,
-        "actions": [
-            {"label": "Back to roster", "action": MONITOR_COMMAND, "arguments": {"roster_offset": roster_offset}, "prepare_input": True},
-            {
-                "label": "Re-open detail",
-                "action": MONITOR_COMMAND,
-                "arguments": {"target_session_id": node.session_id, "roster_offset": roster_offset, "limit": limit},
-                "prepare_input": True,
-            },
-        ],
-        "style": None,
-    }
-    return CommandPresentation(
-        title=f"Subagent {_short(node.session_id)} (stale)",
-        view_type="markdown",
-        data=data,
-        refresh_after_ms=MONITOR_REFRESH_MS,
+    actions = (
+        ViewAction("Back to roster", MONITOR_COMMAND, {"roster_offset": roster_offset}, prepare_input=True),
+        ViewAction(
+            "Re-open detail",
+            MONITOR_COMMAND,
+            {"target_session_id": node.session_id, "roster_offset": roster_offset, "limit": limit},
+            prepare_input=True,
+        ),
     )
+    return present(f"Subagent {_short(node.session_id)} (stale)", MarkdownViewData(text, actions=actions), refresh_after_ms=MONITOR_REFRESH_MS)
 
 
 def _detail(
@@ -306,66 +293,35 @@ def _detail(
     }
     base: dict[str, object] = {**window, "detail_version": version}
 
-    def _data(end: int) -> dict[str, object]:
-        actions: list[dict[str, object]] = [
-            {"label": "Back to roster", "action": MONITOR_COMMAND, "arguments": {"roster_offset": roster_offset}, "prepare_input": True},
-        ]
-        if node.waiting_kind == "ask":
-            actions.append(
-                {
-                    "label": "Open child to answer",
-                    "kind": "switch_session",
-                    "action": "switch_session",
-                    "arguments": {"session_id": node.session_id},
-                    "prepare_input": False,
-                }
-            )
-        elif node.waiting_kind == "approval":
-            actions.append(
-                {
-                    "label": "Open child to approve",
-                    "kind": "switch_session",
-                    "action": "switch_session",
-                    "arguments": {"session_id": node.session_id},
-                    "prepare_input": False,
-                }
-            )
-        actions.append(
-            {
-                "label": "Cancel subtree",
-                "action": MONITOR_CANCEL_COMMAND,
-                "arguments": {"target_session_id": node.session_id, "expected_run_id": node.run_id},
-                "prepare_input": False,
-            }
-        )
+    def _data(end: int) -> MarkdownViewData:
+        actions = [ViewAction("Back to roster", MONITOR_COMMAND, {"roster_offset": roster_offset}, prepare_input=True)]
+        if node.waiting_kind in ("ask", "approval"):
+            label = "Open child to answer" if node.waiting_kind == "ask" else "Open child to approve"
+            actions.append(ViewAction(label, "switch_session", {"session_id": node.session_id}, kind="switch_session"))
+        actions.append(ViewAction("Cancel subtree", MONITOR_CANCEL_COMMAND, {"target_session_id": node.session_id, "expected_run_id": node.run_id}))
         if end < len(text) or truncated:
             if end < len(text):
                 following = {**base, "detail_offset": end}
             else:
                 # A history-window advance addresses new text: it carries no version and is stamped fresh on arrival.
                 following = {**window, "after_sequence": next_after, "history_offset": next_offset}
-            actions.append({"label": "Next page", "action": MONITOR_COMMAND, "arguments": following, "prepare_input": True})
-        actions.append({"label": "Refresh", "action": MONITOR_COMMAND, "arguments": {**base, "detail_offset": detail_offset}, "prepare_input": True})
-        return {"content": text[detail_offset:end], "actions": actions, "style": None}
+            actions.append(ViewAction("Next page", MONITOR_COMMAND, following, prepare_input=True))
+        actions.append(ViewAction("Refresh", MONITOR_COMMAND, {**base, "detail_offset": detail_offset}, prepare_input=True))
+        return MarkdownViewData(text[detail_offset:end], actions=tuple(actions))
 
     end = len(text)
-    if _view_bytes(_data(end)) > MAX_VIEW_DATA_BYTES:
+    if view_data_bytes(_data(end)) > MAX_VIEW_DATA_BYTES:
         low, high = detail_offset, len(text)
         while low < high:
             candidate = (low + high + 1) // 2
-            if _view_bytes(_data(candidate)) <= MAX_VIEW_DATA_BYTES:
+            if view_data_bytes(_data(candidate)) <= MAX_VIEW_DATA_BYTES:
                 low = candidate
             else:
                 high = candidate - 1
         end = low
         if end == detail_offset:
             raise ValueError("monitor navigation exceeds the view-data budget")
-    return CommandPresentation(
-        title=f"Subagent {_short(node.session_id)}",
-        view_type="markdown",
-        data=_data(end),
-        refresh_after_ms=MONITOR_REFRESH_MS,
-    )
+    return present(f"Subagent {_short(node.session_id)}", _data(end), refresh_after_ms=MONITOR_REFRESH_MS)
 
 
 def _render(arguments: Mapping[str, object], services: PluginServices) -> CommandPresentation:
@@ -573,56 +529,44 @@ def _status_highlight(status: str) -> ui.HighlightGroup:
     return "dim"
 
 
-class SubagentStatusView:
+@view(name="subagents")
+def subagent_status_view(session_id: str, services: PluginServices) -> ViewContent:
     """Declarative subtask status projection for live client strips and view panels."""
-
-    name: str = "subagents"
-
-    def render(self, session_id: str, services: PluginServices) -> PluginViewDescriptor:
-        _ = session_id
-        nodes = services.list_descendants()
-        if not nodes:
-            return PluginViewDescriptor(
-                owner="subagents",
-                name=self.name,
-                title="Subagents",
-                view_type="status",
-                data={"label": "Subagents", "value": "No subagents"},
-                live=False,
-            )
-        ordered = _ordered_descendants(nodes)
-        active = [(node, level) for node, level in ordered if node.status in _ACTIVE_STATUSES or node.has_queued_followup]
-        has_live = bool(active)
-        if has_live:
-            selected = [(node, level) for node, level in ordered if node.status in _VISIBLE_STATUSES or node.has_queued_followup]
-        else:
-            selected = ordered
-        row_nodes: list[ui.UiNode] = []
-        for node, level in selected:
-            indent = "  " * min(level, 4)
-            label = indent + _bound_cell(node.label or _short(node.session_id), 48)
-            status = _live_status_text(node)
-            activity = _bound_cell(node.activity, 64) if node.activity else (f"turn {node.turn}" if node.turn else "starting")
-            elapsed = _format_elapsed_ms(node.elapsed_ms)
-            tone = _status_highlight(status)
-            candidate_row = ui.text(
-                ui.span(label, highlight=tone),
-                ui.span(f" · {status}", highlight=tone, bold=status in ("ask", "approval", "failed")),
-                ui.span(f" · {activity} · {elapsed}", highlight="dim"),
-                wrap="ellipsis",
-            )
-            if len(row_nodes) >= 12:
-                break
-            row_nodes.append(candidate_row)
-        title = f"Subagents ({len(active)} active)" if has_live else f"Subagents ({len(nodes)})"
-        return ui.ui_view(
-            owner="subagents",
-            name=self.name,
-            title=title,
-            root=ui.col(*row_nodes),
-            live=has_live,
-            live_action=ViewAction(label="monitor", action=MONITOR_COMMAND, prepare_input=True),
+    _ = session_id
+    nodes = services.list_descendants()
+    if not nodes:
+        return ViewContent("Subagents", StatusViewData("Subagents", "No subagents"))
+    ordered = _ordered_descendants(nodes)
+    active = [(node, level) for node, level in ordered if node.status in _ACTIVE_STATUSES or node.has_queued_followup]
+    has_live = bool(active)
+    if has_live:
+        selected = [(node, level) for node, level in ordered if node.status in _VISIBLE_STATUSES or node.has_queued_followup]
+    else:
+        selected = ordered
+    row_nodes: list[ui.UiNode] = []
+    for node, level in selected:
+        indent = "  " * min(level, 4)
+        label = indent + _bound_cell(node.label or _short(node.session_id), 48)
+        status = _live_status_text(node)
+        activity = _bound_cell(node.activity, 64) if node.activity else (f"turn {node.turn}" if node.turn else "starting")
+        elapsed = _format_elapsed_ms(node.elapsed_ms)
+        tone = _status_highlight(status)
+        candidate_row = ui.text(
+            ui.span(label, highlight=tone),
+            ui.span(f" · {status}", highlight=tone, bold=status in ("ask", "approval", "failed")),
+            ui.span(f" · {activity} · {elapsed}", highlight="dim"),
+            wrap="ellipsis",
         )
+        if len(row_nodes) >= 12:
+            break
+        row_nodes.append(candidate_row)
+    title = f"Subagents ({len(active)} active)" if has_live else f"Subagents ({len(nodes)})"
+    return ViewContent(
+        title,
+        UiViewData(ui.col(*row_nodes)),
+        live=has_live,
+        live_action=ViewAction(label="monitor", action=MONITOR_COMMAND, prepare_input=True),
+    )
 
 
-__all__ = ["MONITOR_CANCEL_COMMAND", "MONITOR_COMMAND", "monitor_cancel_command", "monitor_command", "SubagentStatusView"]
+__all__ = ["MONITOR_CANCEL_COMMAND", "MONITOR_COMMAND", "monitor_cancel_command", "monitor_command", "subagent_status_view"]

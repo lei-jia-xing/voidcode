@@ -37,6 +37,7 @@ from voidcode.sdk.tools import (
     Tool,
     ToolEffect,
 )
+from voidcode.sdk.views import PluginView, qualified_view_name
 
 from ._base import (
     RESERVED_COMMAND_NAMES,
@@ -291,8 +292,11 @@ class PluginCatalog(PluginState):
 
         seen_views: set[str] = set()
         for view in plugin_instance.views:
+            if not isinstance(view, PluginView):
+                raise ValueError(f"Plugin {plugin_id} returned an unregistered view callback")
             name = view.name
-            key = name if name.startswith(f"{plugin_id}.") else f"{plugin_id}.{name}"
+            _check_arity(view.render, 2, f"Plugin {plugin_id} view {name} render callback")
+            key = qualified_view_name(plugin_id, name)
             if name in seen_views or key in self._views:
                 raise ValueError(f"Plugin {plugin_id} registers duplicate view name: {name}")
             seen_views.add(name)
@@ -311,51 +315,53 @@ class PluginCatalog(PluginState):
             _check_arity(plugin_instance.before_turn, 2, f"Plugin {plugin_id} before_turn callback")
             self._before_turn_callbacks[plugin_id] = plugin_instance.before_turn
         if plugin_instance.observer is not None:
-            _check_arity(plugin_instance.observer, 3, f"Plugin {plugin_id} observer callback")
-            self._observers.append(ObserverEntry(plugin_instance.observer, plugin_instance.observed_facts, plugin_id))
+            _check_arity(plugin_instance.observer.handler, 3, f"Plugin {plugin_id} observer callback")
+            self._observers.append(ObserverEntry(plugin_instance.observer.handler, plugin_instance.observer.kinds, plugin_id))
         if plugin_instance.foreground_composition is not None:
             _check_arity(plugin_instance.foreground_composition, 1, f"Plugin {plugin_id} foreground_composition callback")
         if plugin_instance.post_tool is not None:
-            _check_arity(plugin_instance.post_tool, 3, f"Plugin {plugin_id} post_tool callback")
-            post_effects = frozenset(plugin_instance.post_tool_effects) if plugin_instance.post_tool_effects is not None else None
+            _check_arity(plugin_instance.post_tool.handler, 3, f"Plugin {plugin_id} post_tool callback")
+            post_effects = frozenset(plugin_instance.post_tool.effects) if plugin_instance.post_tool.effects is not None else None
             self._post_tool_hooks.append(
                 PostToolHookEntry(
-                    callback=plugin_instance.post_tool,
-                    match=plugin_instance.post_tool_match,
-                    mutating=plugin_instance.post_tool_mutating,
+                    callback=plugin_instance.post_tool.handler,
+                    match=plugin_instance.post_tool.match,
+                    mutating=plugin_instance.post_tool.mutating,
                     owner=plugin_id,
                     effects=post_effects,
                 )
             )
-        for kind, callback in (
-            ("session_start", plugin_instance.session_start),
-            ("session_end", plugin_instance.session_end),
+        # The journal kind participates in historical per-run deduplication.
+        # SDK names describe runs; preserve the durable ledger keys.
+        for kind, sdk_name, callback in (
+            ("session_start", "run_start", plugin_instance.run_start),
+            ("session_end", "run_end", plugin_instance.run_end),
         ):
             if callback is not None:
-                _check_arity(callback, 3, f"Plugin {plugin_id} {kind} callback")
+                _check_arity(callback, 3, f"Plugin {plugin_id} {sdk_name} callback")
                 self._lifecycle_hooks[(plugin_id, kind)] = callback
         if plugin_instance.pre_tool is not None:
-            _check_arity(plugin_instance.pre_tool, 3, f"Plugin {plugin_id} pre_tool callback")
-            pre_effects = frozenset(plugin_instance.pre_tool_effects) if plugin_instance.pre_tool_effects is not None else None
+            _check_arity(plugin_instance.pre_tool.handler, 3, f"Plugin {plugin_id} pre_tool callback")
+            pre_effects = frozenset(plugin_instance.pre_tool.effects) if plugin_instance.pre_tool.effects is not None else None
             self._pre_tool_hooks.append(
                 PreToolHookEntry(
-                    callback=plugin_instance.pre_tool,
-                    match=plugin_instance.pre_tool_match,
-                    mutating=plugin_instance.pre_tool_mutating,
+                    callback=plugin_instance.pre_tool.handler,
+                    match=plugin_instance.pre_tool.match,
+                    mutating=plugin_instance.pre_tool.mutating,
                     owner=plugin_id,
                     effects=pre_effects,
                 )
             )
         if plugin_instance.tool_policy is not None:
-            _check_arity(plugin_instance.tool_policy, 3, f"Plugin {plugin_id} tool_policy callback")
+            _check_arity(plugin_instance.tool_policy.handler, 3, f"Plugin {plugin_id} tool_policy callback")
             if self._tool_policy is not None:
                 raise ValueError(
                     f"Plugin {plugin_id} registers a duplicate tool policy; {self._tool_policy.owner} already owns the generation's tool policy"
                 )
-            policy_effects = frozenset(plugin_instance.tool_policy_effects) if plugin_instance.tool_policy_effects is not None else None
+            policy_effects = frozenset(plugin_instance.tool_policy.effects) if plugin_instance.tool_policy.effects is not None else None
             self._tool_policy = ToolPolicyEntry(
-                callback=plugin_instance.tool_policy,
-                match=plugin_instance.tool_policy_match,
+                callback=plugin_instance.tool_policy.handler,
+                match=plugin_instance.tool_policy.match,
                 effects=policy_effects,
                 owner=plugin_id,
             )
@@ -428,7 +434,6 @@ class PluginCatalog(PluginState):
                 self._command_validators[desc.name] = None
                 self._command_prep_validators[desc.name] = None
         self._view_names = tuple(self._views)
-        self._view_owners = {name: plugin_id for name, (_, plugin_id) in self._views.items()}
         self._observer_owners: dict[ObservedFactKind, tuple[str, ...]] = {
             fact_type: tuple(entry.owner for entry in self._observers if fact_type in entry.kinds) for fact_type in get_args(ObservedFactKind)
         }
@@ -488,15 +493,10 @@ class PluginCatalog(PluginState):
     def views(self) -> tuple[str, ...]:
         return self._view_names
 
-    def view_owner(self, view_name: str) -> str:
-        if view_name in self._view_owners:
-            return self._view_owners[view_name]
-        matches = [owner for _key, (view, owner) in self._views.items() if view.name == view_name]
-        if len(matches) == 1:
-            return matches[0]
-        if len(matches) > 1:
-            raise KeyError(f"Ambiguous view name {view_name!r}; qualify with <owner>.{view_name}")
-        raise KeyError(f"View {view_name} not found in catalog")
+    def view_identity(self, key: str) -> tuple[str, str]:
+        """Registered name and owner for an exact catalog lookup key."""
+        registration, owner = self._views[key]
+        return registration.name, owner
 
     def view_entries(self) -> tuple[tuple[str, str], ...]:
         """Registered ``(view.name, owner)`` pairs in admission order."""

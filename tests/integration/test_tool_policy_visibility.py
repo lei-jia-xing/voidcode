@@ -28,7 +28,7 @@ def _source(root: Path) -> Path:
         f"""
 from pydantic import Field
 from voidcode.sdk import Arguments, TextOutput, ToolSuccess, tool
-from voidcode.sdk.hooks import ToolPolicyAsk, ToolPolicyAllow
+from voidcode.sdk.hooks import ToolPolicy, ToolPolicyAsk, ToolPolicyAllow
 from voidcode.sdk.plugin import Plugin, strict_plugin_config
 from voidcode.sdk.tools import ToolEffect, Change
 
@@ -47,7 +47,7 @@ def policy(intent, context, services):
 
 def create_plugin(config):
     strict_plugin_config(config, {_OWNER!r})
-    return Plugin(tools=(note,), tool_policy=policy, tool_policy_match=("sdk_note",))
+    return Plugin(tools=(note,), tool_policy=ToolPolicy(policy, match=("sdk_note",)))
 """,
         encoding="utf-8",
     )

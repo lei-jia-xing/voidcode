@@ -29,7 +29,7 @@ from ._ask_validation import (
 
 from ._client_common import (
     ArtifactPageWire as ArtifactPageWire,
-    CoreClientError as CoreClientError,
+    ClientError as ClientError,
     ErrorEnvelope as ErrorEnvelope,
     HealthModel as HealthModel,
     HealthStatus as HealthStatus,
@@ -49,10 +49,11 @@ from ._client_frames import (
     SessionFrame as SessionFrame,
     parse_session_frame as parse_session_frame,
 )
-from ._client_protocol import (
-    ClientCapabilities as ClientCapabilities,
-    ClientCapability as ClientCapability,
-    SessionClient as SessionClient,
+from ._client_gate_models import (
+    PendingApproval as PendingApproval,
+    PendingAsk as PendingAsk,
+    PendingComposition as PendingComposition,
+    RewriteStep as RewriteStep,
 )
 from ._client_rewind_models import (
     IrreversibleEffectSummary as IrreversibleEffectSummary,
@@ -74,13 +75,11 @@ from ._client_run_models import (
     FollowupListReceipt as FollowupListReceipt,
     FollowupWithdrawReceipt as FollowupWithdrawReceipt,
     QueuedFollowup as QueuedFollowup,
-    ResumeRequest as ResumeRequest,
-    ResumeSpec as ResumeSpec,
     RootActionExtension as RootActionExtension,
     RunResult as RunResult,
     RunSpec as RunSpec,
 )
-from ._client_stream import StreamCancellation as StreamCancellation
+from .hooks import PolicyApprovalContext as PolicyApprovalContext
 from .services import BudgetExhaustion as BudgetExhaustion
 
 from .codec import (
@@ -99,6 +98,7 @@ from .codec import (
 from .commands import (
     Command as Command,
     command as command,
+    present as present,
     CommandCatalog as CommandCatalog,
     PluginCatalogEntry as PluginCatalogEntry,
     CommandDefinition as CommandDefinition,
@@ -131,6 +131,7 @@ from .hooks import (
     ContributionRole as ContributionRole,
     FactPage as FactPage,
     InvocationFinishedFact as InvocationFinishedFact,
+    FactObserver as FactObserver,
     ObservedFactKind as ObservedFactKind,
     PluginFact as PluginFact,
     RequestWindow as RequestWindow,
@@ -140,11 +141,14 @@ from .hooks import (
     RunStatus as RunStatus,
     RunTrigger as RunTrigger,
     StopCause as StopCause,
+    PostToolHook as PostToolHook,
     PostToolDecision as PostToolDecision,
+    PreToolHook as PreToolHook,
     PreToolDecision as PreToolDecision,
     ToolIntent as ToolIntent,
     ToolOutcome as ToolOutcome,
     ToolPolicyAllow as ToolPolicyAllow,
+    ToolPolicy as ToolPolicy,
     ToolPolicyAsk as ToolPolicyAsk,
     ToolPolicyDecision as ToolPolicyDecision,
     ToolPolicyDeny as ToolPolicyDeny,
@@ -423,6 +427,10 @@ from .views import (
     MediaViewData as MediaViewData,
     NoticeViewData as NoticeViewData,
     PluginView as PluginView,
+    ViewContent as ViewContent,
+    view_data_bytes as view_data_bytes,
+    PresentationData as PresentationData,
+    view as view,
     PluginViewDescriptor as PluginViewDescriptor,
     ViewCatalogEntry as ViewCatalogEntry,
     StatusViewData as StatusViewData,

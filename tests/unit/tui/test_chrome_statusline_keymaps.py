@@ -19,6 +19,7 @@ from voidcode.sdk._client_common import (
 )
 from voidcode.sdk._client_protocol import ClientCapabilities
 from voidcode.sdk.commands import CommandDescriptor
+from voidcode.sdk.views import UiViewData, ViewContent, describe_view
 from voidcode.tui.chrome import CHROME_PRESETS, resolve_chrome
 from voidcode.tui.formatting import resolve_keymaps
 from voidcode.tui.statusline import StatuslineSnapshot, render_statusline_row
@@ -112,19 +113,14 @@ def test_statusline_renders_custom_segments_plugin_views_and_narrow_fit() -> Non
             "tui": {
                 "theme": "tokyonight",
                 "style": "dense",
-                "statusline": {"segments": ["mode", "workspace", "model", "effort", "theme"], "separator": " │ "},
+                "statusline": {"segments": ["mode", "plugin:vcs.qualified", "workspace", "model", "effort", "theme"], "separator": " │ "},
             }
         }
     )
     chrome = resolve_chrome(cfg.tui)
     styles = Styles(ColorSystem.TRUECOLOR, theme=resolve_theme("tokyonight", themes_dir=Path("/nonexistent")))
-    status_view = ui.ui_view(
-        owner="vcs",
-        name="branch",
-        title="Branch",
-        root=ui.text("git:main"),
-        placement="statusline",
-    )
+    status_view = describe_view("vcs", "branch", ViewContent("Branch", UiViewData(ui.text("git:main")), placement="statusline"))
+    qualified = describe_view("vcs", "vcs.qualified", ViewContent("Qualified", UiViewData(ui.text("qual:yes")), placement="statusline"))
     snap = StatuslineSnapshot(
         chrome=chrome,
         upgrade=health,
@@ -138,7 +134,7 @@ def test_statusline_renders_custom_segments_plugin_views_and_narrow_fit() -> Non
         run_active=True,
         gate_open=False,
         shell_input=False,
-        live_views=(status_view,),
+        live_views=(status_view, qualified),
         custom_configured=True,
     )
     wide = _plain(render_statusline_row(snap, width=140, styles=styles))
@@ -147,6 +143,8 @@ def test_statusline_renders_custom_segments_plugin_views_and_narrow_fit() -> Non
     assert "openai/gpt-5.2" in wide
     assert "theme:tokyonight" in wide
     assert "git:main" in wide
+    assert wide.count("qual:yes") == 1
+    assert wide.index("qual:yes") < wide.index("/srv/project")
 
     narrow = _plain(render_statusline_row(snap, width=28, styles=styles))
     assert "openai/gpt-5.2" in narrow

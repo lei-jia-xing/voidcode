@@ -13,7 +13,7 @@ from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from tests.fixtures.tui_stubs import StubTerminal as _Terminal
 from tests.fixtures.tui_stubs import plain_rows as _plain
 from voidcode.capabilities.files.path_queries import PathCompletionEntry, PathCompletionResult
-from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_common import ClientError
 from voidcode.sdk.commands import CommandCatalog, CommandDescriptor, PrefixEntry
 from voidcode.sdk.services import QueryContractError, QueryUnavailable
 from voidcode.tui import catalog
@@ -225,7 +225,7 @@ def test_rpc_completion_error_codes_survive_as_typed_errors(monkeypatch: pytest.
     client = CoreRpcClient("http://127.0.0.1:1")
 
     def refuse(*_args: object, **_kwargs: object) -> None:
-        raise CoreClientError("refused", status_code=404, code=code)
+        raise ClientError("refused", status_code=404, code=code)
 
     monkeypatch.setattr(client, "_call", refuse)
     with pytest.raises(error_type):

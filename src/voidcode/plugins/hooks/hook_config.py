@@ -54,8 +54,8 @@ class _HooksConfig(BaseModel):
     post_tool: list[_Command] = Field(default_factory=list)
     post_tool_match: list[_Glob] = Field(default_factory=list)
     post_tool_rules: list[_Rule] = Field(default_factory=list)
-    session_start: list[_Command] = Field(default_factory=list)
-    session_end: list[_Command] = Field(default_factory=list)
+    run_start: list[_Command] = Field(default_factory=list)
+    run_end: list[_Command] = Field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,8 +72,8 @@ class RuntimeHooksConfig:
     timeout_seconds: float
     pre_tool_rules: tuple[HookToolRule, ...]
     post_tool_rules: tuple[HookToolRule, ...]
-    on_session_start: tuple[tuple[str, ...], ...]
-    on_session_end: tuple[tuple[str, ...], ...]
+    on_run_start: tuple[tuple[str, ...], ...]
+    on_run_end: tuple[tuple[str, ...], ...]
 
 
 def _rules(commands: list[list[str]], tools: list[str], rules: list[_Rule]) -> tuple[HookToolRule, ...]:
@@ -98,8 +98,8 @@ def parse_hooks_config(config: Mapping[str, object] | None) -> RuntimeHooksConfi
         timeout_seconds=parsed.timeout_seconds,
         pre_tool_rules=_rules(parsed.pre_tool, parsed.pre_tool_match, parsed.pre_tool_rules),
         post_tool_rules=_rules(parsed.post_tool, parsed.post_tool_match, parsed.post_tool_rules),
-        on_session_start=tuple(map(tuple, parsed.session_start)),
-        on_session_end=tuple(map(tuple, parsed.session_end)),
+        on_run_start=tuple(map(tuple, parsed.run_start)),
+        on_run_end=tuple(map(tuple, parsed.run_end)),
     )
 
 

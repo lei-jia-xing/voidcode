@@ -61,14 +61,20 @@ def test_sdk_exports_match_static_re_exports() -> None:
 def test_lazy_export_table_resolves_to_defining_submodules() -> None:
     """Every lazy-exported name lives in the submodule the table claims.
 
-    The sdk.client/sdk.ask facade modules are gone: the lazy table is the one
-    top-level surface, and each name resolves in its defining submodule (no
-    private helper leaks through a facade re-export).
+    The lazy table is the one top-level surface, and each name resolves in
+    its defining submodule. The async ownership facade lives outside the
+    contracts SDK; the synchronous transport protocol stays private.
     """
     from importlib import import_module
 
     sdk_root = Path(sdk.__file__).resolve().parent
     assert not (sdk_root / "client.py").exists()
+    assert "Client" not in sdk.__all__
+    assert "SessionTransport" not in sdk.__all__
+    assert "SessionClient" not in sdk.__all__
+    assert "StreamCancellation" not in sdk.__all__
+    assert "CoreClientError" not in sdk.__all__
+    assert "ResumeSpec" not in sdk.__all__
     assert not (sdk_root / "ask.py").exists()
     exports = vars(sdk)["_EXPORTS"]
     for name, module_name in exports.items():
@@ -93,6 +99,19 @@ assert "voidcode.sdk._client_protocol" not in sys.modules
 assert "voidcode.sdk.ui" not in sys.modules
 assert "pydantic" not in sys.modules
 assert "jsonschema" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", script], cwd=source, capture_output=True, timeout=10, check=True)
+
+
+def test_public_client_remote_construction_does_not_import_core_or_tui() -> None:
+    source = Path(__file__).resolve().parents[3] / "src"
+    script = """\
+import sys
+from voidcode.client import Client
+client = Client.remote("http://localhost:9999")
+assert "voidcode.bootstrap" not in sys.modules
+assert not any(name.startswith("voidcode.core.") for name in sys.modules)
+assert not any(name.startswith("voidcode.tui.") for name in sys.modules)
 """
     subprocess.run([sys.executable, "-c", script], cwd=source, capture_output=True, timeout=10, check=True)
 

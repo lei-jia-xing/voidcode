@@ -52,7 +52,7 @@ Digests are lowercase 64-character SHA-256 hex. Missing objects raise
 
 Plugins that need the complete value can use `read_artifact_bytes(services, sha256, max_bytes=...)` from `voidcode.sdk.services`. It assembles bytes in bounded pages and raises `ArtifactReadLimitExceeded` for the caller's size limit or `ArtifactReadStalled` for a page that stops advancing before EOF. Use the page service directly for previews and partial reads.
 
-The same read operation is public on `Core` and `SessionClient`; remote clients
+The same read operation is available on the core and through `await client.read_artifact(...)`; remote clients
 use authenticated `artifact.read` scoped to the workspace store. Its wire DTO
 contains `artifact`, `offset`, base64-encoded `data`, and `eof`. Clients decode
 the page back to bytes; arbitrary binary data never uses UTF-8 replacement.

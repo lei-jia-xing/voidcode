@@ -169,7 +169,6 @@ class PluginRuntimeState:
     _command_validators: dict[str, Validator | None]
     _command_prep_validators: dict[str, Validator | None]
     _view_names: tuple[str, ...]
-    _view_owners: dict[str, str]
     _observer_owners: dict[ObservedFactKind, tuple[str, ...]]
 
     @property

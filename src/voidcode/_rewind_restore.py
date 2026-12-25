@@ -5,7 +5,7 @@ snapshots plugin's restore command on the new session and auto-confirms it
 (the caller's explicit restore request is the consent). That sequence used to
 be hand-copied in the CLI and TUI operation layers with divergent revision
 sources and error mapping — clients knew about child-cut extraction and
-confirmation plumbing. Here it exists once, over the ``SessionClient``
+confirmation plumbing. Here it exists once, over the ``SessionTransport``
 surface both arms already implement; ``core_rewind_client`` adapts a direct
 ``Core`` (whose method names differ: ``rewind_session``/``confirm_action``)
 to that same surface for the CLI.
@@ -30,7 +30,7 @@ SNAPSHOTS_RESTORE_COMMAND = "snapshots.restore"
 
 
 class _RewindRestoreClient(Protocol):
-    """The ``SessionClient`` slice the choreography needs."""
+    """The ``SessionTransport`` slice the choreography needs."""
 
     def command_catalog(self) -> CommandCatalog: ...
 

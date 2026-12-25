@@ -20,9 +20,9 @@ from voidcode.config import dumps_toml
 from voidcode.core.artifacts import MAX_PAGE_BYTES, ArtifactStore
 from voidcode.sdk._client_common import (
     ArtifactPageWire,
-    CoreClientError,
+    ClientError,
 )
-from voidcode.sdk._client_protocol import SessionClient
+from voidcode.sdk._client_protocol import SessionTransport
 from voidcode.sdk._client_run_models import RunSpec
 from voidcode.sdk.provider import ImageAttachment
 from voidcode.sdk.services import ArtifactReference
@@ -42,7 +42,7 @@ def spill(state: Path, data: bytes, media_type: str) -> ArtifactReference:
 
 
 @pytest.fixture(params=["local", "remote"])
-def artifact_client(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[tuple[SessionClient, Path]]:
+def artifact_client(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[tuple[SessionTransport, Path]]:
     workspace, state = tmp_path / "workspace", tmp_path / "state"
     workspace.mkdir()
     (workspace / "voidcode.toml").write_text(dumps_toml({"schema_version": 1}), encoding="utf-8")
@@ -50,7 +50,7 @@ def artifact_client(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[
         yield client, state
 
 
-def test_actual_local_and_rpc_pages_preserve_binary_identity_and_past_eof(artifact_client: tuple[SessionClient, Path]) -> None:
+def test_actual_local_and_rpc_pages_preserve_binary_identity_and_past_eof(artifact_client: tuple[SessionTransport, Path]) -> None:
     client, state = artifact_client
     png = rgb_png()
     assert len(png) > MAX_PAGE_BYTES
@@ -70,7 +70,7 @@ def test_actual_local_and_rpc_pages_preserve_binary_identity_and_past_eof(artifa
     assert final.data == b"" and final.eof and final.artifact.bytes == 0
 
 
-def test_actual_local_and_rpc_distinguish_bad_request_from_missing(artifact_client: tuple[SessionClient, Path]) -> None:
+def test_actual_local_and_rpc_distinguish_bad_request_from_missing(artifact_client: tuple[SessionTransport, Path]) -> None:
     client, state = artifact_client
     reference = spill(state, b"binary\x00\xff", "application/octet-stream")
     for digest, kwargs in [
@@ -85,10 +85,10 @@ def test_actual_local_and_rpc_distinguish_bad_request_from_missing(artifact_clie
         (reference.sha256, {"limit": 1.5}),
         (reference.sha256, {"limit": MAX_PAGE_BYTES + 1}),
     ]:
-        with pytest.raises(CoreClientError) as refusal:
+        with pytest.raises(ClientError) as refusal:
             client.read_artifact(digest, **kwargs)  # ty: ignore[invalid-argument-type]  # deliberate invalid offset/limit for runtime refusal
         assert (refusal.value.status_code, refusal.value.code) == (400, "invalid_params")
-    with pytest.raises(CoreClientError) as missing:
+    with pytest.raises(ClientError) as missing:
         client.read_artifact("f" * 64)
     assert (missing.value.status_code, missing.value.code) == (404, "not_found")
     wire = ArtifactPageWire.from_page(client.read_artifact(reference.sha256))
@@ -107,7 +107,7 @@ def settle(app: CoreTuiApp, viewer: InteractiveArtifactViewer) -> None:
     assert viewer.loading_offset is None
 
 
-def test_real_client_tui_pages_keep_unicode_boundaries_and_never_preview_fallback(artifact_client: tuple[SessionClient, Path]) -> None:
+def test_real_client_tui_pages_keep_unicode_boundaries_and_never_preview_fallback(artifact_client: tuple[SessionTransport, Path]) -> None:
     client, state = artifact_client
     data = b"a" * 65535 + "🎯 complete later page\n".encode()
     reference = spill(state, data, "text/plain; charset=utf-8")

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Literal
 from voidcode.capabilities.providers.native.oauth_flows import get_flow
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
 from voidcode.config import CONFIG_FILE_NAME
-from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_common import ClientError
 from voidcode.sdk._client_protocol import ClientCapability
 from voidcode.sdk._client_run_models import RunSpec
 from voidcode.sdk.command_help import command_label, command_usage
@@ -21,7 +21,7 @@ from voidcode.sdk.commands import CommandDescriptor, SlashEntry
 from voidcode.sdk.json_values import own_json_object
 from voidcode.sdk.tools import ToolEffect
 from voidcode.sdk.views import ChoiceOption, ChoicesViewData
-from voidcode.tui.gates import approval_gate_from_payload
+from voidcode.tui.gates import ApprovalGate
 
 from . import catalog, events, operations
 from .attachments import PendingImage
@@ -130,13 +130,17 @@ class CommandCoordinator:
                     )
                 )
                 if status == "waiting" and res.pending_approval is not None:
-                    try:
-                        gate = approval_gate_from_payload(res.pending_approval, run_id=res.run_id, revision_id=res.revision_id)
-                    except ValueError as exc:
-                        app._streams.queue_notice(f"Approval receipt malformed: {exc}", tone="error", session_id=session_id, generation=generation)
-                    else:
-                        app.event_queue.put(events.RunWaitingEvent(gate=gate, session_id=session_id, generation=generation))
-            except CoreClientError as exc:
+                    pending = res.pending_approval
+                    gate = ApprovalGate(
+                        call=pending.call,
+                        request_id=pending.request_id,
+                        run_id=res.run_id,
+                        revision_id=res.revision_id,
+                        preview=pending.approval_preview,
+                        policy_context=pending.policy_context,
+                    )
+                    app.event_queue.put(events.RunWaitingEvent(gate=gate, session_id=session_id, generation=generation))
+            except ClientError as exc:
                 if exc.code == "upgrade_pending":
                     app.event_queue.put(events.RunRejectedEvent(prompt=prompt, images=attachments, session_id=session_id, generation=generation))
                     app._streams.upgrade_pending_notice("the prompt", session_id=session_id, generation=generation)

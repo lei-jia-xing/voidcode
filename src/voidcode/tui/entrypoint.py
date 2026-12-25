@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 from voidcode.config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName
-from voidcode.sdk._client_common import CoreClientError
+from voidcode.sdk._client_common import ClientError
 
 from .terminal_app import _DEFAULT_BANNER, CoreTuiApp
 
@@ -28,9 +28,9 @@ def run_tui(
     tui_config_dir: Path | None = None,
 ) -> int:
     """Launch the generic TUI connected to a running core."""
-    from voidcode.bootstrap import open_session_client
+    from voidcode._session_transport import open_session_transport
 
-    with open_session_client(server_url=server_url, token=token) as client:
+    with open_session_transport(server_url=server_url, token=token) as client:
         app = CoreTuiApp(
             client,
             session_id=session_id,
@@ -70,14 +70,14 @@ def run_embedded_tui(
     from types import FrameType
 
     from voidcode._paths import state_directory
-    from voidcode.bootstrap import open_session_client
+    from voidcode._session_transport import open_session_transport
     from voidcode.config_status import compare_workspace_config
     from voidcode.core.storage import DATABASE_FILENAME, inspect_database
     from voidcode.core.storage._database import read_workspace_revision
 
     workspace_path = Path(str(workspace))
     state_path = None if state_dir is None else Path(str(state_dir))
-    with open_session_client(workspace=workspace_path, state_dir=state_path) as client:
+    with open_session_transport(workspace=workspace_path, state_dir=state_path) as client:
         app = CoreTuiApp(
             client,
             session_id=session_id,
@@ -107,7 +107,7 @@ def run_embedded_tui(
             if active.state.session_id:
                 try:
                     client.cancel(active.state.session_id)
-                except CoreClientError, OSError, RuntimeError, ValueError:
+                except ClientError, OSError, RuntimeError, ValueError:
                     pass
 
         signals = tuple(sig for sig in (signal.SIGINT, signal.SIGTERM, getattr(signal, "SIGBREAK", None)) if sig is not None)

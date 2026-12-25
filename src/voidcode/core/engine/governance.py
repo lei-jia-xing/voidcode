@@ -14,6 +14,7 @@ import jsonschema
 from voidcode.sdk.services.common import SQLITE_INT_MAX
 
 from ...sdk._approval_patterns import matches_approval_policy_pattern
+from ...sdk._client_gate_models import RewriteStep
 from ...sdk._client_run_models import ApprovalPolicyRule
 from ...sdk.hooks import (
     RequestWindow,
@@ -49,7 +50,7 @@ from ...sdk.tools import (
 )
 from .._snapshot_contracts import ToolSnapshot
 from ..events import EventType
-from ..execution import HookTransform, RewriteStep, _Execution
+from ..execution import HookTransform, _Execution
 from ..plugins import CatalogSnapshot, EffectiveTool, LeaseContext
 from ..storage.store import EventDraft, SessionRecord, SqliteStore
 

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ..sdk._client_gate_models import RewriteStep
 from ..sdk.codec import decode_provider_result, decode_tool_call, encode_tool_call
 from ..sdk.hooks import PolicyApprovalContext, StopCause
 from ..sdk.json_values import json_wire_object
@@ -67,34 +68,6 @@ def wire_object(value: object, what: str) -> Mapping[str, object]:
     if not isinstance(value, Mapping):
         raise ValueError(f"{what} must be a JSON object")
     return json_wire_object(value)
-
-
-@dataclass(frozen=True, slots=True)
-class RewriteStep:
-    """One mutating gate's rewrite of a tool call, as recorded durably.
-
-    ``arguments`` are the arguments *after* this gate rewrote the call, so the full
-    chain original → step → … → effective is replayable from the intent event alone.
-    """
-
-    owner: str
-    arguments: Mapping[str, object]
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.owner, str) or not self.owner:
-            raise ValueError("rewrite step owner must be a non-empty string")
-        object.__setattr__(self, "arguments", wire_object(self.arguments, "rewrite step arguments"))
-
-    def as_payload(self) -> dict[str, object]:
-        return {"owner": self.owner, "arguments": json_wire_object(self.arguments)}
-
-    @staticmethod
-    def from_payload(payload: object) -> RewriteStep:
-        raw = wire_object(payload, "rewrite step")
-        owner = raw.get("owner")
-        if not isinstance(owner, str) or not owner:
-            raise ValueError("rewrite step owner must be a non-empty string")
-        return RewriteStep(owner=owner, arguments=wire_object(raw.get("arguments"), "rewrite step arguments"))
 
 
 @dataclass(frozen=True, slots=True)

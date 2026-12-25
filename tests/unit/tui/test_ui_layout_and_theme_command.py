@@ -14,7 +14,7 @@ from voidcode.sdk._client_protocol import (
     ClientCapability,
 )
 from voidcode.sdk.ui import UiViewData
-from voidcode.sdk.views import PluginViewDescriptor
+from voidcode.sdk.views import PluginViewDescriptor, ViewContent, describe_view
 from voidcode.tui.keys import Key
 from voidcode.tui.rendering import live_view_rows
 from voidcode.tui.styles import Styles
@@ -86,12 +86,10 @@ def test_interactive_ui_overlay_scrolls_and_dispatches_actions() -> None:
 
 
 def test_live_view_rows_renders_ui_and_skips_statusline_placement() -> None:
-    live_ui = ui.ui_view(
-        owner="build",
-        name="status",
-        title="Build",
-        root=ui.row(ui.badge("ok", highlight="success"), ui.progress(4, 5, label="Compile")),
-        live=True,
+    live_ui = describe_view(
+        "build",
+        "status",
+        ViewContent("Build", UiViewData(ui.row(ui.badge("ok", highlight="success"), ui.progress(4, 5, label="Compile"))), live=True),
     )
     status_only = PluginViewDescriptor(
         owner="vcs",

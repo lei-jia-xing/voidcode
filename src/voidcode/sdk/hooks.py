@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import ClassVar, Literal, TypeGuard
+from typing import TYPE_CHECKING, ClassVar, Literal, TypeGuard, get_args
 
 from .json_values import decode_payload, own_json_object
 from .provider import ProviderTokenUsage
@@ -21,6 +21,10 @@ from .tools import (
     ToolEffect,
     ToolOutput,
 )
+
+if TYPE_CHECKING:
+    from .invocation import ToolContext
+    from .services import PluginServices
 
 ObservedFactKind = Literal[
     "usage", "invocation_finished", "run_finished", "run_requested", "approval_requested", "child_spawned", "context_projected"
@@ -596,7 +600,7 @@ class PolicyApprovalContext:
 
 @dataclass(frozen=True, slots=True)
 class RunLifecycle:
-    """One lifecycle point of a governed run, offered to a session_start/session_end hook.
+    """One lifecycle point of a governed run, offered to a run_start/run_end hook.
 
     Lifecycle hooks are notifications with evidence: each invocation appends one durable
     ``core.hook_invoked`` event carrying the returned note, a bounded failure, or an
@@ -605,7 +609,7 @@ class RunLifecycle:
     return value is a note, never a decision. A failure is recorded and never changes what
     the run decided.
 
-    ``session_start`` fires once before the run's first provider dispatch. ``session_end``
+    ``run_start`` fires once before the run's first provider dispatch. ``run_end``
     fires with the run's terminal commit for ``completed``, ``failed``, and
     ``interrupted`` (user stop, owner cancel, limit reached, shutdown); ``error`` carries
     the failure or stop reason when one exists. The event's ``status`` mirrors this field.
@@ -623,3 +627,107 @@ class RunLifecycle:
             raise ValueError("lifecycle phase must be 'start' or 'end'")
         if not self.session_id or not self.run_id:
             raise ValueError("lifecycle point needs a session and a run identity")
+
+
+# Registrations own their handler and all selection/lease metadata together.
+# The runtime attaches owner identity; a plugin never declares its own authority.
+def _validated_tool_filter(
+    match: tuple[str, ...],
+    effects: tuple[ToolEffect, ...] | None,
+) -> tuple[tuple[str, ...], tuple[ToolEffect, ...] | None]:
+    if isinstance(match, str):
+        raise ValueError("hook match must list tool names or '*', not a string")
+    names = tuple(match)
+    if not names or any(not isinstance(name, str) or not name for name in names):
+        raise ValueError("hook match must list at least one non-empty tool name or '*'")
+    selected = None if effects is None else tuple(effects)
+    if selected is not None and (not selected or any(not isinstance(effect, ToolEffect) for effect in selected)):
+        raise ValueError("hook effects must be None or list at least one ToolEffect")
+    return names, selected
+
+
+@dataclass(frozen=True, slots=True)
+class PreToolHook:
+    """Gate matching tools before execution; a failure denies the call.
+
+    A non-mutating gate receives a read-only lease. A mutating gate may return a
+    ToolRewrite (the core re-governs it); it is skipped under read-only/plan.
+    Names are exact or the literal wildcard '*'; effects match any declared effect.
+    """
+
+    handler: Callable[[ToolIntent, ToolContext, PluginServices], PreToolDecision]
+    match: tuple[str, ...] = ("*",)
+    effects: tuple[ToolEffect, ...] | None = None
+    mutating: bool = False
+
+    def __post_init__(self) -> None:
+        if not callable(self.handler):
+            raise ValueError("PreToolHook.handler must be callable")
+        names, selected = _validated_tool_filter(self.match, self.effects)
+        object.__setattr__(self, "match", names)
+        object.__setattr__(self, "effects", selected)
+        if type(self.mutating) is not bool:
+            raise ValueError("PreToolHook.mutating must be a boolean")
+
+
+@dataclass(frozen=True, slots=True)
+class PostToolHook:
+    """Observe successful results before commit; return a note or output replacement.
+
+    A mutating hook is skipped under read-only/plan. Name/effect matching uses
+    the same selectors as PreToolHook.
+    """
+
+    handler: Callable[[ToolOutcome, ToolContext, PluginServices], PostToolDecision]
+    match: tuple[str, ...] = ("*",)
+    effects: tuple[ToolEffect, ...] | None = None
+    mutating: bool = False
+
+    def __post_init__(self) -> None:
+        if not callable(self.handler):
+            raise ValueError("PostToolHook.handler must be callable")
+        names, selected = _validated_tool_filter(self.match, self.effects)
+        object.__setattr__(self, "match", names)
+        object.__setattr__(self, "effects", selected)
+        if type(self.mutating) is not bool:
+            raise ValueError("PostToolHook.mutating must be a boolean")
+
+
+@dataclass(frozen=True, slots=True)
+class ToolPolicy:
+    """One generation-owned approval decision for matching tools.
+
+    Admission refuses a second policy. The handler can allow, deny or ask; core
+    schema, restrictive read-only stance and lease governance still apply.
+    """
+
+    handler: Callable[[ToolPolicyIntent, ToolContext, PluginServices], ToolPolicyDecision]
+    match: tuple[str, ...] = ("*",)
+    effects: tuple[ToolEffect, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if not callable(self.handler):
+            raise ValueError("ToolPolicy.handler must be callable")
+        names, selected = _validated_tool_filter(self.match, self.effects)
+        object.__setattr__(self, "match", names)
+        object.__setattr__(self, "effects", selected)
+
+
+@dataclass(frozen=True, slots=True)
+class FactObserver:
+    """Subscribe a handler to nonempty kinds of durable, typed core facts."""
+
+    handler: Callable[[PluginFact, ToolContext, PluginServices], None]
+    kinds: tuple[ObservedFactKind, ...]
+
+    def __post_init__(self) -> None:
+        if not callable(self.handler):
+            raise ValueError("FactObserver.handler must be callable")
+        kinds = tuple(self.kinds)
+        if not kinds:
+            raise ValueError("FactObserver must subscribe to at least one fact kind")
+        valid = get_args(ObservedFactKind)
+        for kind in kinds:
+            if kind not in valid:
+                raise ValueError(f"invalid observed fact kind: {kind!r}")
+        object.__setattr__(self, "kinds", kinds)

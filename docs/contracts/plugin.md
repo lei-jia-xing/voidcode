@@ -30,8 +30,8 @@ imports the current source under the recorded configuration, as always.
 
 The returned `Plugin` is the single truth about what the plugin registers:
 tools, session-scoped `tool_source`, commands, providers, views, queries,
-context, observer (plus `observed_facts`), lifecycle callbacks, pre/post-tool
-hooks (plus match lists), state schema, migration/deactivation transforms, and
+context, `FactObserver`, `run_start`/`run_end` lifecycle callbacks, grouped
+`PreToolHook`, `PostToolHook`, and `ToolPolicy` registrations, state schema, migration/deactivation transforms, and
 `close`.
 
 The runtime refuses duplicate or missing tool/command/provider names, reserved
@@ -225,10 +225,33 @@ Use `context.invoke` for a step that needs services. Wait for a nested tool with
 with the result for the parked tool. The eval plugin owns its cell and namespace
 format. MCP uses the same contract for elicitation.
 
+### Hook registrations and run lifecycle
+
+Hook selection and authority metadata belong to the handler registration, never a
+second `Plugin` field. `match` defaults to `("*",)` (exact tool names or the
+literal wildcard); `effects=None` admits every declared effect, or a nonempty
+tuple filters calls sharing any of those effects. A plugin registers at most one
+pre-hook, post-hook, tool policy, and fact observer. Core attaches the owner id.
+These constructors accept functions, closures, or bound methods without a
+separate extension class or mutable event registry.
+
+`Plugin(run_start=handler, run_end=handler)` registers per-run notifications,
+not session lifetime events. Each receives `(lifecycle, context, services)` and
+returns `str | None`, a durable note rather than a control decision. `run_start`
+occurs before the first provider dispatch; `run_end` is part of the terminal
+commit, including failures and interruptions. `RunLifecycle.phase` is `start` or
+`end`. A resumed run never executes a previously recorded phase again. The
+current catalog advertises `run_start` and `run_end`; the append-only journal's
+historical `core.hook_invoked.kind` values `session_start` and `session_end` are
+intentionally unchanged so existing receipts retain their deduplication identity.
+They are not SDK or configuration aliases.
+
 ### Tool interception: pre-tool rewrite and post-tool replacement
 
-`Plugin.pre_tool` decides whether a call may run: return `None` to allow, a string to
-deny with that reason, or — only when the gate is declared `pre_tool_mutating` —
+Declare `Plugin(pre_tool=PreToolHook(handler, match=("write",), effects=(ToolEffect.WRITE,)))`.
+The handler receives `(intent, context, services)` and decides whether a call may run:
+return `None` to allow, a string to deny with that reason, or — only when the
+registration declares `mutating=True` —
 `ToolRewrite(arguments)` to replace the call arguments (never the tool). Gates chain
 in registration order; later gates observe earlier rewrites (earlier gates are not
 re-asked after a later rewrite — a gate whose invariant a later rewrite could break
@@ -244,7 +267,8 @@ and any different result denies the call. A non-mutating gate returning a rewrit
 any gate failure, denies fail-closed. Mutating gates are skipped under read-only/plan
 (recorded as `core.hook_skipped`).
 
-`Plugin.post_tool` observes a successful result before it becomes durable. Returning a
+Declare `Plugin(post_tool=PostToolHook(handler, match=("read",)))` to observe a
+successful result before it becomes durable. The handler receives `(outcome, context, services)`. Returning a
 string appends a note; returning `ToolOutputReplacement(output)` replaces the output
 the model reads. Hooks chain: each observes the current output, including earlier
 replacements. The replacement type structurally cannot carry the tool body, `changes`,
@@ -269,13 +293,13 @@ continuation/wakeup messages are never transform inputs.
 
 ### Tool policy: replacing the approval decision
 
-A plugin may declare `Plugin.tool_policy(intent, context, services)` — the
+A plugin may declare `Plugin(tool_policy=ToolPolicy(handler, match=("write",)))` — the
 generation's single tool policy (admission refuses a second one). It receives a
 `ToolPolicyIntent` (effective call arguments, the admitted `ToolDefinition`, the
 tool's owner, the restrictive stance, and `phase` — `"initial"` or the
 post-approval `"resume"` re-ask) under a hook lease, and returns exactly one
 `ToolPolicyAllow`, `ToolPolicyDeny(reason)`, or `ToolPolicyAsk(question,
-preview=None)`. Match it with `tool_policy_match` / `tool_policy_effects` like a
+preview=None)`. The registration owns `match` and optional `effects` like a
 pre-tool gate. A failure or malformed return denies fail-closed.
 
 Order per call: schema validation and restrictive-stance denial (core) →
@@ -369,9 +393,9 @@ Conventions that keep state debuggable:
   Returning a mapping installs the transformed state on the derived fork
   (version `1`); returning `None` omits the state from the fork; omitting
   `prepare_fork` restores the pre-cut snapshot verbatim.
-- Observers declare `observed_facts` (`usage`, `invocation_finished`,
-  `run_finished`); the registration must provide an observer callback
-  exactly when that tuple is non-empty.
+- `Plugin(observer=FactObserver(handler, kinds=("invocation_finished",)))`
+  subscribes a handler and a nonempty tuple of typed fact kinds together.
+  See [Facts](facts.md) for the complete list and delivery contract.
 - Hook leases observe only (`get_state`, event reads, usage, budget,
   `tool_definition`, artifact reads): staging anything is refused loudly.
 
@@ -531,8 +555,9 @@ Run these in order; each step's failure names the layer at fault.
 1. **Factory smoke** — import the package and call
    `create_plugin({"providers": {}})` directly: leftover imports,
    definition errors, and strict parsers rejecting the reserved key all
-   surface here with no core. Observer/`observed_facts` wiring is
-   validated when the runtime loads the registration catalog.
+   surface here with no core. Hook registration shapes and subscriptions are
+   validated by their constructors; callback arity and duplicate policy
+   ownership are checked when the runtime loads the registration catalog.
 2. **Catalog** — `voidcode rpc catalog` (plus `--workspace`/`--state-dir` as
    needed). Admission failures print the exact refusal: missing source,
    factory error, unknown config key, reserved-name or cross-plugin
@@ -550,25 +575,25 @@ Run these in order; each step's failure names the layer at fault.
    (`tests/integration/test_tally_example.py` is the working template).
 5. **Views** — `voidcode rpc views <sid>` renders every contributed view under one
    captured revision; a failing view degrades to a `notice` naming the
-   view, never a missing payload. Plugin authors keep constructing
-   `PluginViewDescriptor(..., data={...})` with plain mappings; clients
-   decode with the strict `from_payload` constructors
+   view, never a missing payload. Register with `@view(name="status")`;
+   the handler receives `session_id, services` and returns typed
+   `ViewContent("Count", StatusViewData("Count", "2"), placement="statusline")`.
+   Core stamps owner and name from the admitted registration, including on a
+   render failure. A view selector is its owner-qualified name (an explicitly
+   qualified registration such as `goal.details` is not prefixed again). The same typed
+   data can be used for command presentations with `present(title, data)`.
+   Clients decode the wire with strict `from_payload` constructors
    (`NoticeViewData` … `StatusViewData`, `PluginViewDescriptor`,
    `ViewsSnapshot`, `CommandCatalog`, `CommandDescriptor`,
-   `ConfirmationRequest`) or `parse_view_data(view_type,
-   descriptor.data)`. Views style via an optional `style` object on the data
-   mapping — `{"highlight": "success", "foreground": "#22c55e",
-   "background": null}` (`highlight` optional, maps to the active client theme's
-   `HighlightGroup`; explicit `#RRGGBB` / ANSI-16 colors override the group, no
-   raw CSS/ANSI/markup); absent style renders the client's built-in default, and
-   `dataclasses.asdict(StatusViewData(label="Count", value="2",
-   style=ComponentStyle(foreground="#12ab34")))` is the supported author
-   pattern, as in the tally example (`style` is never a top-level
-   `PluginViewDescriptor` field). For composable declarative layouts, use
-   `voidcode.sdk.ui` (`ui_view`, `ui_presentation`, `col`, `row`, `panel`, `text`,
-   `span`, `badge`, `key_hint`, `progress`, `spinner`, `kv`, `bullets`, `table`,
-   `markdown`, `code`, `diff`, `when`), which compiles to bounded, JSON-safe
-   `view_type="ui"` (`UiViewData`) trees; `PluginViewDescriptor(placement="statusline")`
+   `ConfirmationRequest`) or `parse_view_data(view_type, descriptor.data)`.
+   Use an optional typed `ComponentStyle` on the data, e.g.
+   `StatusViewData("Count", "2", style=ComponentStyle(foreground="#12ab34"))`.
+   Highlight names map to the client's theme; explicit #RRGGBB / ANSI-16 colors
+   override the group; no raw CSS/ANSI/markup. For composable declarative layouts,
+   build `UiViewData(ui.col(...))` using `voidcode.sdk.ui` (`col`, `row`, `panel`,
+   `text`, `span`, `badge`, `key_hint`, `progress`, `spinner`, `kv`, `bullets`,
+   `table`, `markdown`, `code`, `diff`, `when`). The existing bounded,
+   JSON-safe presentation contract applies. `ViewContent(placement="statusline", ...)`
    targets the statusline. Dispatch semantics live in `choices_dispatch`,
    `validate_form_submission` (native numeric prefill accepted; typed strings validated strictly), and
    `is_read_only_load` (load runs only when the catalog command declares exactly the `read` effect).
@@ -586,15 +611,13 @@ Common refusals and their fixes:
 | `state copy failed <id> state_schema` | stored state vs declared schema | migrate or fix schema |
 | `downgrades are not supported` | candidate below stored version | ship a forward migration |
 | `hook leases cannot ...` | hook tried to stage/start work | move the write to a tool/command/observer |
-| `declares observed_facts but provides no observer` | metadata/callback mismatch | wire both or neither |
-| `invalid observed fact kind` | typo in `observed_facts` | use usage/invocation_finished/run_finished |
+| `FactObserver must subscribe to at least one fact kind` | empty observer subscription | supply a nonempty `kinds` tuple, or omit the observer |
+| `invalid observed fact kind` | typo in `FactObserver.kinds` | use a kind from the typed [facts contract](facts.md) |
 
 ### Interactive command results
 
-A successful `CommandResult` may include a `CommandPresentation(title, view_type,
-data)` using the same bounded, validated view data as plugin views. Use `choices`
-for selectable lists, `form` for editing, and `markdown`/`fields`/`status` for
-readable details. Keep `output` as the human receipt for CLI/history consumers.
+A successful `CommandResult` may include `presentation=present(title, data)` using the same bounded, typed view data as plugin views. Use `ChoicesViewData`
+for selectable lists, `FormViewData` for editing, and `MarkdownViewData`, `FieldsViewData`, or `StatusViewData` for readable details. The discriminator is derived from the payload type. `view_data_bytes(data)` reports canonical encoded size for paginated views. Keep `output` as the human receipt for CLI/history consumers.
 Presentations cannot carry confirmations: governed confirmation still uses
 `ConfirmationRequest` and its durable request id.
 

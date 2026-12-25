@@ -194,7 +194,7 @@ class StubTerminal(Terminal):
 
 
 class StubClient:
-    """Minimal SessionClient stub; subclasses override only the paths a test drives."""
+    """Minimal SessionTransport stub; subclasses override only the paths a test drives."""
 
     def model_missing_for(self, _session_id: str, /) -> bool | None:
         return None
@@ -258,7 +258,7 @@ class StubClient:
     def revoke_approval_policy(self, session_id: str, rule_id: str) -> bool:
         return False
 
-    # --- Remaining SessionClient surface -----------------------------------
+    # --- Remaining SessionTransport surface -----------------------------------
     # Undriven paths raise instead of inventing behavior, so a test that
     # reaches one fails loudly rather than silently passing on a fake answer.
 

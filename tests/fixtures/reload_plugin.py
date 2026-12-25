@@ -154,6 +154,7 @@ import time
 from pathlib import Path
 
 from voidcode.sdk.arguments import JsonArguments
+from voidcode.sdk.hooks import FactObserver, PostToolHook, PreToolHook
 from voidcode.sdk.commands import command, CommandResult, PrefixEntry, SlashEntry
 from voidcode.sdk.plugin import Plugin, StateSchema
 from voidcode.sdk.tools import tool, TextOutput, ToolEffect, ToolFailure, ToolSuccess
@@ -654,24 +655,15 @@ def create_plugin(config):
     commands = (overlay_command_entry,) if {overlay_command!r} else ()
     if {duplicate_prefix!r}:
         commands += (prefix_any_of_command, prefix_type_array_command)
-    post_tool = _post_tool if {post_tool_hook!r} else None
-    pre_tool = _pre_tool if {pre_tool_gate!r} else None
-    session_start = _session_start if {lifecycle_hooks!r} else None
-    session_end = _session_end if {lifecycle_hooks!r} else None
     return Plugin(
         tools=tuple(tools),
         commands=commands,
-        post_tool=post_tool,
-        post_tool_match={post_tool_match or (PROBE_TOOL,)!r} if {post_tool_hook!r} else ("*",),
-        post_tool_mutating=True if {post_tool_hook!r} else False,
-        pre_tool=pre_tool,
-        pre_tool_match={pre_tool_match or (PROBE_TOOL,)!r} if {pre_tool_gate!r} else ("*",),
-        pre_tool_mutating={pre_tool_mutating!r},
-        session_start=session_start,
-        session_end=session_end,
+        post_tool=PostToolHook(_post_tool, match={post_tool_match or (PROBE_TOOL,)!r}, mutating=True) if {post_tool_hook!r} else None,
+        pre_tool=PreToolHook(_pre_tool, match={pre_tool_match or (PROBE_TOOL,)!r}, mutating={pre_tool_mutating!r}) if {pre_tool_gate!r} else None,
+        run_start=_session_start if {lifecycle_hooks!r} else None,
+        run_end=_session_end if {lifecycle_hooks!r} else None,
         state=StateSchema(version={state_schema_version!r}, schema={state_schema!r}),
         prepare_deactivate=prepare_deactivate if {deactivation!r} != "none" else None,
-        observer=_observe if {observe!r} else None,
-        observed_facts=("invocation_finished",) if {observe!r} else (),
+        observer=FactObserver(_observe, kinds=("invocation_finished",)) if {observe!r} else None,
     )
 '''

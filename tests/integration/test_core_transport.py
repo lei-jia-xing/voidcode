@@ -31,7 +31,7 @@ _HELLO_ID = "hello-state"
 def _hello_plugin_source(root: Path, *, with_context: bool = False) -> None:
     """Third-party hello-state fixture: commands + view, optionally context + observer (frozen 2/3-arity API)."""
     root.mkdir(parents=True, exist_ok=True)
-    extra_imports = "from voidcode.sdk.hooks import ContextContribution, UsageFact\n" if with_context else ""
+    extra_imports = "from voidcode.sdk.hooks import ContextContribution, FactObserver, UsageFact\n" if with_context else ""
     extra_callbacks = (
         """
 
@@ -52,7 +52,7 @@ def hello_observer(fact, ctx, services):
         if with_context
         else ""
     )
-    factory_tail = ', context=hello_context, observer=hello_observer, observed_facts=("usage",)' if with_context else ""
+    factory_tail = ', context=hello_context, observer=FactObserver(hello_observer, kinds=("usage",))' if with_context else ""
     code = '''"""Ordinary third-party plugin: durable greeting with a gated action."""
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ from voidcode.sdk.commands import command
 from voidcode.sdk.commands import CommandResult
 from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.tools import ToolEffect
-from voidcode.sdk.views import PluginViewDescriptor
+from voidcode.sdk.views import StatusViewData, ViewContent, view
 
 
 @command(
@@ -122,23 +122,15 @@ def gated_command(args, *, invocation, services):
     return CommandResult(status="ok", output="Executed gated action")
 
 
-class HelloView:
-    name = "hello_view"
-
-    def render(self, session_id, services):
-        state, _ = services.get_state("session")
-        greeting = (state or {}).get("greeting", "default")
-        return PluginViewDescriptor(
-            owner="hello-state",
-            name="hello_view",
-            title="Hello View",
-            view_type="status",
-            data={"label": "greeting", "value": greeting},
-        )
+@view(name="hello_view")
+def hello_view(session_id, services):
+    state, _ = services.get_state("session")
+    greeting = (state or {}).get("greeting", "default")
+    return ViewContent("Hello View", StatusViewData("greeting", greeting))
 
 
 def create_plugin(config):
-    return Plugin(commands=(hello_set_command, hello_get_command, hello_detail_command, gated_command), views=(HelloView(),)FACTORY_TAIL)
+    return Plugin(commands=(hello_set_command, hello_get_command, hello_detail_command, gated_command), views=(hello_view,)FACTORY_TAIL)
 '''
     code = code.replace(
         "from voidcode.sdk.commands import CommandResult\n",
@@ -661,3 +653,76 @@ def test_http_api_cors_preflight_401_headers_and_not_found(tmp_path: Path) -> No
             assert json.loads(body)["code"] == "not_found"
             status, body = _request(base, "session.create", {"unknown_field": 1}, token=token)
             assert status == 400
+
+
+def test_view_failure_and_recovery_keep_the_registered_identity_over_both_transports(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    source = workspace / ".voidcode" / "plugins" / "flip"
+    source.mkdir(parents=True)
+    (source / "__init__.py").write_text(
+        """from voidcode.sdk import NoArguments, Plugin, ToolEffect, CommandResult, StatusViewData, ViewContent, command, view
+
+@command(name="flip.toggle", description="Toggle the test view", args=NoArguments, effects={ToolEffect.SESSION})
+def toggle(args, *, invocation, services):
+    state, version = services.get_state("session")
+    services.replace_state({"failed": not (state or {}).get("failed", False)}, expected_version=version, scope="session")
+    return CommandResult(status="ok")
+
+def render(session_id, services):
+    state, _ = services.get_state("session")
+    if (state or {}).get("failed", False):
+        raise ValueError("temporary fixture failure")
+    return ViewContent("Flip", StatusViewData("Flip", "ready"))
+
+def create_plugin(config):
+    return Plugin(commands=(toggle,), views=(view(name="status")(render), view(name="flip.qualified")(render)))
+""",
+        encoding="utf-8",
+    )
+    state = tmp_path / "state"
+
+    def assert_views(payload: dict[str, object], *, failed: bool, revision: str) -> None:
+        assert payload["revision_id"] == revision
+        views = [as_mapping(v) for v in as_sequence(payload["views"])]
+        contributed = {v["name"]: v for v in views if v["owner"] == "flip"}
+        assert contributed.keys() == {"status", "flip.qualified"}
+        from voidcode.sdk.views import PluginViewDescriptor
+
+        assert {PluginViewDescriptor.from_payload(v).qualified_name for v in contributed.values()} == {"flip.status", "flip.qualified"}
+        assert all(v["view_type"] == ("notice" if failed else "status") for v in contributed.values())
+        if failed:
+            assert all(as_mapping(v["data"])["level"] == "error" for v in contributed.values())
+
+    _cli(workspace, state, "session", "new", "--session", "flip-local")
+    revision = str(_cli(workspace, state, "rpc", "catalog")["revision_id"])
+    assert_views(_cli(workspace, state, "rpc", "views", "flip-local"), failed=False, revision=revision)
+    assert _cli(workspace, state, "rpc", "invoke", "flip-local", "flip.toggle")["status"] == "ok"
+    assert_views(_cli(workspace, state, "rpc", "views", "flip-local"), failed=True, revision=revision)
+    assert _cli(workspace, state, "rpc", "invoke", "flip-local", "flip.toggle")["status"] == "ok"
+    assert_views(_cli(workspace, state, "rpc", "views", "flip-local"), failed=False, revision=revision)
+
+    _cli(workspace, state, "session", "new", "--session", "flip-rpc")
+    token = "flip-test-token"
+    with _listening_http(workspace, state, token) as base:
+
+        def snapshot() -> dict[str, object]:
+            status, body = _request(base, "session.views", {"session_id": "flip-rpc"}, token=token)
+            assert status == 200, body.decode()
+            return as_mapping(json.loads(body))
+
+        def toggle_rpc() -> None:
+            status, body = _request(
+                base,
+                "command.invoke",
+                {"session_id": "flip-rpc", "name": "flip.toggle", "expected_revision": revision},
+                token=token,
+            )
+            assert status == 200, body.decode()
+            assert json.loads(body)["status"] == "ok"
+
+        assert_views(snapshot(), failed=False, revision=revision)
+        toggle_rpc()
+        assert_views(snapshot(), failed=True, revision=revision)
+        toggle_rpc()
+        assert_views(snapshot(), failed=False, revision=revision)

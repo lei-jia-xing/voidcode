@@ -786,11 +786,11 @@ class CommandRuntime:
                     v = snapshot.plugin_runtime.render_view(session_id, view_name, run_id=session.run_id or "")
                     views.append(v)
                 except Exception as exc:
-                    owner = snapshot.plugin_runtime.view_owner(view_name)
+                    name, owner = snapshot.plugin_runtime.view_identity(view_name)
                     views.append(
                         PluginViewDescriptor(
                             owner=owner,
-                            name=view_name,
+                            name=name,
                             title=f"{view_name} (error)",
                             view_type="notice",
                             data={"message": f"View {view_name} failed: {type(exc).__name__}", "level": "error"},

@@ -35,6 +35,7 @@ from voidcode.sdk._client_run_models import (
     FollowupListReceipt,
     FollowupWithdrawReceipt,
     RunResult,
+    RunSpec,
 )
 from voidcode.sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from voidcode.sdk.json_values import json_wire_object
@@ -153,13 +154,15 @@ METHODS: dict[str, RpcMethod] = {
     "session.run": RpcMethod(
         m.RunRequest,
         RunResult,
-        lambda c, p: c.run(
-            p.prompt,
-            session_id=p.session_id,
-            max_steps=p.max_steps,
-            root_action_budget=p.root_action_budget,
-            images=tuple(ImageAttachment.from_payload(image.model_dump(exclude_none=True)) for image in p.images),
-            interaction=p.interaction,
+        lambda c, p: c.run_existing(
+            p.session_id,
+            RunSpec(
+                p.prompt,
+                max_steps=p.max_steps,
+                root_action_budget=p.root_action_budget,
+                images=tuple(ImageAttachment.from_payload(image.model_dump(exclude_none=True)) for image in p.images),
+                interaction=p.interaction,
+            ),
         ).as_payload(),
     ),
     "session.resume": RpcMethod(

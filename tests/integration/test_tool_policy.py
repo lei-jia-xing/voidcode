@@ -95,12 +95,12 @@ def test_policy_ask_resume_reask_can_still_deny(tmp_path: Path) -> None:
 def _policy_only_plugin(root: Path) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     (root / "__init__.py").write_text(
-        "from voidcode.sdk.hooks import ToolPolicyAllow\n"
+        "from voidcode.sdk.hooks import ToolPolicy, ToolPolicyAllow\n"
         "from voidcode.sdk.plugin import Plugin\n"
         "def _rule(intent, context, services):\n"
         "    return ToolPolicyAllow()\n"
         "def create_plugin(config):\n"
-        "    return Plugin(tool_policy=_rule)\n",
+        "    return Plugin(tool_policy=ToolPolicy(_rule))\n",
         encoding="utf-8",
     )
     return root

@@ -24,6 +24,7 @@ from ._values import (
     EventDraft,
     FencedSubtree,
     ForkPreparedStateSpec,
+    SessionAlreadyExists,
     SessionRecord,
     SessionStatus,
     StagedStateUpdate,
@@ -80,18 +81,25 @@ class _SessionsMixin(_ConnectionStore):
         now = self._clock.now_ms()
         with self._lock:
             self._check_open()
-            cursor = self._connection.execute(
-                """
-                INSERT INTO sessions (
-                    session_id, workspace, status, active_revision_id, run_id, turn, created_at, updated_at, last_event_sequence,
-                    parent_session_id, root_session_id, depth, tool_allowlist_json
+            try:
+                cursor = self._connection.execute(
+                    """
+                    INSERT INTO sessions (
+                        session_id, workspace, status, active_revision_id, run_id, turn, created_at, updated_at, last_event_sequence,
+                        parent_session_id, root_session_id, depth, tool_allowlist_json
+                    )
+                    SELECT ?, ?, 'idle', w.active_revision_id, NULL, 0, ?, ?, 0, NULL, ?, 0, NULL
+                    FROM workspace_state w
+                    WHERE w.workspace = ? AND w.active_revision_id = ?
+                    """,
+                    (session_id, workspace, now, now, session_id, workspace, revision_id),
                 )
-                SELECT ?, ?, 'idle', w.active_revision_id, NULL, 0, ?, ?, 0, NULL, ?, 0, NULL
-                FROM workspace_state w
-                WHERE w.workspace = ? AND w.active_revision_id = ?
-                """,
-                (session_id, workspace, now, now, session_id, workspace, revision_id),
-            )
+            except sqlite3.IntegrityError as exc:
+                # This INSERT's sole unique key is session_id. Inspect the
+                # engine's constraint code, not a racy preflight or error text.
+                if exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+                    raise SessionAlreadyExists(f"session {session_id!r} already exists") from None
+                raise
             if cursor.rowcount == 0:
                 raise StoreConflict(f"workspace revision moved away from {revision_id!r}; retry against the current revision")
             return SessionRecord(

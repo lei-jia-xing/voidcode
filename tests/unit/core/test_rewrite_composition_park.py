@@ -8,10 +8,11 @@ from unittest.mock import Mock
 from voidcode.core.cancellation import Cancellation
 from voidcode.core.engine._tool_suspension import park_suspended_tool
 from voidcode.core.engine.tool_execution import ToolExecutionHost
-from voidcode.core.execution import RewriteStep, _Cursor, _Execution
+from voidcode.core.execution import _Cursor, _Execution
 from voidcode.core.plugins import EffectiveTool, ToolSuspension
 from voidcode.core.plugins._contracts import FrozenStaged
 from voidcode.core.storage.store import BackgroundAction, SessionRecord, SessionStatus
+from voidcode.sdk import RewriteStep
 from voidcode.sdk.codec import encode_tool_call
 from voidcode.sdk.foreground import CompositionDraft, SuspendComposition
 from voidcode.sdk.tools import ToolCall, ToolDefinition, ToolEffect

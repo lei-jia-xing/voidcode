@@ -146,7 +146,7 @@ def _runtime(services: ResourceReaderServices) -> str:
 
     lines.extend(("", f"## Views ({len(views)})", ""))
     if views:
-        lines.extend(f"- {entry.owner}.{entry.name}" for entry in views)
+        lines.extend(f"- {entry.qualified_name}" for entry in views)
     else:
         lines.append("- (none)")
 

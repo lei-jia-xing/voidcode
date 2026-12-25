@@ -250,7 +250,7 @@ def test_model_switch_rewrites_and_reloads_off_the_ui_thread(tmp_path: Path) -> 
 
 
 def test_model_switch_rolls_back_config_and_clears_status_on_reload_failure(tmp_path: Path) -> None:
-    from voidcode.sdk._client_common import CoreClientError
+    from voidcode.sdk._client_common import ClientError
 
     config_path = tmp_path / "voidcode.toml"
     original = 'schema_version = 1\n\n[model]\nmodel = "old/model"\n'
@@ -265,7 +265,7 @@ def test_model_switch_rolls_back_config_and_clears_status_on_reload_failure(tmp_
             expected_revision: str = "",
         ) -> CommandResult:
             self.calls.append((session_id, name, expected_revision))
-            raise CoreClientError("reload rejected", code="reload_failed")
+            raise ClientError("reload rejected", code="reload_failed")
 
     client = _FailingReloadClient()
     terminal = _StubTerminal()
@@ -300,7 +300,7 @@ def test_model_switch_removes_newly_created_config_on_reload_failure(tmp_path: P
 
 
 def test_upgrade_pending_invoke_decrements_commands_in_flight(tmp_path: Path) -> None:
-    from voidcode.sdk._client_common import CoreClientError
+    from voidcode.sdk._client_common import ClientError
 
     class _FencedClient(_FakeLocalClient):
         def invoke_command(
@@ -310,7 +310,7 @@ def test_upgrade_pending_invoke_decrements_commands_in_flight(tmp_path: Path) ->
             arguments: Mapping[str, object] | None = None,
             expected_revision: str = "",
         ) -> CommandResult:
-            raise CoreClientError("upgrade pending", code="upgrade_pending")
+            raise ClientError("upgrade pending", code="upgrade_pending")
 
     terminal = _StubTerminal()
     app = CoreTuiApp(_FencedClient(), session_id="s1", terminal=terminal, workspace_dir=tmp_path)

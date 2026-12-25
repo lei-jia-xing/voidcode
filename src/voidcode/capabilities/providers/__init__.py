@@ -38,7 +38,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     # Deferred: importing dispatch pulls every native wire + vendor SDK (~2.6s);
     # config-only callers (resolve_providers, catalog reads) must not pay it.
     from .dispatch import build_registered_providers, native_provider_inputs
-    from .panels import ModelView, ProviderFacts, ProvidersView, create_model_command, create_providers_command
+    from .panels import ProviderFacts, create_model_command, create_model_view, create_providers_command, create_providers_view
     from .retry import RetryingTurnProvider
 
     config = strict_plugin_config(config, "providers", keep_injected=("providers", "model_roles", "oauth_refresh"))
@@ -63,7 +63,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
             create_model_command(facts, registered),
         ),
         providers=providers,
-        views=(ProvidersView(facts), ModelView(facts)),
+        views=(create_providers_view(facts), create_model_view(facts)),
         queries=(MODEL_ROLES.bind(_query_model_role),),
         close=close,
     )
