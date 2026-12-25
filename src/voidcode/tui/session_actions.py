@@ -303,9 +303,9 @@ class SessionCoordinator:
         app = self._app
         app.state.thinking_expanded = expanded
         if expanded:
-            app.terminal.commit_rows([app.styles.fg("dim", "Reasoning expanded (future turns; /thinking to browse earlier blocks).")])
+            app.terminal.commit_rows([app.styles.fg("dim", "Reasoning expanded (live and future turns; /thinking to browse earlier blocks).")])
         else:
-            app.terminal.commit_rows([app.styles.fg("dim", "Reasoning collapsed to one line (future turns; /thinking to browse earlier blocks).")])
+            app.terminal.commit_rows([app.styles.fg("dim", "Reasoning collapsed (live and future turns; /thinking to browse earlier blocks).")])
 
     def toggle_thinking(self) -> None:
         self._set_thinking_expanded(not self._app.state.thinking_expanded)
@@ -345,7 +345,7 @@ class SessionCoordinator:
             for block in reversed(blocks)
         ]
         state_note = "expanded" if app.state.thinking_expanded else "collapsed"
-        content = f"_Inline mode: {state_note} (press Ctrl+T or run /thinking on|off to toggle future turns)._\n\n" + "\n\n---\n\n".join(sections)
+        content = f"_Inline mode: {state_note}. Close this view, then run /thinking on|off to change it._\n\n" + "\n\n---\n\n".join(sections)
         app.state.overlays.show(
             InteractiveMarkdown(
                 MarkdownViewData(content=content),
