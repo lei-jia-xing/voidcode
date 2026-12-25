@@ -312,3 +312,72 @@ def test_core_create_session_uses_shared_identifier_admission_before_any_row(tmp
                 core.run("not admitted", session_id=invalid_id)
         assert core.store.session_rows(str(workspace), limit=100) == ()
         assert core.create_session("valid-user_named%id").session_id == "valid-user_named%id"
+
+
+def test_parked_followup_rejects_foreign_workspace_before_any_queue_mutation(tmp_path: Path) -> None:
+    a, b, state = tmp_path / "a", tmp_path / "b", tmp_path / "state"
+    a.mkdir()
+    b.mkdir()
+    call = {
+        "id": "call-write",
+        "type": "function",
+        "function": {"name": "write", "arguments": json.dumps({"path": "probe.txt", "content": "local test only"})},
+    }
+    replies = [
+        openai_response(message={"role": "assistant", "content": None, "tool_calls": [call]}, finish="tool_calls"),
+        openai_response(message={"role": "assistant", "content": "RESUMED-OK"}, finish="stop"),
+    ]
+    with loopback_server(replies) as server:
+        for workspace in (a, b):
+            (workspace / "voidcode.toml").write_text(
+                dumps_toml(
+                    {
+                        "plugins": bundled_plugin_config("providers", "files"),
+                        "policy": {"approval_mode": "ask"},
+                        "model": {"model": "endpoint/test-model"},
+                        "providers": {"endpoint": {"api_key": "loopback-only", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
+                    }
+                )
+            )
+
+        def cli_process(workspace: Path, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-m", "voidcode", "-C", str(workspace), "--state-dir", str(state), *args],
+                input="",
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+
+        parked = cli_process(a, "--json", "run", "initial A", "--session", "parked")
+        assert parked.returncode == 2, (parked.stdout, parked.stderr)
+        pending = json.loads(parked.stdout)["pending_approval"]
+        with SqliteStore(state / "voidcode.db") as store:
+            before = store.session_row("parked")
+            events = store.events("parked")
+            assert before.status == "waiting" and not store.pending_followups("parked")
+        for options in (("--text", "run"), ("--json", "run"), ("--json", "run", "--stream-jsonl")):
+            rejected = cli_process(b, *options, "foreign B", "--session", "parked")
+            assert rejected.returncode != 0 and "workspace" in rejected.stdout + rejected.stderr
+            with SqliteStore(state / "voidcode.db") as store:
+                assert store.session_row("parked") == before
+                assert store.events("parked") == events
+                assert not store.pending_followups("parked")
+        assert len(server.requests) == 1
+        assert not (a / "probe.txt").exists() and not (b / "probe.txt").exists()
+        queued = cli_process(a, "--json", "run", "same workspace A", "--session", "parked")
+        assert queued.returncode == 0 and json.loads(queued.stdout)["status"] == "queued"
+        with SqliteStore(state / "voidcode.db") as store:
+            assert [item.prompt for item in store.pending_followups("parked")] == ["same workspace A"]
+        resumed = cli_process(a, "--json", "resume", "parked", "--approval-request-id", pending["request_id"], "--decision", "deny")
+        assert resumed.returncode == 0, (resumed.stdout, resumed.stderr)
+        assert json.loads(resumed.stdout)["output"] == "RESUMED-OK"
+        assert not (a / "probe.txt").exists() and not (b / "probe.txt").exists()
+        with SqliteStore(state / "voidcode.db") as store:
+            assert not store.pending_followups("parked")
+        # The existing resume path consumes the valid pending follow-up into its next model context.
+        assert len(server.requests) == 2
+        assert all("foreign B" not in json.dumps(request) for request in server.requests)
+        messages = server.requests[-1]["messages"]
+        assert isinstance(messages, list)
+        assert [message["content"] for message in messages if message["role"] == "user"].count("same workspace A") == 1
