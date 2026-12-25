@@ -201,7 +201,8 @@ def _check_state(workspace: Path, state_dir: Path) -> Iterator[dict[str, object]
     )
     if revision is not None and payload is not None:
         active = compare_workspace_config(workspace, revision, payload)
-        yield _check_entry("active_config", "ok" if active.state == "current" else "warn", active.summary, hint=active.hint)
+        status: DoctorStatus = "ok" if active.state == "current" else "error" if active.state == "unavailable" else "warn"
+        yield _check_entry("active_config", status, active.summary, hint=active.hint)
 
 
 def _check_plugins(workspace: Path, cfg: Config | None) -> dict[str, object]:

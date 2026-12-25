@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,7 +14,7 @@ from .config import CONFIG_FILE_NAME, load_config
 
 @dataclass(frozen=True, slots=True)
 class ConfigStatus:
-    state: Literal["current", "pending", "invalid"]
+    state: Literal["current", "pending", "invalid", "unavailable"]
     summary: str
     hint: str | None = None
 
@@ -21,6 +22,13 @@ class ConfigStatus:
 def compare_workspace_config(
     workspace: Path, revision: str, payload: Mapping[str, object], *, approval_mode: ApprovalMode | None = None, bare: bool = False
 ) -> ConfigStatus:
+    recorded_digest = payload.get("private_config_sha256")
+    if not isinstance(recorded_digest, str) or re.fullmatch(r"[0-9a-f]{64}", recorded_digest) is None:
+        return ConfigStatus(
+            "unavailable",
+            f"Recorded revision {revision} lacks a valid configuration fingerprint; active configuration cannot be compared.",
+            "Restore the recorded state from backup or start with a fresh --state-dir.",
+        )
     model_section = payload.get("model")
     model = model_section.get("model") if isinstance(model_section, Mapping) else None
     active = f"Active revision {revision}: model={model or '(unset)'!r}"
@@ -33,7 +41,7 @@ def compare_workspace_config(
             f"{active}; the workspace configuration could not be prepared for reload.",
             f"Run voidcode doctor and check {CONFIG_FILE_NAME}. New turns still use the active revision.",
         )
-    if candidate_digest == payload.get("private_config_sha256"):
+    if candidate_digest == recorded_digest:
         return ConfigStatus("current", f"{active}; workspace configuration matches.")
     return ConfigStatus(
         "pending",
