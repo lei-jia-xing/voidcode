@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Final, Literal
 
 from .composer_text import _display_width, _wrap_display_line
 from .formatting import pad_visible_row
-from .term import clamp_row, escape_terminal_controls, visible_width
+from .term import clamp_row, crop_row_right, escape_terminal_controls, visible_width
 
 if TYPE_CHECKING:
     from .composer import Composer
@@ -223,10 +223,18 @@ class ComposerRendering:
         start = max(0, self._completion_index - candidate_limit + 1)
         end = min(len(self._completion), start + candidate_limit)
         visible = self._completion[start:end]
-        labels = [escape_terminal_controls(candidate + (" ›" if candidate in self.completion_groups else "")) for candidate in visible]
-        col_width = min(max(12, self._width // 2), max((visible_width(label) for label in labels), default=12))
         rail_glyph = self._styles.symbol("rail") or "▎"
         cursor_glyph = self._styles.symbol("nav.cursor") or "❯"
+        label_width = self._width - max(4, visible_width(rail_glyph) + visible_width(cursor_glyph) + 2)
+        labels: list[str] = []
+        for candidate in visible:
+            label = escape_terminal_controls(candidate + (" ›" if candidate in self.completion_groups else ""))
+            if candidate in self.completion_path_candidates and 0 < label_width < visible_width(label):
+                # Long common directory prefixes must not hide the basename.
+                # Only the presentation changes; acceptance keeps the raw key.
+                label = "…" + crop_row_right(label, label_width - 1)
+            labels.append(label)
+        col_width = min(max(12, self._width // 2), max((visible_width(label) for label in labels), default=12))
         use_bg = self._styles.surfaces == "tinted"
         for offset, candidate in enumerate(visible):
             index = start + offset

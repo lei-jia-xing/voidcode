@@ -497,6 +497,7 @@ class CompletionController:
         descriptions: dict[str, str] = {}
         replacements: dict[str, str] = {}
         groups: set[str] = set()
+        path_candidates: set[str] = set()
         for entry in result.entries:
             if isinstance(entry, events.SessionCompletionEntry):
                 descriptions[entry.session_id] = entry.detail
@@ -513,6 +514,7 @@ class CompletionController:
             else:
                 replacement = entry.path if entry.kind == "directory" else f"{entry.path} "
             descriptions[entry.path] = entry.kind
+            path_candidates.add(entry.path)
             replacements[entry.path] = replacement
         if (
             active.shell_token is None
@@ -527,7 +529,7 @@ class CompletionController:
                 groups.add(root_uri)
         self._composer.completion_descriptions = descriptions
         self._composer.completion_groups = groups
-        self._composer.set_completion(tuple(replacements), target_range=active.target_range)
+        self._composer.set_completion(tuple(replacements), target_range=active.target_range, path_candidates=path_candidates)
         self._replacements = replacements
 
     def _clear_popup(self) -> None:
