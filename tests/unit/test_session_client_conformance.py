@@ -205,6 +205,46 @@ def write_approval_client(request: pytest.FixtureRequest, tmp_path: Path) -> Ite
             yield client
 
 
+def test_session_references_are_safe_on_both_client_arms(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
+    _, client, workspace, state = arm_client
+    first = client.create_session("common-aaaaaaaa")
+    second = client.create_session("common-bbbbbbbb")
+    wildcard = client.create_session("literal%value")
+    client.create_session("literalXvalue")
+    assert client.resolve_session("common-a").session_id == first.session_id
+    assert client.resolve_session("literal%").session_id == wildcard.session_id
+    with pytest.raises(
+        CoreClientError,
+        match=r"ambiguous session prefix.*common-aaaaaaaa.*common-bbbbbbbb|ambiguous session prefix.*common-bbbbbbbb.*common-aaaaaaaa",
+    ):
+        client.resolve_session("common-")
+    assert client.resolve_session("latest").session_id == "literalXvalue"
+    client.set_session_archived("literalXvalue", archived=True)
+    assert client.resolve_session("latest", include_archived=False).session_id == wildcard.session_id
+    assert client.resolve_session("literalXvalue", include_archived=False).archived_at is not None
+    client.set_session_archived(second.session_id, archived=True)
+    assert client.resolve_session("common-", include_archived=False).session_id == first.session_id
+    with pytest.raises(CoreClientError, match="ambiguous session prefix"):
+        client.resolve_session("common-", include_archived=True)
+    assert client.resolve_session("common-b", include_archived=True).session_id == second.session_id
+    with pytest.raises(CoreClientError, match="unknown session"):
+        client.resolve_session("unavailable")
+    with SqliteStore(state / "voidcode.db") as store:
+        revision = store.workspace_current(str(workspace))
+        assert revision is not None
+        foreign = str(workspace.parent / "foreign")
+        store.record_workspace_revision(foreign, revision)
+        store.create_session("common-foreign", foreign, revision)
+    with pytest.raises(CoreClientError, match="belongs to another workspace"):
+        client.resolve_session("common-foreign")
+    with pytest.raises(CoreClientError, match="unknown session"):
+        client.resolve_session("common-f")
+    local_longer = client.create_session("common-foreign-extra")
+    with pytest.raises(CoreClientError, match="belongs to another workspace"):
+        client.resolve_session("common-foreign")
+    assert client.resolve_session("common-foreign-e").session_id == local_longer.session_id
+
+
 def test_reversible_archive_on_both_client_arms(arm_client: tuple[str, SessionClient, Path, Path]) -> None:
     _, client, _, _ = arm_client
     session = client.create_session("branch")

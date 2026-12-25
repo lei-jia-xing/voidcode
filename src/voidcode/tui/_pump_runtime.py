@@ -44,6 +44,7 @@ from .gates import ApprovalRequested, ConfirmationGate, ConfirmationRequested, G
 from .input_catalog import _TUI_CONTROLS
 from .stream_handlers import handle_stream_event
 from .views import (
+    InteractiveAsk,
     InteractiveChoices,
     InteractiveConfirmation,
     InteractiveForm,
@@ -316,6 +317,15 @@ def _handle_gate_accepted(app: CoreTuiApp, frame: GateAcceptedEvent, _rows: list
 
 
 def _handle_decision_done(app: CoreTuiApp, frame: DecisionDoneEvent, _rows: list[str]) -> None:
+    if frame.request_id in app.state.in_flight and frame.submitted_status_line is not None and app.status_line == frame.submitted_status_line:
+        approval = app.state.overlays.approval
+        active = app.active_overlay
+        if (approval is not None and approval.request_id == frame.request_id) or (
+            isinstance(active, (InteractiveAsk, InteractiveConfirmation)) and active.request_id == frame.request_id
+        ):
+            # The error notice already explains the rejection. Do not leave a
+            # fake pending-operation indicator or clear a newer gate's status.
+            app.status_line = ""
     app.state.in_flight.discard(frame.request_id)
 
 

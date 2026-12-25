@@ -22,6 +22,18 @@ class DraftSnapshot:
     blocks: tuple[tuple[int, int, bool], ...]
 
 
+@dataclass(frozen=True, slots=True)
+class ComposerSessionDraft:
+    """Session-owned editor state, including recoverable drafts and edit boundaries."""
+
+    current: DraftSnapshot
+    cleared: DraftSnapshot | None
+    undo: tuple[DraftSnapshot, ...]
+    redo: tuple[DraftSnapshot, ...]
+    history_draft: DraftSnapshot | None
+    history_index: int | None
+
+
 class EditHistory:
     """Bound retained text as well as depth, keeping the most recent edit recoverable."""
 
@@ -63,6 +75,31 @@ class ComposerHistory:
         if source:
             edits.push(target, self._snapshot())
             self._restore_draft(source.pop())
+
+    def session_draft(self: Composer) -> ComposerSessionDraft | None:
+        if not self.has_recoverable_draft and self._history_draft is None:
+            return None
+        return ComposerSessionDraft(
+            self._snapshot(),
+            self._cleared_draft,
+            tuple(self._edits.undo),
+            tuple(self._edits.redo),
+            self._history_draft,
+            self._history_index,
+        )
+
+    def restore_session_draft(self: Composer, state: ComposerSessionDraft | None) -> None:
+        self.clear()
+        if state is None:
+            return
+        self._restore_draft(state.current)
+        self._cleared_draft = state.cleared
+        self._edits.undo = list(state.undo)
+        self._edits.redo = list(state.redo)
+        index = state.history_index
+        if index is not None and 0 <= index < len(self._history) and self._history[index] == state.current.text:
+            self._history_index = index
+            self._history_draft = state.history_draft
 
     def reset_local_recovery(self: Composer) -> None:
         self._edits = EditHistory()

@@ -13,7 +13,8 @@ from voidcode.sdk.commands import PluginCatalogEntry
 from voidcode.sdk.views import PluginViewDescriptor
 
 from . import events
-from .attachments import PendingAttachments
+from .attachments import PendingAttachments, PendingImage
+from .composer_history import ComposerSessionDraft
 from .formatting import StatusLineKind
 from .gates import GateState
 from .overlays import OverlayStack
@@ -183,6 +184,13 @@ class WorkingState:
     last_committed_kind: Literal["none", "compact_tool", "tool_card", "other"] = "none"
 
 
+@dataclass(frozen=True, slots=True)
+class SessionDraft:
+    composer: ComposerSessionDraft | None
+    images: tuple[PendingImage, ...]
+    attachment_path: str | None
+
+
 @dataclass(slots=True)
 class TuiState:
     """Centralized explicit application state shared cleanly across TUI controllers."""
@@ -222,5 +230,6 @@ class TuiState:
     suppressed_reload_revision: str | None = None
     session_cursors: dict[str, int] = field(default_factory=dict)
     session_histories: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    session_drafts: dict[str, SessionDraft] = field(default_factory=dict)
     welcomed_sessions: set[str] = field(default_factory=set)
     in_flight: set[str] = field(default_factory=set)
