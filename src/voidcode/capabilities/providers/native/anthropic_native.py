@@ -408,7 +408,7 @@ class AnthropicMessagesProvider:
             return
         try:
             payload = self._payload(request, stream=True)
-            raw_stream = open_event_stream(self._transport(), payload, timeout_seconds=self._timeout())
+            transport = self._transport()
             latest_usage: ProviderTokenUsage | None = None
             metadata: dict[str, object] = {}
             accumulators: dict[int, _ToolAccumulator] = {}
@@ -419,7 +419,7 @@ class AnthropicMessagesProvider:
             message_stopped = False
             emitted_output = False
             for raw_chunk in iter_stream_with_timeout(
-                raw_stream,
+                lambda: open_event_stream(transport, payload, timeout_seconds=self._timeout()),
                 timeout_seconds=self._timeout(),
                 provider_name=provider_name,
                 model_name=model_name,
