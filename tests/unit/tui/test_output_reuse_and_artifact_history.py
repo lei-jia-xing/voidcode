@@ -18,7 +18,7 @@ from voidcode.sdk._client_protocol import (
 )
 from voidcode.sdk.provider import ProviderMessage, ProviderTurnResult
 from voidcode.sdk.services import ArtifactPage, ArtifactReference
-from voidcode.sdk.tools import EmptyOutput, OpaqueToolBody, OutputBounds, TextOutput, ToolCall, ToolFailure, ToolSuccess
+from voidcode.sdk.tools import Change, EmptyOutput, OpaqueToolBody, OutputBounds, TextOutput, ToolCall, ToolFailure, ToolSuccess
 from voidcode.sdk.transcript import TranscriptEntry, TranscriptPage, TranscriptRun, TranscriptTool, decode_transcript_entry
 from voidcode.tui.artifact_viewer import InteractiveArtifactViewer
 from voidcode.tui.keys import Key
@@ -133,6 +133,22 @@ def test_extract_fenced_blocks_diffs_and_newest_first_order() -> None:
     assert snippets[1].text == "echo ok"
     assert "src/app.py (+1 -1)" in snippets[3].label
     assert "+new" in snippets[3].text
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_copy_and_export_preserve_failure_not_requested_edit(interrupted: bool) -> None:
+    error = "Exact oldString was not found in the current file text."
+    changes = (Change("already-written.txt"), Change("scratch.txt", scratch=True)) if interrupted else ()
+    result = ToolFailure("edit", error=error, output=TextOutput(text=error), changes=changes)
+    tool = TranscriptTool(ToolCall("edit", {"path": "input.txt", "oldString": "missing", "newString": "phantom"}), result, interrupted, 1, False)
+    entries = (TranscriptEntry(1, "r", "rev", "core", tool),)
+    (snippet,) = extract_copy_snippets(entries)
+    assert snippet.kind == "tool"
+    for text in (snippet.text, export_transcript_markdown("s", entries)):
+        assert text.count(error) == 1
+        assert "phantom" not in text
+        assert ("Committed changes: update already-written.txt" in text) == interrupted
+        assert "scratch.txt" not in text
 
 
 def test_copy_picker_filters_previews_copies_osc52_and_reports_oversized(monkeypatch: pytest.MonkeyPatch) -> None:
