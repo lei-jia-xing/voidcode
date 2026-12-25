@@ -111,7 +111,7 @@ An initial instruction runs once when the interactive session is ready. If setup
 | `voidcode session show <session_id>` / `export <session_id>` | Inspect or export (`md`/`jsonl`) durable session state directly from SQLite, even when configuration is broken (`latest` / prefix lookup supported). |
 | `voidcode session archive` / `unarchive` / `prune-plan` / `prune` | Archive or restore a branch, inspect prune blockers, or permanently remove an unreferenced archived branch offline (`--confirm`). |
 | `voidcode session usage` / `trace` / `rewind` | Report session token/cost usage, execution trace spans, or preview/fork a causal `/rewind` branch (`--plan`, `--carry-summary`, `--restore-files`). |
-| `voidcode state usage` / `compact` / `gc` / `adopt` | Inspect state-dir sizes, compact SQLite pages offline, preview/reclaim unreachable artifacts and expired process spools (`--confirm`), or adopt the current configuration generation. |
+| `voidcode state usage` / `compact` / `gc` / `adopt` | Inspect state-dir sizes, compact SQLite pages offline, preview/reclaim orphan scratch directories, unreachable artifacts and expired process spools (`--confirm`), or adopt the current configuration generation. |
 | `voidcode rpc <catalog\|invoke\|confirm\|views\|drain\|answer-ask\|cancel-ask\|approval-policies>` | Inspect the admitted catalog, invoke commands, resolve confirmations/asks, render views, drain continuations, or inspect session approval policies. |
 | `voidcode serve` | Start the loopback WebSocket/HTTP RPC server (`--host`, `--port`, `--bearer-token`). |
 | `voidcode doctor [--plugins]` | Diagnose workspace configuration, state, credentials and sandbox availability offline. Add `--plugins` to check enabled plugin dependencies. |
