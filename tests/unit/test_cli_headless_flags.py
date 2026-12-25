@@ -387,6 +387,9 @@ def test_invalid_run_cannot_admit_approval_override_before_validation(tmp_path: 
             (["--json", "run", "--max-steps", "0", "probe"], "", "max_steps"),
             (["--text", "run", "--root-action-budget", "-1", "probe"], "", "root_action_budget"),
             (["run", "--stream-jsonl", "--root-action-budget", str(2**63), "probe"], "", "root_action_budget"),
+            (["--json", "run", "--session", "invalid/session", "probe"], "", "String should match pattern"),
+            (["--text", "run", "--session", "", "probe"], "", "String should have at least 1 character"),
+            (["run", "--stream-jsonl", "--session", "x" * 129, "probe"], "", "String should have at most 128 characters"),
             (["--json", "run", "   "], "", "prompt must be nonempty"),
             (["run", "--stream-jsonl", "-"], "中" * 22000, "prompt must be within"),
         ]
@@ -415,8 +418,21 @@ def test_invalid_run_cannot_admit_approval_override_before_validation(tmp_path: 
 
         # A valid explicit override in another fresh state retains its existing
         # behavior: the write executes once and the model observes the result.
-        yolo = run(yolo_workspace, yolo_state, "--json", "run", "--approval-mode", "yolo", "--max-steps", "4", "write local proof")
+        yolo = run(
+            yolo_workspace,
+            yolo_state,
+            "--json",
+            "run",
+            "--approval-mode",
+            "yolo",
+            "--max-steps",
+            "4",
+            "--session",
+            "valid_user%id",
+            "write local proof",
+        )
         assert yolo.returncode == 0, (yolo.stdout, yolo.stderr)
-        assert json.loads(yolo.stdout)["status"] == "completed"
+        result = json.loads(yolo.stdout)
+        assert result["status"] == "completed" and result["session_id"] == "valid_user%id"
         assert (yolo_workspace / "proof.txt").read_text(encoding="utf-8") == "loopback only\n"
         assert len(server.requests) == 3
