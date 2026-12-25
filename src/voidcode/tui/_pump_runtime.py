@@ -163,6 +163,7 @@ def _handle_reconciled(app: CoreTuiApp, frame: ReconciledEvent, rows: list[str])
         rows.extend(prefixed_rows("Warning: reconnect refresh:", detail, app.styles, slot="warning"))
     app._refresh_followups()
     app._refresh_live_views()
+    app._runtime.maybe_submit_initial_prompt(frame)
 
 
 def _handle_notice(app: CoreTuiApp, frame: NoticeEvent, rows: list[str]) -> None:
