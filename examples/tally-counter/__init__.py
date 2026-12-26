@@ -9,54 +9,36 @@ goes through optimistic ``get_state``/``replace_state`` versioning.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
 from typing import cast
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.commands import CommandInvocation, CommandResult, command
 from voidcode.sdk.icons import Icon
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.services import PluginServices
+from voidcode.sdk.state import ModelState
 from voidcode.sdk.tools import TextOutput, ToolEffect, ToolFailure, ToolResult, ToolSuccess, tool
 from voidcode.sdk.views import ComponentStyle, StatusViewData, ViewContent, view
 
 SCHEMA_VERSION = 1
-_STATE_KEYS: frozenset[str] = frozenset({"schema_version", "total", "updates"})
 
 
-@dataclass(frozen=True, slots=True)
-class TallyState:
-    total: int = 0
-    updates: int = 0
+class TallyState(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
-    @classmethod
-    def from_payload(cls, raw: Mapping[str, object] | None) -> TallyState:
-        if raw is None:
-            return cls()
-        unknown = sorted(str(key) for key in raw if key not in _STATE_KEYS)
-        if unknown:
-            raise ValueError(f"tally state field {unknown[0]!r} is not supported")
-        missing = sorted(_STATE_KEYS - raw.keys())
-        if missing:
-            raise ValueError("tally state is missing field(s): " + ", ".join(missing))
-        if raw["schema_version"] != SCHEMA_VERSION:
-            raise ValueError(f"tally state schema_version must be {SCHEMA_VERSION}, got {raw['schema_version']!r}")
-        total = raw["total"]
-        if not isinstance(total, int) or isinstance(total, bool):
-            raise ValueError("tally state field 'total' must be an integer")
-        updates = raw["updates"]
-        if not isinstance(updates, int) or isinstance(updates, bool) or updates < 0:
-            raise ValueError("tally state field 'updates' must be a non-negative integer")
-        return cls(total=total, updates=updates)
-
-    def to_payload(self) -> dict[str, object]:
-        return {"schema_version": SCHEMA_VERSION, "total": self.total, "updates": self.updates}
+    schema_version: int = Field(ge=SCHEMA_VERSION, le=SCHEMA_VERSION)
+    total: int
+    updates: int = Field(ge=0)
 
 
-def _load(services: PluginServices) -> tuple[TallyState, int]:
-    state_data, version = services.get_state("session")
-    return TallyState.from_payload(state_data), version
+TALLY_STATE = ModelState(
+    version=SCHEMA_VERSION,
+    model=TallyState,
+    empty=lambda: TallyState(schema_version=SCHEMA_VERSION, total=0, updates=0),
+)
 
 
 def _delta(arguments: Mapping[str, object]) -> int:
@@ -71,7 +53,7 @@ def _delta(arguments: Mapping[str, object]) -> int:
 
 
 def _apply(state: TallyState, delta: int) -> TallyState:
-    return TallyState(total=state.total + delta, updates=state.updates + 1)
+    return TallyState(schema_version=SCHEMA_VERSION, total=state.total + delta, updates=state.updates + 1)
 
 
 _TALLY_ARGS = JsonArguments(
@@ -90,12 +72,13 @@ _TALLY_ARGS = JsonArguments(
 def tally_add(args: Mapping[str, object], *, context: ToolContext, services: PluginServices) -> ToolResult:
     _ = context
     delta = _delta(args)
+    store = TALLY_STATE.bind(services, scope="session")
     try:
-        state, version = _load(services)
+        state, version = store.load()
     except ValueError as exc:
         return ToolFailure(tool_name="tally_add", error=str(exc), output=TextOutput(str(exc)))
     updated = _apply(state, delta)
-    services.replace_state(updated.to_payload(), expected_version=version)
+    store.save(updated, expected_version=version)
     text = f"tally is now {updated.total} after {updated.updates} update(s)"
     return ToolSuccess(tool_name="tally_add", output=TextOutput(text))
 
@@ -104,12 +87,13 @@ def tally_add(args: Mapping[str, object], *, context: ToolContext, services: Plu
 def tally(args: Mapping[str, object], *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
     _ = invocation
     delta = _delta(args)
+    store = TALLY_STATE.bind(services, scope="session")
     try:
-        state, version = _load(services)
+        state, version = store.load()
     except ValueError as exc:
         return CommandResult(status="error", error=str(exc))
     updated = _apply(state, delta)
-    services.replace_state(updated.to_payload(), expected_version=version)
+    store.save(updated, expected_version=version)
     return CommandResult(
         status="ok",
         output=f"tally is now {updated.total} after {updated.updates} update(s)",
@@ -120,7 +104,7 @@ def tally(args: Mapping[str, object], *, invocation: CommandInvocation, services
 @view(name="tally")
 def tally_view(session_id: str, services: PluginServices) -> ViewContent:
     _ = session_id
-    state, _version = _load(services)
+    state, _version = TALLY_STATE.bind(services, scope="session").load()
     return ViewContent(
         title="Tally",
         data=StatusViewData(
@@ -136,17 +120,5 @@ def create_plugin(_config: Mapping[str, object] | None = None) -> Plugin:
         tools=(tally_add,),
         commands=(tally,),
         views=(tally_view,),
-        state=StateSchema(
-            version=SCHEMA_VERSION,
-            schema={
-                "type": "object",
-                "properties": {
-                    "schema_version": {"const": SCHEMA_VERSION},
-                    "total": {"type": "integer"},
-                    "updates": {"type": "integer", "minimum": 0},
-                },
-                "required": ["schema_version", "total", "updates"],
-                "additionalProperties": False,
-            },
-        ),
+        state=TALLY_STATE,
     )

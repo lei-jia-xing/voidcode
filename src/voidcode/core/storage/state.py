@@ -13,9 +13,9 @@ from collections.abc import Mapping
 from uuid import uuid4
 
 from ...sdk.json_values import canonical_json, own_json_object
-from ...sdk.plugin import StateScope
 from ...sdk.provider import ProviderReasoningEffort
 from ...sdk.services import OverlayState, PluginBudget
+from ...sdk.state import StateScope
 from ._database import _ConnectionStore
 from ._rows import (
     _decode_budget,

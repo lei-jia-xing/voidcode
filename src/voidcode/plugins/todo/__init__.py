@@ -4,7 +4,8 @@ from collections.abc import Mapping
 from functools import partial
 
 from voidcode.sdk.hooks import FactObserver
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.state import JsonState
 
 from .commands import (
     todo_add_command,
@@ -45,7 +46,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
             partial(todo_observer, config=reminders),
             kinds=("run_requested", "invocation_finished", "run_finished"),
         ),
-        state=StateSchema(
+        state=JsonState(
             version=SCHEMA_VERSION,
             schema={
                 "type": "object",

@@ -8,8 +8,8 @@ from pathlib import Path
 
 from voidcode.sdk.hooks import InvocationFinishedFact, PluginFact
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.plugin import StateScope
 from voidcode.sdk.services import PluginServices, StateServices
+from voidcode.sdk.state import StateScope
 
 TOUCHED_PATHS_LIMIT = 64
 RULES_STATE_SCHEMA_VERSION = 2

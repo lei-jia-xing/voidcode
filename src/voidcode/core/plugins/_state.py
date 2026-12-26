@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.plugin import SessionForkContext, StateSchema
+from voidcode.sdk.plugin import SessionForkContext
+from voidcode.sdk.state import StateContract
 from voidcode.sdk.transcript import ContextHistory, TranscriptEntry, TranscriptPage
 
 from ..events import EventType
@@ -24,7 +25,7 @@ from ._contracts import LeaseContext
 class PluginState(PluginRuntimeState):
     """State reads, projections, and owner-state seams over one runtime generation."""
 
-    def state_schema(self, owner: str) -> StateSchema:
+    def state_schema(self, owner: str) -> StateContract:
         return self._plugins[owner].state
 
     def validate_stored_state(self, row: PluginStateRow | SessionStateSnapshotRow) -> None:

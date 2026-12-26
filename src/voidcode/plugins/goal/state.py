@@ -6,8 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
 from voidcode.sdk.services import StateServices
+from voidcode.sdk.state import PluginStateStore, require_keys
 
 SCHEMA_VERSION = 2
 
@@ -428,6 +428,7 @@ class GoalState:
 def _store(services: StateServices) -> PluginStateStore[GoalState | None]:
     return PluginStateStore(
         services,
+        scope="session",
         parse=GoalState.from_dict,
         serialize=lambda goal: goal.to_dict() if goal is not None else {},
         empty=lambda: None,
