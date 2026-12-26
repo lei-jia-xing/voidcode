@@ -350,6 +350,8 @@ class CommandCoordinator:
         """Open the live theme picker or apply a named theme immediately."""
         app = self._app
         if not arg:
+            if self._tui_theme_config_dir() is not None and self._configuration_busy():
+                return
             try:
                 raw_entries = theme_entries(app._tui_config, themes_dir=app._themes_dir)
             except ValueError as exc:
@@ -360,24 +362,22 @@ class CommandCoordinator:
             return
         self.commit_theme(arg)
 
-    def commit_theme(self, name: str) -> None:
+    def commit_theme(self, name: str) -> bool:
         app = self._app
+        config_dir = self._tui_theme_config_dir()
+        if config_dir is not None and self._configuration_busy():
+            return False
         try:
             applied = app._apply_theme(name)
         except ValueError as exc:
             app.terminal.commit_rows([app.styles.fg("error", f"Theme unavailable: {_safe(exc)}")])
-            return
-        config_dir = self._tui_theme_config_dir()
+            return False
         if config_dir is None:
             app.status_line = f"Theme set to {applied} (session only)"
             app.terminal.commit_rows([app.styles.fg("success", f"Theme set: {applied} (session only — no local voidcode.toml updated)")])
-            return
-        session_id, generation = app.state.session_id, app._generation
-        app.status_line = f"Theme set: {applied}"
-        app._work.submit(
-            "SaveTheme",
-            lambda: app.event_queue.put(operations.save_tui_theme(config_dir, theme=applied, session_id=session_id, generation=generation)),
-        )
+            return True
+        self._submit_workspace_configuration("theme", f"Theme set: {applied}", lambda: operations.save_tui_theme(config_dir, theme=applied))
+        return True
 
     def action_schema(self, name: str) -> Mapping[str, object] | None:
         """The target command's declared argument schema, the form's field authority."""
@@ -602,8 +602,7 @@ class CommandCoordinator:
         if app.state.upgrade is not None and app.state.upgrade.fenced:
             app.terminal.commit_rows([app.styles.fg("error", "Core is draining for an upgrade; retry after it restarts")])
             return None
-        if app.state.model_switch_in_flight:
-            app.terminal.commit_rows([app.styles.fg("error", "Configuration switch in progress: wait for it to finish, then retry")])
+        if self._configuration_busy():
             return None
         if (
             app.state.working.run_active
@@ -645,20 +644,35 @@ class CommandCoordinator:
         session_id = app.state.session_id
         client = app.client
         label = "effort" if field == "reasoning_effort" else field
-        self._activate_workspace(
+        self._submit_workspace_configuration(
+            "activation",
             f"Switching {label}...",
             lambda: operations.switch_model(client, workspace=workspace, field=field, value=value, revision=revision, session_id=session_id),
         )
 
-    def _activate_workspace(self, status: str, operation: Callable[[], events.ModelSwitchDoneEvent]) -> None:
+    def _configuration_busy(self, *, keep_draft: bool = False) -> bool:
+        app = self._app
+        if app.state.workspace_config_in_flight is None:
+            return False
+        suffix = " — draft kept" if keep_draft else ""
+        app.terminal.commit_rows([app.styles.fg("error", f"Configuration switch in progress: wait for it to finish, then retry{suffix}")])
+        return True
+
+    def _submit_workspace_configuration(
+        self,
+        kind: Literal["activation", "theme"],
+        status: str,
+        operation: Callable[[], events.ModelSwitchDoneEvent | events.ThemeSavedEvent],
+    ) -> None:
         app = self._app
         app.status_line = status
-        # Start a new activation: a repeated revision is not the same request.
-        app.state.suppressed_reload_revision = None
-        app.state.model_switch_in_flight = True
-        submitted = app._work.submit("WorkspaceActivation", lambda: app.event_queue.put(operation()))
+        if kind == "activation":
+            # Start a new activation: a repeated revision is not the same request.
+            app.state.suppressed_reload_revision = None
+        app.state.workspace_config_in_flight = kind
+        submitted = app._work.submit("WorkspaceConfiguration", lambda: app.event_queue.put(operation()))
         if submitted is None:
-            app.state.model_switch_in_flight = False
+            app.state.workspace_config_in_flight = None
 
     def dispatch_shortcut(self, descriptor: CommandDescriptor) -> None:
         """Run one cached catalog chord without touching the composer draft."""
@@ -676,8 +690,7 @@ class CommandCoordinator:
         # The revision of the catalog this descriptor was read from.
         app = self._app
         revision = app.catalog_revision
-        if cmd_desc.owner == "core" and cmd_desc.name == "reload" and app.state.model_switch_in_flight:
-            app.terminal.commit_rows([app.styles.fg("error", "Configuration switch in progress: wait before reloading — draft kept")])
+        if cmd_desc.owner == "core" and cmd_desc.name == "reload" and self._configuration_busy(keep_draft=True):
             return False
         if not arg_str and cmd_desc.has_input:
             app._prepare_command_input_async(cmd_desc)
@@ -804,8 +817,8 @@ class CommandCoordinator:
 
         if cmd_desc.owner == "core" and cmd_desc.name == "reload" and not arguments:
             session_id, client = app.state.session_id, app.client
-            self._activate_workspace(
-                "Reloading configuration...", lambda: operations.reload_workspace(client, revision=revision, session_id=session_id)
+            self._submit_workspace_configuration(
+                "activation", "Reloading configuration...", lambda: operations.reload_workspace(client, revision=revision, session_id=session_id)
             )
             return True
 

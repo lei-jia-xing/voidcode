@@ -805,12 +805,10 @@ def save_tui_theme(
     config_dir: Path,
     *,
     theme: str,
-    session_id: str,
-    generation: int,
 ) -> ThemeSavedEvent:
     """Persist ``tui.theme`` in local ``voidcode.toml`` off the UI thread."""
     try:
         update_tui_section(config_dir, "theme", theme)
     except Exception as exc:
-        return ThemeSavedEvent(theme=theme, ok=False, error=str(exc), session_id=session_id, generation=generation)
-    return ThemeSavedEvent(theme=theme, ok=True, session_id=session_id, generation=generation)
+        return ThemeSavedEvent(theme=theme, ok=False, error=str(exc))
+    return ThemeSavedEvent(theme=theme, ok=True)

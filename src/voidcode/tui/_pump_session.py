@@ -336,7 +336,7 @@ def _handle_model_choices_loaded(app: CoreTuiApp, frame: ModelChoicesLoadedEvent
 
 
 def _handle_model_switch_done(app: CoreTuiApp, frame: ModelSwitchDoneEvent, rows: list[str]) -> None:
-    app.state.model_switch_in_flight = False
+    app.state.workspace_config_in_flight = None
     if frame.ok:
         if app.state.suppressed_reload_revision == frame.revision:
             app.state.suppressed_reload_revision = None
@@ -365,11 +365,22 @@ def _handle_model_switch_done(app: CoreTuiApp, frame: ModelSwitchDoneEvent, rows
 
 
 def _handle_theme_saved(app: CoreTuiApp, frame: ThemeSavedEvent, rows: list[str]) -> None:
+    app.state.workspace_config_in_flight = None
     if frame.ok:
+        # A reload from another client (or a model) may have applied the old
+        # theme while this save was pending. Refresh from the current disk
+        # rather than blindly reapplying the receipt if a later write won.
+        if app.styles.theme_name != frame.theme:
+            app._reload_tui_config(saved_theme=frame.theme)
         rows.append(app.styles.fg("success", f"[Theme saved: {safe(frame.theme)}]"))
         return
     rows.extend(prefixed_rows("Warning: theme save:", frame.error or "could not write voidcode.toml", app.styles, slot="warning"))
-    app.status_line = f"Theme {safe(frame.theme)} active for session (save failed)"
+    if app.status_line == f"Theme set: {frame.theme}":
+        app.status_line = (
+            f"Theme {safe(frame.theme)} active for session (save failed)"
+            if app.styles.theme_name == frame.theme
+            else f"Theme {safe(frame.theme)} save failed"
+        )
 
 
 def _artifact_viewer(app: CoreTuiApp, frame: ArtifactEvent) -> InteractiveArtifactViewer | None:

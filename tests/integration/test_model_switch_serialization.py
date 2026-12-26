@@ -93,7 +93,7 @@ def test_model_switch_cannot_rewrite_config_during_pending_reload(tmp_path: Path
 
                     wait_for(finish_switch, what="configuration switch after session rebind")
                     assert app.state.session_id == "other"
-                    assert not app.state.model_switch_in_flight, "workspace model-switch flag stranded after session switch"
+                    assert not app.state.workspace_config_in_flight, "workspace model-switch flag stranded after session switch"
                     health = client.health().model
                     assert health is not None and health.raw == "endpoint/alpha"
                     assert load_config(workspace).model.model == "endpoint/alpha"
@@ -197,7 +197,7 @@ def test_workspace_reload_refreshes_theme_and_keys_after_live_session_navigation
 
         def settled() -> bool:
             app._drain_events()
-            return not app.state.model_switch_in_flight
+            return not app.state.workspace_config_in_flight
 
         try:
             wait_for(ready, what="initial stream")

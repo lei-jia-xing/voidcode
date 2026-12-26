@@ -119,7 +119,7 @@ def test_model_switch_collapses_duplicate_notice_in_both_orders_and_flags_custom
     # Order 1: ModelSwitchDoneEvent arrives before ACTIVATION_COMMITTED.
     terminal1 = StubTerminal(width=90)
     app1 = CoreTuiApp(_HealthClient(), session_id="s1", terminal=terminal1, workspace_dir=tmp_path)
-    app1.state.model_switch_in_flight = True
+    app1.state.workspace_config_in_flight = "activation"
     presentation_refreshes: list[str] = []
     monkeypatch.setattr(app1, "_reload_tui_config", lambda: presentation_refreshes.append("receipt-first"))
     app1.event_queue.put(
@@ -145,7 +145,7 @@ def test_model_switch_collapses_duplicate_notice_in_both_orders_and_flags_custom
     # Order 2: ACTIVATION_COMMITTED arrives before ModelSwitchDoneEvent.
     terminal2 = StubTerminal(width=90)
     app2 = CoreTuiApp(_HealthClient(), session_id="s1", terminal=terminal2, workspace_dir=tmp_path)
-    app2.state.model_switch_in_flight = True
+    app2.state.workspace_config_in_flight = "activation"
     monkeypatch.setattr(app2, "_reload_tui_config", lambda: presentation_refreshes.append("stream-first"))
     rows2: list[str] = []
     handle_stream_event(app2, make_stream_event(1, "core.activation_committed", session_id="s1", to_revision_id=full_rev), rows2)

@@ -547,6 +547,8 @@ class ModelSwitchDoneEvent(TuiEvent):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ThemeSavedEvent(TuiEvent):
+    """Local configuration completion, independent of the session being viewed."""
+
     theme: str
     ok: bool
     error: str = ""
