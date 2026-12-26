@@ -228,7 +228,17 @@ class PluginCatalog(PluginState):
         entry_module = root / "__init__.py"
         if not entry_module.is_file():
             raise ValueError(f"Plugin {plugin_id} root is not a package (no __init__.py): {root}")
-        mod, cache_key, mod_name = _acquire_plugin_module(plugin_id, root, entry_module, self._namespace)
+        try:
+            mod, cache_key, mod_name = _acquire_plugin_module(plugin_id, root, entry_module, self._namespace)
+        except Exception as exc:
+            detail = str(exc)
+            if isinstance(exc, SyntaxError) and exc.filename:
+                # SyntaxError.__str__ only shows the basename, ambiguous for plugin submodules.
+                path = Path(exc.filename)
+                label = path.relative_to(root).as_posix() if path.is_relative_to(root) else path.name
+                location = f"{label}:{exc.lineno}" if exc.lineno is not None else label
+                detail = f"{exc.msg} ({location})"
+            raise ValueError(f"Plugin {plugin_id} module import failed: {type(exc).__name__}: {detail}") from exc
         if cache_key is not None:
             self._cached_module_keys.append(cache_key)
         else:
