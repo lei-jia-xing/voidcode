@@ -124,7 +124,7 @@ def _handle_stream_event(app: CoreTuiApp, frame: StreamEventEvent, rows: list[st
 
 def _handle_server_restart(app: CoreTuiApp, _frame: ServerRestartEvent, _rows: list[str]) -> None:
     # Watermark only: queued but uncommitted events must never be dropped.
-    app.status_line = "Reconnecting…"
+    app.set_connection_status("Reconnecting…")
     if isinstance(app.active_overlay, InteractiveArtifactViewer):
         app.active_overlay.connection_notice = "Core restarted/reconnecting; immutable source identity retained."
 
@@ -141,9 +141,9 @@ def _handle_health(app: CoreTuiApp, frame: HealthEvent, _rows: list[str]) -> Non
     app.state.upgrade = frame.health
     gate_open = app.pending_approval is not None or isinstance(app.active_overlay, InteractiveConfirmation)
     if frame.health.fenced:
-        app.status_line = "Core upgrade in progress: dispatch paused"
+        app.set_connection_status("Core upgrade in progress: dispatch paused")
     elif not gate_open:
-        app.status_line = ""
+        app.clear_connection_status()
 
 
 def _handle_reconciled(app: CoreTuiApp, frame: ReconciledEvent, rows: list[str]) -> None:
@@ -349,9 +349,12 @@ def _handle_run_status(app: CoreTuiApp, frame: RunStatusEvent, rows: list[str]) 
     if frame.status in ("failed", "interrupted") and not frame.run_id:
         app._render_run_notice(frame.status, frame.error, rows)
     if frame.status in ("completed", "failed", "interrupted"):
+        # The durable terminal event may have settled the run before the RPC
+        # response arrived. In that case, any subsequent user notice is newer.
+        if app.state.working.run_active or app.state.working.cancel_pending:
+            app.status_line = ""
         app._mark_run_inactive()
         app.state.working.cancel_pending = False
-        app.status_line = ""
     elif frame.status == "queued":
         app.set_followup_queued_status("Follow-up queued for when run yields · Esc to interrupt")
     elif frame.status in ("running", "waiting"):
@@ -360,8 +363,8 @@ def _handle_run_status(app: CoreTuiApp, frame: RunStatusEvent, rows: list[str]) 
 
 
 def _handle_cancel_done(app: CoreTuiApp, _frame: CancelDoneEvent, _rows: list[str]) -> None:
+    # Cancellation progress is represented by this flag, not the status line.
     app.state.working.cancel_pending = False
-    app.status_line = ""
 
 
 def _handle_run_rejected(app: CoreTuiApp, frame: RunRejectedEvent, _rows: list[str]) -> None:

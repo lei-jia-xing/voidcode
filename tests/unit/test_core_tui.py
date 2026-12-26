@@ -1557,6 +1557,90 @@ def test_run_failure_receipt_and_event_share_one_notice(event_first: bool) -> No
     assert not app.state.working.run_active
 
 
+@pytest.mark.parametrize("late", ["run", "cancel", "health"])
+def test_late_lifecycle_receipt_keeps_cancelled_recall_feedback(late: str) -> None:
+    from voidcode.tui import events
+    from voidcode.tui.terminal_app import CoreTuiApp
+
+    app = CoreTuiApp(_RunClient(), session_id="s1", terminal=_StubTerminal())
+    app.state.working.stream_ready = True
+    app._mark_run_active()
+    app.event_queue.put(StreamEventEvent(frame=EventFrame(session_id="s1", event=_event(1, "core.run_completed"))))
+    app._drain_events()
+    assert not app.state.working.run_active
+    item = events.CancelledFollowup("cid", "queued text", 0, ())
+    app.state.cancelled_followups["s1"] = (item,)
+    app.event_queue.put(events.CancelledFollowupRecallEvent(followup=item))
+    app._drain_events()
+    assert app.composer.value == "queued text"
+    assert app.status_line == "Cancelled follow-up recalled · Enter to send"
+    match late:
+        case "run":
+            app.event_queue.put(RunStatusEvent(status="completed", run_id="run-1"))
+        case "cancel":
+            app.event_queue.put(events.CancelDoneEvent())
+        case "health":
+            app.event_queue.put(events.HealthEvent(health=_health(), token=events.AbortToken()))
+    app._drain_events()
+    assert app.composer.value == "queued text"
+    assert app.status_line == "Cancelled follow-up recalled · Enter to send"
+    assert not app.state.working.run_active and not app.state.working.cancel_pending
+
+
+def test_healthy_reconciliation_clears_only_connection_status() -> None:
+    from voidcode.tui import events
+    from voidcode.tui.terminal_app import CoreTuiApp
+
+    app = CoreTuiApp(_RunClient(), session_id="s1", terminal=_StubTerminal())
+    app.state.working.stream_ready = True
+    app.event_queue.put(events.ServerRestartEvent())
+    app._drain_events()
+    assert app.status_line == "Reconnecting…"
+    app.event_queue.put(events.HealthEvent(health=_health(), token=events.AbortToken()))
+    app._drain_events()
+    assert app.status_line == ""
+    app.event_queue.put(events.HealthEvent(health=_health(fenced=True), token=events.AbortToken()))
+    app._drain_events()
+    assert app.status_line == "Core upgrade in progress: dispatch paused" and app.state.upgrade.fenced
+    app.event_queue.put(events.HealthEvent(health=_health(), token=events.AbortToken()))
+    app._drain_events()
+    assert app.status_line == "" and not app.state.upgrade.fenced
+
+    app.event_queue.put(events.ServerRestartEvent())
+    app._drain_events()
+    app.status_line = "New user notice"
+    app.event_queue.put(events.HealthEvent(health=_health(), token=events.AbortToken()))
+    app._drain_events()
+    assert app.status_line == "New user notice"
+
+    app.state.overlays.show_approval(InteractiveApproval(_approval_gate("appr-1")))
+    app.status_line = "Tool approval required: write"
+    app.event_queue.put(events.HealthEvent(health=_health(), token=events.AbortToken()))
+    app._drain_events()
+    assert app.status_line == "Tool approval required: write"
+
+
+def test_active_lifecycle_receipt_still_settles_progress() -> None:
+    from voidcode.tui import events
+    from voidcode.tui.terminal_app import CoreTuiApp
+
+    app = CoreTuiApp(_RunClient(), session_id="s1", terminal=_StubTerminal())
+    app._mark_run_active()
+    app.state.working.cancel_pending = True
+    app.set_followup_queued_status("Run in progress")
+    app.event_queue.put(RunStatusEvent(status="completed", run_id="run-1"))
+    app._drain_events()
+    assert not app.state.working.run_active and not app.state.working.cancel_pending
+    assert app.status_line == ""
+    app._mark_run_active()
+    app.state.working.cancel_pending = True
+    app.status_line = "Independent user notice"
+    app.event_queue.put(events.CancelDoneEvent())
+    app._drain_events()
+    assert app.state.working.run_active and not app.state.working.cancel_pending
+    assert app.status_line == "Independent user notice"
+
+
 def test_escape_cancels_run_but_completion_consumes_escape(monkeypatch: pytest.MonkeyPatch) -> None:
     from voidcode.tui.terminal_app import CoreTuiApp
 

@@ -79,7 +79,7 @@ class CommandCoordinator:
             if not app.composer.value.strip():
                 app.composer.set_text(prompt)
                 app._input_router.restore_attachments(attachments)
-            app.status_line = "Core is draining for an upgrade; retry after it restarts"
+            app.set_connection_status("Core is draining for an upgrade; retry after it restarts")
             return
         if app.state.working.run_active:
             session_id, generation = app.state.session_id, app._generation
@@ -664,7 +664,7 @@ class CommandCoordinator:
         """Run one cached catalog chord without touching the composer draft."""
         app = self._app
         if app.state.upgrade is not None and app.state.upgrade.fenced:
-            app.status_line = "Core is draining for an upgrade; retry after it restarts"
+            app.set_connection_status("Core is draining for an upgrade; retry after it restarts")
             return
         if descriptor.has_input:
             app._prepare_command_input_async(descriptor)

@@ -245,6 +245,14 @@ class CoreTuiApp:
         if self.state.status_line_kind is StatusLineKind.FOLLOWUP_QUEUED:
             self.status_line = ""
 
+    def set_connection_status(self, text: str) -> None:
+        self.state.status_line = safe(text)
+        self.state.status_line_kind = StatusLineKind.CONNECTION
+
+    def clear_connection_status(self) -> None:
+        if self.state.status_line_kind is StatusLineKind.CONNECTION:
+            self.status_line = ""
+
     @property
     def model_missing(self) -> bool:
         """An absent default is not proof of absence of a session model override."""
