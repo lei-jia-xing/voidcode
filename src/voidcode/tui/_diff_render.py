@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 
 from rich.style import Style
 from rich.text import Text
@@ -20,6 +21,7 @@ _HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 #: Bound the gutter for hostile hunk headers: valid diffs never need more.
 _MAX_DIFF_LINE_DIGITS = 5
 _WORD_TOKENS_RE = re.compile(r"\S+|\s+")
+INCOMPLETE_DIFF_NOTICE = "Some file diffs are unavailable in the recorded result."
 
 
 def _styles_arg(styles: Styles | None) -> Styles:
@@ -329,20 +331,51 @@ def _render_unified_diff_rows(
     return rows
 
 
-def _render_single_diff_card(payload: Mapping[str, object], width: int, styles: Styles) -> list[str] | None:
+@dataclass(frozen=True, slots=True)
+class FileDiff:
+    path: str
+    text: str
+    additions: int
+    deletions: int
+
+
+def _file_diff(payload: Mapping[str, object]) -> FileDiff | None:
     path = payload.get("path")
     diff_text = payload.get("diff")
     additions = payload.get("additions")
     deletions = payload.get("deletions")
     if not isinstance(path, str) or not path:
         return None
-    if not isinstance(diff_text, str) or not diff_text:
+    if not isinstance(diff_text, str):
         return None
     if type(additions) is not int or additions < 0:
         return None
     if type(deletions) is not int or deletions < 0:
         return None
+    if not diff_text and (additions or deletions):
+        return None
+    return FileDiff(path, diff_text, additions, deletions)
 
+
+def file_diff_evidence(body: ToolBody | None) -> tuple[tuple[FileDiff, ...], bool]:
+    """Project shared structured diff evidence; bool reports coverage of the declared records."""
+    if body is None:
+        return (), False
+    payload = body.as_payload()
+    if (single := _file_diff(payload)) is not None and single.text:
+        return (single,), True
+    files = payload.get("files")
+    if not isinstance(files, (list, tuple)) or not files:
+        return (), False
+    records = tuple(diff for entry in files if isinstance(entry, Mapping) and (diff := _file_diff(entry)) is not None)
+    diffs = tuple(record for record in records if record.text)
+    # Empty diff and exact zero counts is known unchanged, not missing evidence.
+    # If every file is unchanged, keep the ordinary receipt summary.
+    return diffs, bool(diffs) and len(records) == len(files)
+
+
+def _render_single_diff_card(diff: FileDiff, width: int, styles: Styles) -> list[str]:
+    path, diff_text, additions, deletions = diff.path, diff.text, diff.additions, diff.deletions
     clean_path = escape_terminal_controls(path)
     rail_glyph = styles.symbol("rail") or "▎"
     rule_glyph = styles.symbol("divider") or "─"
@@ -381,22 +414,12 @@ def _render_diff_body(body: ToolBody | None, width: int, styles: Styles) -> list
     Shape dispatch only (path/diff/additions/deletions or files[] entries with the
     same shape): no tool-name guessing, no plugin imports.
     """
-    if body is None:
-        return None
-    payload = body.as_payload()
-    single = _render_single_diff_card(payload, width, styles)
-    if single is not None:
-        return single
-    files = payload.get("files")
-    if not isinstance(files, (list, tuple)) or not files:
-        return None
+    diffs, complete = file_diff_evidence(body)
     rows: list[str] = []
-    for entry in files:
-        if not isinstance(entry, Mapping):
-            continue
-        card = _render_single_diff_card(entry, width, styles)
-        if card is not None:
-            rows.extend(card)
+    for diff in diffs:
+        rows.extend(_render_single_diff_card(diff, width, styles))
+    if diffs and not complete:
+        rows.append(styles.fg("dim", INCOMPLETE_DIFF_NOTICE))
     return rows or None
 
 

@@ -203,9 +203,16 @@ def _invoke(args: AstGrepReplaceArgs, *, workspace: Path, timeout_seconds: int, 
         header += f"\nShowing the first {len(preview)} matches."
     if rendered_matches:
         header += "\n" + rendered_matches
-    header += diff_block
-    header += _warnings_block(all_warnings)
-    output, _ = _match_result_output(header, completed.stdout, services=services, truncated=budget_truncated)
+    warnings_block = _warnings_block(all_warnings)
+    # Structured diff cards supply the edit evidence; presentation retains
+    # the separate match diagnostics and native artifact reference.
+    output, _ = _match_result_output(
+        header + diff_block + warnings_block,
+        completed.stdout,
+        services=services,
+        truncated=budget_truncated,
+        presentation=header + warnings_block,
+    )
     body = {
         "path": display_path,
         "pattern": args.pattern,
@@ -468,9 +475,16 @@ def _invoke_multi(
         header += f"\nShowing the first {len(preview)} matches."
     if rendered_matches:
         header += "\n" + rendered_matches
-    header += diff_block
-    header += _warnings_block(all_warnings)
-    output, _ = _match_result_output(header, completed.stdout, services=services, truncated=budget_truncated)
+    warnings_block = _warnings_block(all_warnings)
+    # Structured diff cards supply the edit evidence; presentation retains
+    # the separate match diagnostics and native artifact reference.
+    output, _ = _match_result_output(
+        header + diff_block + warnings_block,
+        completed.stdout,
+        services=services,
+        truncated=budget_truncated,
+        presentation=header + warnings_block,
+    )
     body = {
         "paths": [change.path for change in changes],
         "pattern": args.pattern,
