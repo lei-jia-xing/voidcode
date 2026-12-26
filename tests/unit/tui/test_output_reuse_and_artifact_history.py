@@ -73,6 +73,16 @@ class _TranscriptStubClient(StubClient):
         return ArtifactPage(artifact=ref, offset=offset, data=chunk, eof=(offset + len(chunk) >= len(raw)))
 
 
+def test_fenced_blocks_follow_markdown_container_indentation() -> None:
+    reply = (
+        "> ```sh\n> echo quoted\n> ```\n\n"
+        "- Example:\n\n  ```python\n  if True:\n      print(42)\n  ```\n\n"
+        "End of list.\n\n    ```not-a-fence\n    nested plaintext\n    ```\n\n"
+        "~~~text\nunfinished"
+    )
+    assert extract_fenced_code_blocks(reply) == (("sh", "echo quoted"), ("python", "if True:\n    print(42)"), ("text", "unfinished"))
+
+
 def test_extract_fenced_blocks_diffs_and_newest_first_order() -> None:
     md = (
         "Here is nested python:\n"
