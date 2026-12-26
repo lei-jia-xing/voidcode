@@ -13,6 +13,7 @@ from .commands import (
 )
 from .config import parse_skills_config
 from .context import FILE_RULES_QUERY, SkillsContextProvider
+from .prompt_templates import create_prompt_command
 from .reader import SkillReader
 from .state import (
     RULES_STATE_SCHEMA_VERSION,
@@ -39,7 +40,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
                 pattern_filter=True,
             ),
         ),
-        commands=(create_skills_command(skills_config), create_skill_show_command(skills_config)),
+        commands=(create_skills_command(skills_config), create_skill_show_command(skills_config), create_prompt_command(skills_config)),
         context=SkillsContextProvider(skills_config),
         queries=(FILE_RULES_QUERY,),
         observer=FactObserver(skills_observer, kinds=("invocation_finished",)),
