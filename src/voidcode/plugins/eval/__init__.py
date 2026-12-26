@@ -17,7 +17,7 @@ from voidcode.sdk import ui
 from voidcode.sdk.foreground import CompositionDraft, ForegroundContext
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import canonical_json, json_wire_object
-from voidcode.sdk.plugin import Plugin, SessionForkContext, StateSchema, strict_plugin_config
+from voidcode.sdk.plugin import Plugin, SessionForkContext, strict_plugin_config
 from voidcode.sdk.services import (
     PluginServices,
     ProcessAlreadyRunningError,
@@ -25,6 +25,7 @@ from voidcode.sdk.services import (
     ToolAwaitResult,
     ToolInvocationReceipt,
 )
+from voidcode.sdk.state import JsonState
 from voidcode.sdk.tools import (
     OpaqueToolBody,
     TextOutput,
@@ -498,7 +499,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
     return Plugin(
         tools=(_eval_tool,),
         foreground_composition=_foreground_driver,
-        state=StateSchema(schema=_STATE_SCHEMA),
+        state=JsonState(schema=_STATE_SCHEMA),
         prepare_deactivate=prepare_eval_deactivation,
         prepare_fork=prepare_eval_fork,
     )

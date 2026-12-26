@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
 from voidcode.sdk.services import StateServices
+from voidcode.sdk.state import PluginStateStore, require_keys
 
 from . import limits, text
 from .identity import valid_task_id
@@ -251,4 +251,4 @@ def todo_event_payload(*, phases: Sequence[TodoPhase], revision: int) -> dict[st
 
 
 def _store(services: StateServices) -> PluginStateStore[TodoState]:
-    return PluginStateStore(services, parse=TodoState.from_payload, serialize=TodoState.to_payload, empty=TodoState)
+    return PluginStateStore(services, scope="session", parse=TodoState.from_payload, serialize=TodoState.to_payload, empty=TodoState)

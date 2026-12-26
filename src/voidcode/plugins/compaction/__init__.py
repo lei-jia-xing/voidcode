@@ -4,7 +4,8 @@ from collections.abc import Mapping
 from functools import partial
 
 from voidcode.sdk.hooks import FactObserver
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.state import JsonState
 
 from .compaction_plugin import (
     SCHEMA_VERSION,
@@ -119,7 +120,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
             kinds=("usage", "run_finished"),
         ),
         context_overflow=partial(compaction_overflow_handler, config=resolved, on_update=cache.invalidate),
-        state=StateSchema(version=SCHEMA_VERSION, schema=_STATE_SCHEMA),
+        state=JsonState(version=SCHEMA_VERSION, schema=_STATE_SCHEMA),
         prepare_deactivate=prepare_compaction_deactivation,
         prepare_fork=prepare_compaction_fork,
         close=cache.clear,

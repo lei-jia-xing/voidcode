@@ -70,7 +70,7 @@ whether the model switch receipt or the event stream arrives first.
 
 ## State validation and deactivation
 
-- `StateSchema` validates each replacement before staging. Startup, reload
+- The admitted `ModelState` or `JsonState` validates each replacement before staging. Startup, reload
   and adoption check current rows including archived sessions. A version
   mismatch or malformed payload refuses the operation. Unchanged owners
   retain their existing state and version.

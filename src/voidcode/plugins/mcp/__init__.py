@@ -7,8 +7,9 @@ from typing import Any, Final
 
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.plugin import Plugin, StateSchema, parse_plugin_config
+from voidcode.sdk.plugin import Plugin, parse_plugin_config
 from voidcode.sdk.services import PluginServices
+from voidcode.sdk.state import JsonState
 
 from ._elicitation import make_mcp_foreground_driver
 from ._manager_config import DisabledMcpManager, build_mcp_manager
@@ -92,7 +93,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         commands=(mcp_inventory_command(manager), mcp_prompts_command(manager), mcp_prompt_command(manager)),
         context=contribute,
         foreground_composition=foreground_composition,
-        state=StateSchema(version=1, schema=_MCP_STATE_SCHEMA),
+        state=JsonState(version=1, schema=_MCP_STATE_SCHEMA),
         prepare_deactivate=prepare_mcp_deactivation,
         close=manager.shutdown,
     )

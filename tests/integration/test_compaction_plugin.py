@@ -120,7 +120,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from voidcode.sdk.hooks import FactObserver
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.state import JsonState
 from voidcode.sdk.services import PluginServices
 
 
@@ -134,7 +135,7 @@ def observer(fact, context, services: PluginServices) -> None:
 
 def create_plugin(config: Mapping[str, object]) -> Plugin:
     _ = config
-    return Plugin(observer=FactObserver(observer, kinds=("context_projected",)), state=StateSchema(version=1))
+    return Plugin(observer=FactObserver(observer, kinds=("context_projected",)), state=JsonState(version=1))
 '''
 
 

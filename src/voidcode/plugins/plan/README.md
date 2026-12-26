@@ -15,7 +15,7 @@ Role-routed planning overlay, multi-plan `local://plans/` workspace, live status
   - `draft`: live summary strip / overlay Markdown preview of the active plan file or pending handoff.
 - Context contribution (`plan_context`, `cache_scope="dynamic"`): injects planning instructions, the active `plan_uri`, other saved `local://plans/*.md` references (when present), and current plan contents during planning, plus the finalized approved plan handoff after `/plan approve` (never hoisted ahead of the static system prompt prefix).
 - Fact observer (`FactObserver(plan_fact_observer, kinds=("run_finished",))`): consumes an active `approved` handoff into `completed` once a `completed` run finishes.
-- State (`StateSchema(version=1)`): persists plan phase, focus, active `plan_uri`, and approval note in session plugin state and implements `prepare_deactivate` (`prepare_plan_deactivation`) to clear the `plan` overlay when deactivated on reload.
+- State (`JsonState(version=1)`): persists plan phase, focus, active `plan_uri`, and approval note in session plugin state and implements `prepare_deactivate` (`prepare_plan_deactivation`) to clear the `plan` overlay when deactivated on reload.
 
 ## Configuration
 

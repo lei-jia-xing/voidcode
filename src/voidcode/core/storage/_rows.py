@@ -45,9 +45,9 @@ from ._values import (
 )
 
 if TYPE_CHECKING:
-    from ...sdk.plugin import StateScope
     from ...sdk.provider import ProviderReasoningEffort
     from ...sdk.services import EventView, PluginBudget, SessionForkOrigin, SessionInfo
+    from ...sdk.state import StateScope
 
 
 class _SessionColumns(NamedTuple):

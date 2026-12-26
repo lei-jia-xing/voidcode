@@ -10,9 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from voidcode.capabilities.tool_errors import raise_tool_diagnostic
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.plugin import StateScope
 from voidcode.sdk.resources import ResourceReaderServices
 from voidcode.sdk.services import EvictedJob, ProcessHandle, ProcessServices, StateServices
+from voidcode.sdk.state import StateScope
 
 from .args import NonEmptyCommand, NonEmptyProcessId
 from .background_models import ProcessLiveness

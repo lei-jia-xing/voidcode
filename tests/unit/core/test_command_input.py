@@ -14,7 +14,8 @@ from voidcode.sdk.views import FormViewData, validate_form_submission
 _SOURCE = """
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.commands import command, CommandPresentation, CommandResult, SlashEntry
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.state import JsonState
 
 def prepare_pick(invocation, services):
     return CommandPresentation(title="Pick target", view_type="form", data={"action": "pick", "fields": [
@@ -49,7 +50,7 @@ malformed = command(name="malformed", description="Malformed data", args=JsonArg
     prepare_input=prepare_malformed)(pick_handler)
 
 def create_plugin(config):
-    return Plugin(commands=(pick, mutating, wrong, malformed, plain), state=StateSchema(version=1))
+    return Plugin(commands=(pick, mutating, wrong, malformed, plain), state=JsonState(version=1))
 """
 
 
@@ -119,7 +120,8 @@ def test_admission_rejects_a_non_string_entry_argument(tmp_path: Path) -> None:
         """
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.commands import command, CommandResult, SlashEntry
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.state import JsonState
 
 @command(
     name="invalid_binding",
@@ -132,7 +134,7 @@ def invalid_binding(args, *, invocation, services):
 
 
 def create_plugin(config):
-    return Plugin(commands=(invalid_binding,), state=StateSchema(version=1))
+    return Plugin(commands=(invalid_binding,), state=JsonState(version=1))
 """,
         encoding="utf-8",
     )

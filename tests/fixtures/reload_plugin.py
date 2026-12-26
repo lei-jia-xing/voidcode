@@ -156,7 +156,8 @@ from pathlib import Path
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.hooks import FactObserver, PostToolHook, PreToolHook
 from voidcode.sdk.commands import command, CommandResult, PrefixEntry, SlashEntry
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.state import JsonState
 from voidcode.sdk.tools import tool, TextOutput, ToolEffect, ToolFailure, ToolSuccess
 
 OUTPUT = {tool_output!r}
@@ -662,7 +663,7 @@ def create_plugin(config):
         pre_tool=PreToolHook(_pre_tool, match={pre_tool_match or (PROBE_TOOL,)!r}, mutating={pre_tool_mutating!r}) if {pre_tool_gate!r} else None,
         run_start=_session_start if {lifecycle_hooks!r} else None,
         run_end=_session_end if {lifecycle_hooks!r} else None,
-        state=StateSchema(version={state_schema_version!r}, schema={state_schema!r}),
+        state=JsonState(version={state_schema_version!r}, schema={state_schema!r}),
         prepare_deactivate=prepare_deactivate if {deactivation!r} != "none" else None,
         observer=FactObserver(_observe, kinds=("invocation_finished",)) if {observe!r} else None,
     )
