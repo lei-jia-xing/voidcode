@@ -48,10 +48,13 @@ def mcp_prompts_command(manager: McpManager) -> Command:
                     arguments = " (" + ", ".join(argument.name + ("*" if argument.required is True else "") for argument in prompt.arguments) + ")"
                 lines.append(f"- {prompt.name}{arguments}: {prompt.description or prompt.title or ''}")
         if errors:
-            lines.append("Errors:\n" + "\n".join(f"- {error}" for error in errors))
+            diagnostics = "\n".join(f"- {error}" for error in errors)
+            if not lines:
+                return CommandResult(status="error", error="MCP prompt discovery failed: " + "; ".join(errors))
+            lines.append("Errors:\n" + diagnostics)
         if not lines:
             lines.append("No MCP prompts are configured.")
-        return CommandResult(status="error" if errors and not any(line.startswith("# ") for line in lines) else "ok", output="\n".join(lines))
+        return CommandResult(status="ok", output="\n".join(lines))
 
     return run
 
