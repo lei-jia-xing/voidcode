@@ -283,6 +283,12 @@ CLI_SPEC = CliCommand(
                     value_kind="none",
                     help="Grant session-scoped auto-approval policy for this tool",
                 ),
+                CliOption(
+                    ("--stream-jsonl",),
+                    action="store_true",
+                    value_kind="none",
+                    help="Stream newly committed events and one terminal run_result JSON line, including setup failures (not with --text)",
+                ),
                 CliOption(("--max-steps",), value_kind="int", default=None, metavar="N", help="Optional provider-turn cap for resumed work"),
                 CliOption(
                     ("--extend-root-actions",),

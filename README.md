@@ -105,7 +105,7 @@ An initial instruction runs once when the interactive session is ready. If setup
 |---|---|
 | `voidcode [PROMPT]` | Start a fresh inline TUI session, optionally with an initial instruction. Use `-c` / `--continue` for the latest active session, or `-s` / `--session ID` to restore explicitly; `--server` / `--token` attaches to a remote core. |
 | `voidcode run "<prompt>"` | Execute an agent turn in a new or existing session (`-c`/`--continue`, `-s`/`--session`, `-i`/`--image`, `--stream-jsonl`, optional `--max-steps`, optional `--root-action-budget`). |
-| `voidcode resume <session_id>` | Continue a session, optionally resolving approval (`--approval-request-id`, `--decision allow\|deny`, `--reason`, `--grant-policy`), replacing `--max-steps`, or `--extend-root-actions N`. |
+| `voidcode resume <session_id>` | Continue a session, optionally resolving approval (`--approval-request-id`, `--decision allow\|deny`, `--reason`, `--grant-policy`), replacing `--max-steps`, or `--extend-root-actions N`. Use `--stream-jsonl` to stream only newly committed events during resume. |
 | `voidcode auth <login\|logout\|check\|status\|list>` | Manage machine-global provider credentials offline (API key or OAuth PKCE / device-code login, status, readiness check). |
 | `voidcode session list` / `search <query>` / `new` | List workspace sessions, full-text search across session events, or create an empty session (`--session`). |
 | `voidcode session show <session_id>` / `export <session_id>` | Inspect or export (`md`/`jsonl`) durable session state directly from SQLite, even when configuration is broken (`latest` selects a root conversation; full IDs and unique prefixes include delegated sessions). |
