@@ -388,3 +388,38 @@ def test_export_markdown_keeps_empty_presentation_text_and_escapes_fences_and_de
     rendered = export_transcript_markdown("s-md", entries)
     assert "check &lt;/details&gt; tag" in rendered
     assert "````text\nline 1\n```\nfence\n```\n````" in rendered
+
+
+@pytest.mark.parametrize("status", ["success", "incomplete", "empty_invalid", "failure", "interrupted"])
+def test_multifile_copy_export_and_inline_share_committed_diff_evidence(status: str) -> None:
+    from voidcode.tui._tool_render import render_tool_result
+
+    a = {"path": "a.txt", "diff": "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-A\n+B\n", "additions": 1, "deletions": 1}
+    b = {"path": "b.txt", "diff": "--- b.txt\n+++ b.txt\n@@ -1 +1 @@\n-C\n+D\n", "additions": 1, "deletions": 1}
+    if status == "incomplete":
+        b = {"path": "b.txt", "stats": "only"}
+    elif status == "empty_invalid":
+        b["diff"] = ""  # Nonzero counts are not known unchanged.
+    body = OpaqueToolBody({"files": [a, b]})
+    output = TextOutput("actual diagnostic or summary")
+    result = (
+        ToolFailure("multi", error="actual diagnostic or summary", output=output, body=body)
+        if status == "failure"
+        else ToolSuccess("multi", output=output, body=body)
+    )
+    entry = TranscriptEntry(1, "run", "rev", "core", TranscriptTool(ToolCall("multi", {}), result, status == "interrupted", 1, False))
+    entries = (decode_transcript_entry(encode_transcript_entry(entry)),)
+    snippets = extract_copy_snippets(entries)
+    markdown = export_transcript_markdown("s", entries)
+    inline = plain_rows(render_tool_result(result, 100, interrupted=status == "interrupted"))
+    expected_paths = [] if status in ("failure", "interrupted") else ["a.txt"] if status in ("incomplete", "empty_invalid") else ["a.txt", "b.txt"]
+    assert [snippet.label.split(" (")[0] for snippet in snippets if snippet.kind == "diff"] == expected_paths
+    for path in ("a.txt", "b.txt"):
+        assert (f"Diff `{path}`" in markdown) == (path in expected_paths)
+        assert (f"Diff: {path}" in inline) == (path in expected_paths)
+    if status in ("failure", "interrupted", "incomplete", "empty_invalid"):
+        assert "actual diagnostic or summary" in markdown
+        assert any("actual diagnostic or summary" in snippet.text for snippet in snippets if snippet.kind == "tool")
+    if status in ("incomplete", "empty_invalid"):
+        assert "Some file diffs are unavailable" in inline and "Some file diffs are unavailable" in markdown
+        assert any("Some file diffs are unavailable" in snippet.text for snippet in snippets if snippet.kind == "tool")

@@ -160,6 +160,8 @@ class RangeEditFileResult:
     byte_count: int
     content_hash: str
     diff: str
+    additions: int
+    deletions: int
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -167,6 +169,8 @@ class RangeEditFileResult:
             "byte_count": self.byte_count,
             "content_hash": self.content_hash,
             "diff": self.diff,
+            "additions": self.additions,
+            "deletions": self.deletions,
         }
 
 
@@ -446,6 +450,7 @@ def _stage_range_edits(
         final_text = encode_line_endings(final_lf, endings[path])
         final_bytes = final_text.encode("utf-8")
         display_path = display_by_path[path]
+        diff, additions, deletions = summarize_diff(path=display_path, before=state.text, after=final_text)
         prepared.append(
             _PreparedEdit(
                 path=path,
@@ -456,7 +461,9 @@ def _stage_range_edits(
                     path=display_path,
                     byte_count=len(final_bytes),
                     content_hash=hashlib.sha256(final_bytes).hexdigest(),
-                    diff=summarize_diff(path=display_path, before=state.text, after=final_text)[0],
+                    diff=diff,
+                    additions=additions,
+                    deletions=deletions,
                 ),
             )
         )
@@ -537,9 +544,15 @@ def apply_range_edits(
     diff_chunks = [applied_files_by_path[path].diff.rstrip("\n") for path in ordered_paths if applied_files_by_path[path].diff]
     if diff_chunks:
         content.append(clip_diff_text("\n".join(diff_chunks)))
+    unchanged = sum(not item.diff for item in applied_files)
+    presentation = ""
+    if unchanged == len(applied_files):
+        presentation = "No file contents changed."
+    elif unchanged:
+        presentation = f"{unchanged} file(s) unchanged."
     return ToolSuccess(
         tool_name=_TOOL_NAME,
-        output=TextOutput("\n".join(content)),
+        output=TextOutput("\n".join(content), presentation=presentation),
         changes=tuple(Change(path, content_hash=applied_files_by_path[path].content_hash, scratch=all_local) for path in ordered_paths),
         body=RangeEditResultBody(
             paths=ordered_paths,

@@ -32,6 +32,7 @@ from voidcode.sdk.transcript import (
     encode_transcript_entry,
 )
 
+from ._diff_render import INCOMPLETE_DIFF_NOTICE, FileDiff, file_diff_evidence
 from .attachments import format_bytes
 from .keys import Key
 from .picker import fuzzy_filter
@@ -103,19 +104,10 @@ def extract_fenced_code_blocks(markdown_text: str) -> tuple[tuple[str, str], ...
     return tuple(blocks)
 
 
-def _extract_tool_diff(tool: TranscriptTool) -> tuple[str, str, int, int] | None:
+def _extract_tool_diffs(tool: TranscriptTool) -> tuple[tuple[FileDiff, ...], bool]:
     if tool.interrupted or isinstance(tool.result, ToolFailure):
-        return None
-    body = tool.result.body
-    if body is not None:
-        payload = body.as_payload()
-        path = payload.get("path")
-        diff_text = payload.get("diff")
-        additions = payload.get("additions")
-        deletions = payload.get("deletions")
-        if isinstance(path, str) and path and isinstance(diff_text, str) and diff_text and type(additions) is int and type(deletions) is int:
-            return path, diff_text, additions, deletions
-    return None
+        return (), False
+    return file_diff_evidence(tool.result.body)
 
 
 def _tool_plain_output(tool: TranscriptTool) -> str:
@@ -180,21 +172,22 @@ def extract_copy_snippets(entries: Sequence[TranscriptEntry]) -> tuple[CopyableS
         elif isinstance(content, ProviderMessage) and content.role == "assistant":
             text = content.content or ""
         elif isinstance(content, TranscriptTool):
-            diff_info = _extract_tool_diff(content)
-            if diff_info is not None:
-                path, diff_text, additions, deletions = diff_info
-                clean_path = escape_terminal_controls(path, preserve_tabs=False)
+            diffs, complete = _extract_tool_diffs(content)
+            for diff in diffs:
+                clean_path = escape_terminal_controls(diff.path, preserve_tabs=False)
                 add(
                     _make_snippet(
                         kind="diff",
-                        label=f"{clean_path} (+{additions} -{deletions})",
-                        text=diff_text,
+                        label=f"{clean_path} (+{diff.additions} -{diff.deletions})",
+                        text=diff.text,
                         language="diff",
                         sequence=entry.sequence,
                     )
                 )
-            else:
+            if not complete:
                 tool_text = _tool_plain_output(content)
+                if diffs:
+                    tool_text = "\n\n".join(filter(None, (INCOMPLETE_DIFF_NOTICE, tool_text)))
                 if tool_text:
                     tool_name = escape_terminal_controls(content.call.tool_name or "tool", preserve_tabs=False)
                     add(
@@ -416,11 +409,12 @@ def export_transcript_markdown(session_id: str, entries: Sequence[TranscriptEntr
             tool_name = content.call.tool_name or "tool"
             status_suffix = " (interrupted)" if content.interrupted else " (failed)" if isinstance(content.result, ToolFailure) else ""
             block = [f"### Tool `{tool_name}`{status_suffix}"]
-            diff_info = _extract_tool_diff(content)
-            if diff_info is not None:
-                path, diff_text, additions, deletions = diff_info
-                block.append(f"Diff `{path}` (+{additions} -{deletions}):\n\n{_markdown_fence(diff_text.rstrip(), 'diff')}")
-            else:
+            diffs, complete = _extract_tool_diffs(content)
+            for diff in diffs:
+                block.append(f"Diff `{diff.path}` (+{diff.additions} -{diff.deletions}):\n\n{_markdown_fence(diff.text.rstrip(), 'diff')}")
+            if not complete:
+                if diffs:
+                    block.append(INCOMPLETE_DIFF_NOTICE)
                 text = _tool_plain_output(content)
                 if text:
                     block.append(_markdown_fence(text, "text"))
