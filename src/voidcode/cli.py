@@ -29,6 +29,7 @@ from ._cli_commands import (  # noqa: F401
     _doctor,
     _list_sessions,
     _load_cli_images,
+    _load_cli_output_schema,
     _prune_branch,
     _prune_plan,
     _resolve_run_prompt,
@@ -253,6 +254,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             _validated_prompt(args.prompt)
             if args.images:
                 args.images_loaded = _load_cli_images(args.images)
+            if args.output_schema is not None:
+                args.output_schema_loaded = _load_cli_output_schema(args.output_schema)
             if getattr(args, "continue_latest", False) and open_core is _ORIGINAL_OPEN_CORE:
                 args.resolved_continue_session_id = _resolve_session_ref(workspace, bare_directory, "latest", include_archived=False)
 

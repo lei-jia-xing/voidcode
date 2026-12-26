@@ -121,13 +121,12 @@ def _finite_float(text: str) -> float:
     return value
 
 
-def parse_structured_output(
-    schema: Mapping[str, object],
+def parse_structured_json_object(
     text: str,
     *,
-    source: Literal["model reply", "child output"],
+    source: Literal["model reply", "child output", "output schema"],
 ) -> dict[str, object] | StructuredQueryParseError:
-    """Accept exactly one JSON object matching the declared schema."""
+    """Decode one bounded JSON object using the shared strict wire rules."""
     if not text.strip():
         return StructuredQueryParseError(kind="invalid_json", message=f"{source} is empty")
     try:
@@ -150,6 +149,19 @@ def parse_structured_output(
         return StructuredQueryParseError(kind="invalid_json", message=f"{source} exceeds JSON nesting depth")
     if not isinstance(parsed, dict):
         return StructuredQueryParseError(kind="schema_violation", message="top-level JSON value must be an object")
+    return parsed
+
+
+def parse_structured_output(
+    schema: Mapping[str, object],
+    text: str,
+    *,
+    source: Literal["model reply", "child output"],
+) -> dict[str, object] | StructuredQueryParseError:
+    """Accept exactly one JSON object matching the declared schema."""
+    parsed = parse_structured_json_object(text, source=source)
+    if isinstance(parsed, StructuredQueryParseError):
+        return parsed
     try:
         schema_validator(json_wire_object(schema)).validate(parsed)
     except jsonschema.ValidationError as exc:

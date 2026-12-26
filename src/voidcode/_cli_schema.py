@@ -229,6 +229,13 @@ CLI_SPEC = CliCommand(
                 ),
                 CliOption(("--max-steps",), value_kind="int", default=None, metavar="N", help="Optional provider-turn cap for this run"),
                 CliOption(
+                    ("--output-schema",),
+                    value_kind="file",
+                    default=None,
+                    metavar="FILE",
+                    help="Validate the final reply against a JSON Schema file",
+                ),
+                CliOption(
                     ("--root-action-budget",),
                     value_kind="int",
                     default=None,
