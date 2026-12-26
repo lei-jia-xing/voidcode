@@ -15,6 +15,7 @@ from voidcode.capabilities.prompts import load_prompt
 from voidcode.sdk.arguments import Arguments, NoArguments
 from voidcode.sdk.commands import (
     CommandInvocation,
+    CommandPresentation,
     CommandResult,
     SlashEntry,
     command,
@@ -233,6 +234,10 @@ def plan_command(args: _PlanArgs, *, invocation: CommandInvocation, services: Pl
 def plan_list(args: NoArguments, *, invocation: CommandInvocation, services: PluginServices) -> CommandResult:
     """List all saved plans in ``local://plans/`` for the active session."""
     _ = (args, invocation)
+    return _plan_inventory(services)
+
+
+def _plan_inventory(services: PluginServices) -> CommandResult:
     state, _ = _load_plan_state(services)
     raw_entries = _list_plan_entries(services)
     if not raw_entries:
@@ -268,7 +273,16 @@ def plan_list(args: NoArguments, *, invocation: CommandInvocation, services: Plu
     )
 
 
+def _prepare_plan_use(_invocation: CommandInvocation, services: PluginServices) -> CommandPresentation:
+    inventory = _plan_inventory(services)
+    if inventory.presentation is not None:
+        return inventory.presentation
+    assert inventory.output is not None  # Empty inventory carries its explanatory message.
+    return present("Session Plans", MarkdownViewData(inventory.output))
+
+
 @command(
+    prepare_input=_prepare_plan_use,
     args=_PlanUseArgs,
     name="plan.use",
     description="Select which plan file under local://plans/ is active.",
