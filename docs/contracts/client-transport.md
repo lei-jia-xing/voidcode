@@ -22,7 +22,7 @@ return 404 JSON. Explicit `allow_origin` restrictions apply to both HTTP and Web
 
 | Subcommand | Purpose | Exit code |
 |---|---|---|
-| `run [PROMPT] [-c \| --session ID] [--max-steps N] [--root-action-budget N]` | Execute an agent turn. Read a prompt from stdin with `-` or no positional prompt, or append piped text to an explicit prompt. | `0` completed/queued, `1` failed or interrupted with `stop_cause == "limit_reached"`, `2` waiting, `130` other interruption |
+| `run [PROMPT] [-c \| --session ID] [--max-steps N] [--root-action-budget N] [--output-schema FILE]` | Execute an agent turn. Read a prompt from stdin with `-` or no positional prompt, or append piped text to an explicit prompt. | `0` completed/queued, `1` failed or interrupted with `stop_cause == "limit_reached"`, `2` waiting, `130` other interruption |
 | `resume <session_id> [--approval-request-id ID --decision allow\|deny] [--max-steps N] [--extend-root-actions N]` | Continue a parked session, optionally resolving approval or adding explicit finite authorization. | same as `run` |
 | `session new [--session ID]` | Create an empty session. | `0` |
 | `session list [--limit N]` | List this workspace's sessions. | `0` |
@@ -53,6 +53,19 @@ that fails during setup, dispatch, or cleanup. This mode is incompatible with
 waiting or queued receipt is not a completed turn. `run --ephemeral` removes
 its temporary state on exit; valid results include `state_retained: false` in
 machine output, so parked requests cannot be resumed.
+
+
+`run --output-schema FILE` loads a regular UTF-8 JSON schema file, at most
+64 KiB, relative to the invocation cwd (not `--workspace`). It uses the same
+[structured terminal output contract](client-runs.md#request-structured-terminal-output)
+as the public SDK, checking the declaration before state admission. Text mode
+prints the original model output and returns a nonzero exit code on schema
+failure. JSON and the single terminal JSONL receipt additionally carry
+`output_data` on success or `output_parse_error` on structured rejection, with
+`status: failed` in the latter case. A queued or parked run is not a completed
+structured result. Resume preserves the admitted schema, even when the file
+changes or disappears; a new `run` must opt in again. Validation failure
+does not undo tool effects or implicitly retry the model.
 
 `max_steps` caps provider dispatches only. A fresh omitted cap is unbounded;
 omitting it on resume retains the checkpoint's existing total cap. An explicit

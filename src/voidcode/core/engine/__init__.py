@@ -517,6 +517,7 @@ class Core(
         root_action_budget: int | None = None,
         images: tuple[ImageAttachment, ...] = (),
         interaction: Literal["interactive", "unattended"] | None = None,
+        output_schema: Mapping[str, object] | None = None,
     ) -> CoreResult:
         return self._run_coordinator.run(
             prompt,
@@ -525,6 +526,7 @@ class Core(
             root_action_budget=root_action_budget,
             images=images,
             interaction=interaction,
+            output_schema=output_schema,
         )
 
     def run_existing(self, session_id: str, spec: RunSpec, *, on_update: Callable[[AdmissionReceipt | CoreResult], None] | None = None) -> CoreResult:

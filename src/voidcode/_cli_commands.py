@@ -390,6 +390,28 @@ def _load_cli_images(image_paths: Sequence[str]) -> tuple[ImageAttachment, ...]:
     return tuple(item.attachment for item in pending.take())
 
 
+def _load_cli_output_schema(raw_path: str) -> dict[str, object]:
+    """Read the explicit local schema file before core/session admission."""
+    from .sdk.result_schema import TERMINAL_SCHEMA_MAX_BYTES, canonical_terminal_schema, parse_structured_json_object
+    from .sdk.services.model_query import StructuredQueryParseError
+
+    path = Path(raw_path)
+    if not path.is_file():
+        raise ValueError(f"output schema file is missing or not a regular file: {path}")
+    with path.open("rb") as source:
+        raw = source.read(TERMINAL_SCHEMA_MAX_BYTES + 1)
+    if len(raw) > TERMINAL_SCHEMA_MAX_BYTES:
+        raise ValueError("output schema file exceeds the 64 KiB limit")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("output schema file must be UTF-8 JSON") from exc
+    parsed = parse_structured_json_object(text, source="output schema")
+    if isinstance(parsed, StructuredQueryParseError):
+        raise ValueError(parsed.message)
+    return canonical_terminal_schema(parsed)
+
+
 def _call_core_run(
     core: Core,
     prompt: str,
@@ -399,22 +421,16 @@ def _call_core_run(
     root_action_budget: int | None,
     images: tuple[ImageAttachment, ...],
     interaction: Literal["interactive", "unattended"] | None,
+    output_schema: Mapping[str, object] | None = None,
 ) -> CoreResult:
-    if images:
-        return core.run(
-            prompt,
-            session_id=session_id,
-            max_steps=max_steps,
-            root_action_budget=root_action_budget,
-            images=images,
-            interaction=interaction,
-        )
     return core.run(
         prompt,
         session_id=session_id,
         max_steps=max_steps,
         root_action_budget=root_action_budget,
+        images=images,
         interaction=interaction,
+        output_schema=output_schema,
     )
 
 
@@ -428,6 +444,7 @@ def _execute_run_streaming(
     images: tuple[ImageAttachment, ...],
     interaction: Literal["interactive", "unattended"] | None,
     on_event: Callable[[str, StoredEvent], None],
+    output_schema: Mapping[str, object] | None = None,
 ) -> CoreResult:
     """Shared worker + commit-wait event tailer for JSONL and live stderr progress."""
     from .core.storage.store import UnknownSession
@@ -435,6 +452,10 @@ def _execute_run_streaming(
 
     _validated_steps(max_steps)
     _validated_root_action_budget(root_action_budget)
+    if output_schema is not None:
+        from .sdk.result_schema import canonical_terminal_schema
+
+        output_schema = canonical_terminal_schema(output_schema)
     if session_id is None:
         target_session_id = core.create_session().session_id
         cursor = 0
@@ -457,6 +478,7 @@ def _execute_run_streaming(
             root_action_budget=root_action_budget,
             images=images,
             interaction=interaction,
+            output_schema=output_schema,
         ),
         on_event=on_event,
     )
@@ -534,6 +556,7 @@ def _run_stream_jsonl(
     root_action_budget: int | None,
     interaction: Literal["interactive", "unattended"] | None,
     images: tuple[ImageAttachment, ...] = (),
+    output_schema: Mapping[str, object] | None = None,
 ) -> CoreResult:
     """Execute one ``core.run`` while streaming committed session events as flushed JSON lines."""
     return _execute_run_streaming(
@@ -544,6 +567,7 @@ def _run_stream_jsonl(
         root_action_budget=root_action_budget,
         images=images,
         interaction=interaction,
+        output_schema=output_schema,
         on_event=_emit_stream_event,
     )
 
@@ -925,6 +949,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str
     if args.command == "run":
         prompt = args.prompt
         images: tuple[ImageAttachment, ...] = tuple(getattr(args, "images_loaded", ()))
+        output_schema: Mapping[str, object] | None = getattr(args, "output_schema_loaded", None)
         target_session_id: str | None = args.session_id
         if getattr(args, "continue_latest", False):
             target_session_id = getattr(args, "resolved_continue_session_id", None) or _latest_session_from_core(core)
@@ -940,6 +965,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str
                 root_action_budget=args.root_action_budget,
                 interaction=None,
                 images=images,
+                output_schema=output_schema,
             )
             _emit_waiting_notice(result, mode="json", quiet=quiet, ephemeral=is_ephemeral, recovery_prefix=recovery_prefix)
             return _run_exit_code(result), _run_cli_payload(result, ephemeral=is_ephemeral)
@@ -958,6 +984,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str
                 max_steps=args.max_steps,
                 root_action_budget=args.root_action_budget,
                 images=images,
+                output_schema=output_schema,
                 interaction=None,
                 on_event=_emit_progress,
             )
@@ -969,6 +996,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str
                 max_steps=args.max_steps,
                 root_action_budget=args.root_action_budget,
                 images=images,
+                output_schema=output_schema,
                 interaction=None,
             )
             result = core.await_foreground_composition(initial)

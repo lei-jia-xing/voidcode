@@ -104,7 +104,7 @@ An initial instruction runs once when the interactive session is ready. If setup
 | Command | Purpose |
 |---|---|
 | `voidcode [PROMPT]` | Start a fresh inline TUI session, optionally with an initial instruction. Use `-c` / `--continue` for the latest active session, or `-s` / `--session ID` to restore explicitly; `--server` / `--token` attaches to a remote core. |
-| `voidcode run "<prompt>"` | Execute an agent turn in a new or existing session (`-c`/`--continue`, `-s`/`--session`, `-i`/`--image`, `--stream-jsonl`, optional `--max-steps`, optional `--root-action-budget`). |
+| `voidcode run "<prompt>"` | Execute an agent turn in a new or existing session (`-c`/`--continue`, `-s`/`--session`, `-i`/`--image`, `--stream-jsonl`, optional `--max-steps`, optional `--root-action-budget`, `--output-schema FILE`). |
 | `voidcode resume <session_id>` | Continue a session, optionally resolving approval (`--approval-request-id`, `--decision allow\|deny`, `--reason`, `--grant-policy`), replacing `--max-steps`, or `--extend-root-actions N`. Use `--stream-jsonl` to stream only newly committed events during resume. |
 | `voidcode auth <login\|logout\|check\|status\|list>` | Manage machine-global provider credentials offline (API key or OAuth PKCE / device-code login, status, readiness check). |
 | `voidcode session list` / `search <query>` / `new` | List workspace sessions, full-text search across session events, or create an empty session (`--session`). |
@@ -118,6 +118,13 @@ An initial instruction runs once when the interactive session is ready. If setup
 | `voidcode completions <bash\|zsh\|fish>` | Generate shell completion scripts from the declarative CLI schema. |
 
 A headless `run --ephemeral` uses temporary state that is removed on exit. Parked approvals or asks and exhausted budgets cannot be resumed, even with `--quiet`; use a persistent run when you need that recovery path. Ephemeral JSON and terminal JSONL results include `state_retained: false`.
+
+Use `voidcode run --output-schema schema.json "Report the test count"` for a
+headless [validated JSON result](docs/contracts/client-runs.md#request-structured-terminal-output).
+The schema is a UTF-8 JSON file relative to the invocation cwd; resuming an
+interrupted or parked run retains its admitted schema without rereading the file.
+With `--json` or `--stream-jsonl`, inspect `status`, `output_data` and
+`output_parse_error`; the original model text remains in `output`.
 
 ### In-session commands
 
