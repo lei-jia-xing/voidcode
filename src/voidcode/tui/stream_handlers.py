@@ -671,7 +671,7 @@ def _activation_committed(app: CoreTuiApp, committed: _ActivationCommittedPayloa
         app._close_live_input()
         app.state.overlays.clear_active()
     app._apply_gate_change(ActivationCommitted(to_revision_id))
-    if app.state.model_switch_in_flight or app.state.suppressed_reload_revision != to_revision_id:
+    if app.state.workspace_config_in_flight == "activation" or app.state.suppressed_reload_revision != to_revision_id:
         app._reload_tui_config()
     catalog.invalidate(app, to_revision_id)
     if not app.catalog_revision:
@@ -679,7 +679,7 @@ def _activation_committed(app: CoreTuiApp, committed: _ActivationCommittedPayloa
     app._streams.refresh_health_async()
     app._present_queued_confirmation()
     suppress_notice = False
-    if app.state.model_switch_in_flight:
+    if app.state.workspace_config_in_flight == "activation":
         app.state.suppressed_reload_revision = to_revision_id
         suppress_notice = True
     elif app.state.suppressed_reload_revision == to_revision_id:

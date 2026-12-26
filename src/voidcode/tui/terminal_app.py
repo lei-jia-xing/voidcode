@@ -435,8 +435,8 @@ class CoreTuiApp:
         """Return active bound chord for a client action or command id."""
         return self._action_chords.get(action_id, action_id)
 
-    def _reload_tui_config(self) -> None:
-        """Hot-reload ``[tui]`` settings (keys, theme, highlights, chrome, statusline) after ``/reload``."""
+    def _reload_tui_config(self, *, saved_theme: str | None = None) -> None:
+        """Hot-reload local presentation settings, honoring a matching explicit theme save."""
         config_root = self._tui_config_dir or (Path(self._workspace_dir) if self._workspace_dir else None)
         if config_root is None:
             return
@@ -457,7 +457,13 @@ class CoreTuiApp:
         self.footer_mode = self.chrome.footer
         self._has_custom_statusline = bool(tui_config.statusline.segments is not None or tui_config.statusline.separator is not None)
         self.show_session = bool(self._cli_show_session or tui_config.show_session)
-        theme_name = self._cli_theme if self._cli_theme is not None else tui_config.theme
+        theme_name = (
+            saved_theme
+            if saved_theme is not None and saved_theme == tui_config.theme
+            else self._cli_theme
+            if self._cli_theme is not None
+            else tui_config.theme
+        )
         self.styles = _resolve_configured_styles(
             self.terminal,
             theme_name=theme_name,

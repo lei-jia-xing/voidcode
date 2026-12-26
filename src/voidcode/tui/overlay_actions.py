@@ -345,9 +345,9 @@ class OverlayCoordinator:
                 app.status_line = f"Preview unavailable: {_safe(exc)}"
             return
         if isinstance(outcome, ThemeSelected) and isinstance(overlay, InteractiveThemePicker):
-            app.state.overlays.clear_active()
-            self.present_queued_confirmation()
-            app._commands.commit_theme(outcome.name)
+            if app._commands.commit_theme(outcome.name):
+                app.state.overlays.clear_active()
+                self.present_queued_confirmation()
             return
         if isinstance(outcome, ThemeCancelled) and isinstance(overlay, InteractiveThemePicker):
             app.state.overlays.clear_active()

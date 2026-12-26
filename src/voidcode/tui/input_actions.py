@@ -207,7 +207,7 @@ class InputRouter:
                 app.status_line = "Attached images are not sent alone — write a prompt; images kept"
                 return
             if line and not line.startswith("/") and prefix_match is None and not draft.startswith(SHELL_ESCAPE_PREFIX):
-                if app.state.model_switch_in_flight:
+                if app.state.workspace_config_in_flight == "activation":
                     app.status_line = "Configuration switch in progress · draft kept"
                     return
                 if app.terminal.is_tty and app.state.upgrade is None and app.client.capabilities.supports(ClientCapability.MODEL_SWITCH):
