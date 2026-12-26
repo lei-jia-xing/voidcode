@@ -429,6 +429,8 @@ class _ContinuationsMixin(_ConnectionStore):
         }
         if "max_steps" in payload:
             queued_payload["max_steps"] = payload["max_steps"]
+        if "output_schema" in payload:
+            queued_payload["output_schema"] = payload["output_schema"]
         with self._lock:
             self._check_open()
             with self._atomic():

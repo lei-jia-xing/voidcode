@@ -219,6 +219,7 @@ def test_claim_pending_followup_marks_failed_on_rehydrate_error() -> None:
         ["corrupt-image-not-dict"],
         "root-1",
         None,
+        None,
     )
     host.store.continuation_status.return_value = ContinuationStatus.CLAIMED
 

@@ -15,6 +15,7 @@ from ...sdk.codec import decode_provider_result, decode_tool_call, encode_tool_c
 from ...sdk.hooks import StopCause, ToolPolicyAsk, ToolPolicyDecision, ToolPolicyDeny
 from ...sdk.provider import ProviderTurnRequest, ProviderTurnResult
 from ...sdk.services import BudgetExhaustion
+from ...sdk.services.model_query import StructuredQueryParseError
 from ...sdk.tools import ApprovalDiffPreview, ToolCall, ToolDiagnostics, ToolEffect, ToolFailure, extract_diff_preview
 from ..cancellation import Cancellation
 from ..events import EventType
@@ -30,7 +31,6 @@ from ..execution import (
 from ..storage.store import (
     CheckpointBinding,
     CheckpointKind,
-    ContinuationStatus,
     EventDraft,
     RootBudgetExhausted,
     SessionStatus,
@@ -47,6 +47,7 @@ from ._turn_outcomes import (
     decide_terminal_stop,
     decide_tool_approval,
     fail_turn_execution,
+    settle_model_terminal,
     stop_turn_execution,
 )
 from ._turn_provider import (
@@ -103,6 +104,8 @@ class TurnDriver:
         pending_ask: Mapping[str, object] | None = None,
         stop_cause: StopCause | None = None,
         budget_exhaustion: BudgetExhaustion | None = None,
+        output_data: Mapping[str, object] | None = None,
+        output_parse_error: StructuredQueryParseError | None = None,
     ) -> CoreResult:
         return build_turn_result(
             self._host,
@@ -114,6 +117,8 @@ class TurnDriver:
             pending_ask=pending_ask,
             stop_cause=stop_cause,
             budget_exhaustion=budget_exhaustion,
+            output_data=output_data,
+            output_parse_error=output_parse_error,
         )
 
     def budget_admission(self, execution: _Execution) -> CoreResult | None:
@@ -567,27 +572,7 @@ class TurnDriver:
             execution.accepted_yield_output = None
             execution.paused_turn_continuations = 0
             with self._host.dispatch("session_end") as end_snapshot:
-                end_events = self._host.governance.lifecycle_events(execution, end_snapshot, "session_end", status="completed")
-            self._host.commit_pipeline.commit(
-                execution,
-                SessionStatus.COMPLETED,
-                CheckpointKind.TERMINAL,
-                EventDraft(
-                    EventType.RUN_COMPLETED,
-                    "core",
-                    "core",
-                    {
-                        "output": yielded_output,
-                        "accepted_yield": True,
-                        "logical_turn": execution.cursor.logical_turn,
-                        **self._host.measured_run_elapsed_fields(execution, now_ms=self._host.now_ms()),
-                    },
-                ),
-                *end_events,
-                completed_continuation_id=execution.cursor.continuation_id,
-                completed_continuation_status=ContinuationStatus.COMPLETED,
-            )
-            return self.result(execution, output=yielded_output, stop_cause="completed")
+                return settle_model_terminal(self._host, execution, end_snapshot, yielded_output, accepted_yield=True, result_fn=self.result)
 
         return "continue"
 

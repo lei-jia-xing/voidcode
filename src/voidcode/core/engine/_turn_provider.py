@@ -29,12 +29,12 @@ from ..execution import _Execution
 from ..storage.store import (
     CheckpointBinding,
     CheckpointKind,
-    ContinuationStatus,
     EventDraft,
     SessionOverlayRecord,
     SessionStatus,
 )
 from ._turn_contracts import MODEL_CONFIGURATION_GUIDANCE, CoreResult, TurnExecutionHost, TurnExecutionSnapshot
+from ._turn_outcomes import settle_model_terminal
 from .governance import request_window
 
 MAX_PAUSED_TURN_CONTINUATIONS = 4
@@ -207,6 +207,7 @@ def setup_provider_dispatch(
             execution,
             model=model,
             tool_schema_characters=schema_chars,
+            terminal_output_schema=cursor.output_schema,
         )
     except ValueError as exc:
         return fail_fn(execution, str(exc))
@@ -483,24 +484,6 @@ def settle_model_turn(
         if (cursor.max_steps is None or cursor.step < cursor.max_steps) and host.delegation.remind_parent(execution):
             host.commit_pipeline.commit(execution, SessionStatus.RUNNING, CheckpointKind.READY, model_turn)
             return "continue"
-        host.commit_pipeline.commit(
-            execution,
-            SessionStatus.COMPLETED,
-            CheckpointKind.TERMINAL,
-            model_turn,
-            EventDraft(
-                EventType.RUN_COMPLETED,
-                "core",
-                "core",
-                {
-                    "logical_turn": execution.cursor.logical_turn,
-                    **host.measured_run_elapsed_fields(execution, now_ms=host.now_ms()),
-                },
-            ),
-            *host.governance.lifecycle_events(execution, dispatch_snapshot, "session_end", status="completed"),
-            completed_continuation_id=execution.cursor.continuation_id,
-            completed_continuation_status=ContinuationStatus.COMPLETED,
-        )
-        return result_fn(execution, output=turn.output, stop_cause="completed")
+        return settle_model_terminal(host, execution, dispatch_snapshot, turn.output, model_turn=model_turn, result_fn=result_fn)
 
     return None

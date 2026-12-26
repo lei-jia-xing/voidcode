@@ -152,6 +152,7 @@ class RunRequest(SessionParams):
     root_action_budget: int | None = Field(default=None, ge=0, le=SQLITE_INT_MAX)
     images: list[ImageAttachmentPayload] = Field(default_factory=list)
     interaction: Literal["interactive", "unattended"] | None = None
+    output_schema: dict[str, object] | None = None
 
 
 class ApprovalPolicyRevokeRequest(SessionParams):

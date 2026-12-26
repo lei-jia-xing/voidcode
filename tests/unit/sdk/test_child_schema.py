@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from voidcode.sdk.child_schema import DELIVERY_SENTENCE, compose_child_prompt
@@ -56,6 +58,8 @@ def test_valid_delivery_returns_owned_data_only() -> None:
         '{"x": NaN}',
         '{"x":1,"x":2}',
         '{"nested":[{"x":1,"x":2}]}',
+        r'{"value":"\ud800"}',
+        r'{"nested":[{"\udc00":1}]}',
         '{"x": Infinity}',
         '{"x": -1e999}',
         '{"x": 1} {}',
@@ -107,3 +111,20 @@ def test_unproductive_schema_cycle_is_a_typed_failure() -> None:
     result = parse_structured_output(canonical_result_schema({"$ref": "#"}), "{}", source="child output")
     assert isinstance(result, StructuredQueryParseError)
     assert result.kind == "schema_violation"
+
+
+def test_valid_unicode_pair_and_literal_emoji_are_preserved() -> None:
+    for raw in (r'{"\ud83e\uddea":"\ud83e\uddea"}', '{"🧪":"🧪"}'):
+        assert parse_structured_output({}, raw, source="child output") == {"🧪": "🧪"}
+
+
+@pytest.mark.parametrize("depth", [64, 300, 700, 1500])
+def test_deep_structured_child_output_fails_without_raising(depth: int) -> None:
+    raw = '{"nested":' * depth + "{}" + "}" * depth
+    error = parse_structured_output({}, raw, source="child output")
+    assert isinstance(error, StructuredQueryParseError) and error.kind == "invalid_json"
+
+
+def test_structured_child_output_at_depth_bound() -> None:
+    raw = '{"nested":' * 63 + "{}" + "}" * 63
+    assert parse_structured_output({}, raw, source="child output") == json.loads(raw)

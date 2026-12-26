@@ -112,6 +112,7 @@ def _rpc_run(core: Core, params: m.RunRequest, *, on_update: Callable[[Admission
             root_action_budget=params.root_action_budget,
             images=tuple(ImageAttachment.from_payload(image.model_dump(exclude_none=True)) for image in params.images),
             interaction=params.interaction,
+            output_schema=params.output_schema,
         ),
         on_update=on_update,
     ).as_payload()
