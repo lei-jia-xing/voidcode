@@ -10,6 +10,9 @@ from typing import TYPE_CHECKING, Literal
 import jsonschema
 from jsonschema.protocols import Validator
 from jsonschema.validators import SPECIFICATIONS
+from referencing import Resource
+from referencing.exceptions import Unresolvable
+from referencing.jsonschema import DRAFT202012
 
 from ._schema_cache import check_draft202012_schema
 from .json_values import json_wire_object, json_wire_value, own_json_object
@@ -37,7 +40,42 @@ def canonical_result_schema(schema: Mapping[str, object]) -> dict[str, object]:
         check_draft202012_schema(wire)
     except jsonschema.exceptions.SchemaError as exc:
         raise ValueError(f"result_schema is not a valid JSON schema: {exc.message}") from exc
+    # Only walk actual subschemas (not annotations or instance data). The
+    # same offline registry and base-URI rules are used for validation.
+    root = Resource.from_contents(wire, default_specification=DRAFT202012)
+    pending = [(root, SPECIFICATIONS.resolver_with_root(root))]
+    visited: set[int] = set()
+    while pending:
+        resource, resolver = pending.pop()
+        current = resource.contents
+        if not isinstance(current, dict) or id(current) in visited:
+            continue
+        visited.add(id(current))
+        for keyword in ("$ref", "$dynamicRef"):
+            if isinstance(ref := current.get(keyword), str):
+                try:
+                    target = resolver.lookup(ref)
+                except Unresolvable as exc:
+                    raise ValueError(f"result_schema contains an unresolved {keyword}: {ref}") from exc
+                if not isinstance(target.contents, (dict, bool)):
+                    raise ValueError(f"result_schema {keyword} does not reference a schema: {ref}")
+                if isinstance(target.contents, dict):
+                    try:
+                        check_draft202012_schema(target.contents)
+                    except jsonschema.exceptions.SchemaError as exc:
+                        raise ValueError(f"result_schema {keyword} refers to an invalid schema: {ref}") from exc
+                pending.append((Resource.from_contents(target.contents, default_specification=DRAFT202012), target.resolver))
+        pending.extend((child, resolver.in_subresource(child)) for child in resource.subresources())
     return wire
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate object member")
+        out[key] = value
+    return out
 
 
 def _finite_float(text: str) -> float:
@@ -57,7 +95,7 @@ def parse_structured_output(
     if not text.strip():
         return StructuredQueryParseError(kind="invalid_json", message=f"{source} is empty")
     try:
-        parsed = json.loads(text, parse_float=_finite_float, parse_constant=_finite_float)
+        parsed = json.loads(text, object_pairs_hook=_unique_object, parse_float=_finite_float, parse_constant=_finite_float)
     except ValueError as exc:
         reason = exc.msg if isinstance(exc, json.JSONDecodeError) else str(exc)
         return StructuredQueryParseError(kind="invalid_json", message=f"{source} is not JSON: {reason}")
@@ -67,6 +105,8 @@ def parse_structured_output(
         schema_validator(json_wire_object(schema)).validate(parsed)
     except jsonschema.ValidationError as exc:
         return StructuredQueryParseError(kind="schema_violation", message=exc.message, path=exc.json_path)
+    except RecursionError:
+        return StructuredQueryParseError(kind="schema_violation", message="schema validation exceeded recursion depth")
     return parsed
 
 

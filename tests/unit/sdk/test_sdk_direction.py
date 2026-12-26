@@ -35,6 +35,14 @@ def test_sdk_cannot_depend_on_implementation_layers() -> None:
                 if target == "voidcode.sdk" or target.startswith("voidcode.sdk."):
                     continue
                 top = target.partition(".")[0]
+                # The declared referencing dependency provides the public offline
+                # JSON Schema resolver. Keep this exception local to that contract.
+                if source.relative_to(root).as_posix() == "result_schema.py" and target in {
+                    "referencing",
+                    "referencing.exceptions",
+                    "referencing.jsonschema",
+                }:
+                    continue
                 if top not in sys.stdlib_module_names and top not in {"pydantic", "jsonschema"}:
                     violations.append(f"{source.name}: prohibited SDK dependency {target}")
     assert not violations, "\n".join(violations)
@@ -99,6 +107,7 @@ assert "voidcode.sdk._client_protocol" not in sys.modules
 assert "voidcode.sdk.ui" not in sys.modules
 assert "pydantic" not in sys.modules
 assert "jsonschema" not in sys.modules
+assert "referencing" not in sys.modules
 """
     subprocess.run([sys.executable, "-c", script], cwd=source, capture_output=True, timeout=10, check=True)
 

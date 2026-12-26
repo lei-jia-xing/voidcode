@@ -14,7 +14,7 @@ VoidCode prioritizes readability, explicit boundaries, and repeatable local veri
 
 VoidCode enforces clean boundaries across its backend layers:
 
-- **`src/voidcode/sdk/`**: The shared contract surface (plugin, tools, commands, services, provider, hooks, views, invocation, history, queries). It may import only the standard library, `pydantic`, and `jsonschema` — never the core or a plugin.
+- **`src/voidcode/sdk/`**: The shared contract surface (plugin, tools, commands, services, provider, hooks, views, invocation, history, queries). It may import only the standard library, `pydantic`, and `jsonschema`, plus the declared public `referencing` resolver API in `result_schema.py` only — never the core or a plugin.
 - **`src/voidcode/core/`**: Governance, append-only persistence, plugin admission and activation, the in-process plugin runtime (`plugins.py`, `services.py`, `processes.py`), and the readable history projection. It imports no concrete plugin, no capability module, and no outer adapter.
 - **`src/voidcode/` (outer product layer)**: `cli.py`, `config.py`, `bootstrap.py`, HTTP/WebSocket RPC transport (`transport/`), and the TUI (`tui/`).
 - **`src/voidcode/capabilities/`**: Shared files, execution, and provider implementations, plus the optional workspace query contracts (`workspace_queries.py`). Imports the SDK and third-party libraries; never imports core or plugins.
