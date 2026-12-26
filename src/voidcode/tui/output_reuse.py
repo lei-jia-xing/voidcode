@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from markdown_it import MarkdownIt
 from rich import box as rich_box
 from rich.text import Text
 
@@ -57,7 +58,6 @@ type CopyableKind = Literal["code", "diff", "message", "tool"]
 
 _PAGE_STEP = 6
 _PREVIEW_LINES = 6
-_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\n]*)$")
 
 _KIND_BADGES: dict[CopyableKind, str] = {
     "code": "code",
@@ -89,38 +89,17 @@ def _one_line_preview(text: str, *, max_chars: int = 48) -> str:
 
 def extract_fenced_code_blocks(markdown_text: str) -> tuple[tuple[str, str], ...]:
     """Extract non-empty fenced code blocks as ``(language, body)`` pairs."""
-    if not markdown_text:
-        return ()
+    # Use the same CommonMark parser/extensions as Rich's Markdown renderer:
+    # fence tokens already remove blockquote/list container prefixes and
+    # Markdown indentation, while preserving meaningful code indentation.
+    tokens = MarkdownIt().enable("strikethrough").enable("table").parse(markdown_text)
     blocks: list[tuple[str, str]] = []
-    fence_char: str | None = None
-    fence_len = 0
-    lang = "text"
-    buf: list[str] = []
-
-    for line in markdown_text.splitlines():
-        if fence_char is None:
-            match = _FENCE_OPEN_RE.match(line)
-            if match is not None:
-                marker, info = match.group(1), match.group(2).strip()
-                fence_char = marker[0]
-                fence_len = len(marker)
-                lang = info.split()[0] if info else "text"
-                buf = []
-        else:
-            stripped = line.strip()
-            if stripped and len(stripped) >= fence_len and set(stripped) == {fence_char}:
-                body = "\n".join(buf)
-                if body.strip():
-                    blocks.append((lang, body))
-                fence_char = None
-                fence_len = 0
-                buf = []
-            else:
-                buf.append(line)
-    if fence_char is not None and buf:
-        body = "\n".join(buf)
-        if body.strip():
-            blocks.append((lang, body))
+    for token in tokens:
+        if token.type == "fence":
+            info = token.info.split()
+            body = token.content.removesuffix("\n")
+            if body.strip():
+                blocks.append((info[0] if info else "text", body))
     return tuple(blocks)
 
 

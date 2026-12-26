@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import threading
@@ -133,6 +134,36 @@ def test_plan_use_offers_saved_plans_in_real_terminal(tmp_path: Path) -> None:
         terminal.send(b"cache\r")
         terminal.until("Active plan set to local://plans/02-cache.md")
         terminal.quit()
+
+
+def test_copy_uses_rendered_markdown_fences_and_preserves_original_reply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TMUX", raising=False)
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    workspace.mkdir()
+    raw = "> ```sh\n> echo COPYQUOTE\n> ```\n\n- Example:\n\n  ```python\n  if True:\n      print('COPYINDENT')\n  ```"
+    with loopback_server([openai_response(message={"role": "assistant", "content": raw}, finish="stop")]) as server:
+        (workspace / "voidcode.toml").write_text(
+            dumps_toml(
+                {
+                    "model": {"model": "endpoint/exact-model"},
+                    "providers": {"endpoint": {"api_key": "fixture", "base_url": f"http://127.0.0.1:{server.server_port}/v1"}},
+                }
+            )
+        )
+        with TuiPty(workspace, state, width=120, height=30) as terminal:
+            terminal.until("exact-model")
+            terminal.send(b"show examples\r")
+            terminal.until("COPYQUOTE")
+            terminal.until("COPYINDENT")
+            for selection, expected in ((0, "echo COPYQUOTE"), (1, "if True:\n    print('COPYINDENT')"), (2, raw)):
+                terminal.send(b"/copy\r")
+                terminal.until("Snippets (3/3)")
+                before = len(terminal.output)
+                terminal.send(b"\x1b[B" * selection + b"\r")
+                terminal.until(f"Copied {len(expected.encode())} bytes")
+                payload = b"\x1b]52;c;" + base64.b64encode(expected.encode()) + b"\x07"
+                assert payload in terminal.output[before:]
+            terminal.quit()
 
 
 def test_model_picker_filters_cancels_and_switches_in_real_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
