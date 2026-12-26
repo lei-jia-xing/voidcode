@@ -350,6 +350,7 @@ class QueuedFollowup:
     created_at: int
     max_steps: int | None = None
     image_count: int = 0
+    has_output_schema: bool = False
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -359,6 +360,7 @@ class QueuedFollowup:
             "created_at": self.created_at,
             "max_steps": self.max_steps,
             "image_count": self.image_count,
+            **({"has_output_schema": True} if self.has_output_schema else {}),
         }
 
     @staticmethod
@@ -400,6 +402,7 @@ class FollowupWithdrawReceipt:
     max_steps: int | None = None
     image_count: int = 0
     withdrawn: bool = True
+    has_output_schema: bool = False
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -410,6 +413,7 @@ class FollowupWithdrawReceipt:
             "max_steps": self.max_steps,
             "image_count": self.image_count,
             "withdrawn": self.withdrawn,
+            **({"has_output_schema": True} if self.has_output_schema else {}),
         }
 
     @staticmethod

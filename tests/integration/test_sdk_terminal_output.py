@@ -340,3 +340,120 @@ def test_deep_decoded_result_is_refused_before_commit(tmp_path: Path, remote: bo
 
         asyncio.run(exercise())
         assert len(server.requests) == 5
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_remote_tui_refuses_recall_of_schema_bearing_sdk_followup(tmp_path: Path, cancelled: bool) -> None:
+    import os
+
+    if os.name != "posix":
+        pytest.skip("requires POSIX PTY support")
+    from tests.fixtures.tui_pty import TuiPty
+    from voidcode.sdk import EventFrame, HeadFrame
+    from voidcode.sdk.json_values import json_wire_value
+
+    arrived, release = Event(), Event()
+
+    def hold(_payload: Mapping[str, object], index: int) -> dict[str, object] | None:
+        if index == 1:
+            arrived.set()
+            assert release.wait(25)
+        return None
+
+    replies = [_answer("FIRST-COMPLETE"), _answer('{"value":9}')]
+    with loopback_server(replies) as server, _client(tmp_path, server, True) as client:
+        server.before_reply = hold
+
+        async def exercise() -> None:
+            async with client:
+                session = await client.create_session("recall")
+                active = await session.start("first")
+                assert isinstance(active, RunHandle)
+                try:
+                    async with asyncio.timeout(8):
+                        while not arrived.is_set():
+                            await asyncio.sleep(0.01)
+                    queued = await session.start(RunSpec("SDK-SCHEMA-QUEUED", output_schema=_SCHEMA))
+                    assert isinstance(queued, QueuedSubmission)
+                    handoff = read_server_handoff(tmp_path / "state")
+                    assert handoff is not None and isinstance(endpoint := handoff["endpoint"], str)
+
+                    def terminal_client() -> TuiPty:
+                        return TuiPty(
+                            tmp_path / "workspace", tmp_path / "state", width=120, height=30, session_id="recall", server=endpoint, token=_TOKEN
+                        )
+
+                    with terminal_client() as terminal:
+                        terminal.until("Queued: SDK-SCHEMA-QUEUED", timeout=10)
+                        terminal.until("output schema; left queued", timeout=10)
+                        assert "Alt+Up edit" not in terminal.screen.visible()
+                        terminal.send(b"\x1b[1;3A")
+                        terminal.until("Cannot recall this follow-up without losing its output schema", timeout=10)
+                        pending = (await session.list_followups()).followups
+                        assert len(pending) == 1 and pending[0].continuation_id == queued.admission.continuation_id
+                        assert pending[0].has_output_schema
+                        if cancelled:
+                            terminal.send(b"\x1b")
+                            terminal.until("original output schema; resend with SDK", timeout=10)
+                            release.set()
+                            terminal.until("Operation aborted", timeout=10)
+                            terminal.send(b"\x1b[1;3A")
+                            terminal.until("Cancelled follow-up used an output schema; resend with SDK", timeout=10)
+                            assert len(server.requests) == 1
+                        else:
+                            plain = await session.start("PLAIN-RECALL")
+                            assert isinstance(plain, QueuedSubmission)
+                            terminal.until("Queued #2: PLAIN-RECALL", timeout=10)
+                            terminal.send(b"\x1b[1;3A")
+                            terminal.until("Queued follow-up recalled to composer", timeout=10)
+                            pending = (await session.list_followups()).followups
+                            assert len(pending) == 1 and pending[0].continuation_id == queued.admission.continuation_id
+                            terminal.send(b"!\r")
+                            terminal.until("Queued #2: PLAIN-RECALL!", timeout=10)
+                            release.set()
+                            await active.wait()
+                            terminal.until('{"value":9}', timeout=15)
+                            terminal.until_gone("Esc to interrupt")
+                        terminal.quit()
+
+                    if cancelled:
+                        with terminal_client() as terminal:
+                            terminal.until("original output schema; resend with SDK", timeout=10)
+                            terminal.send(b"\x1b[1;3A")
+                            terminal.until("Cancelled follow-up used an output schema; resend with SDK", timeout=10)
+                            terminal.quit()
+                        assert len(server.requests) == 1
+                    events = []
+                    async with session.events(follow=False) as frames:
+                        async for frame in frames:
+                            if isinstance(frame, HeadFrame):
+                                events.extend(frame.events)
+                            elif isinstance(frame, EventFrame):
+                                events.append(frame.event)
+                    cid = queued.admission.continuation_id
+                    original = next(event for event in events if event.type == "core.followup_queued" and event.payload.get("continuation_id") == cid)
+                    assert json_wire_value(original.payload["output_schema"]) == _SCHEMA
+                    assert not any(event.type == "core.followup_withdrawn" and event.payload.get("continuation_id") == cid for event in events)
+                    if cancelled:
+                        fact = next(
+                            event for event in events if event.type == "core.followup_cancelled" and event.payload.get("continuation_id") == cid
+                        )
+                        assert fact.payload["has_output_schema"] is True
+                        assert not any(event.type == "core.user_message" and event.payload.get("continuation_id") == cid for event in events)
+                    else:
+                        submitted = next(
+                            event for event in events if event.type == "core.user_message" and event.payload.get("continuation_id") == cid
+                        )
+                        assert json_wire_value(submitted.payload["output_schema"]) == _SCHEMA
+                        terminal_fact = next(event for event in events if event.type == "core.run_completed" and event.run_id == submitted.run_id)
+                        assert terminal_fact.payload["output_data"] == {"value": 9}
+                finally:
+                    release.set()
+
+        asyncio.run(exercise())
+        assert len(server.requests) == (1 if cancelled else 2)
+        if not cancelled:
+            assert [_SCHEMA_NOTE in json.dumps(request) for request in server.requests] == [False, True]
+            # The ordinary eligible followup may steer this structured run,
+            # but cannot replace its retained schema.
+            assert "PLAIN-RECALL!" in json.dumps(server.requests[1])

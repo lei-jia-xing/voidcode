@@ -198,11 +198,13 @@ def normalize_chord(name: str) -> str:
 
 
 def queue_edit_limit(item: QueuedFollowup) -> str | None:
-    """The text editor cannot re-submit attachments or a per-prompt step cap."""
+    """The text editor cannot re-submit attachments, a step cap, or a structured output schema."""
     if item.image_count:
         return "images"
     if item.max_steps is not None:
         return "step limit"
+    if item.has_output_schema:
+        return "output schema"
     return None
 
 

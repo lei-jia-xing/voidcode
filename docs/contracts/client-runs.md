@@ -142,4 +142,6 @@ run; it starts as a separate run after the active one settles, like an
 explicitly step-capped follow-up. Ordinary eligible follow-ups can still
 steer the active turn under the existing queue policy and do not replace
 that run's declared schema. A queued or waiting receipt is not itself a
-structured terminal result.
+structured terminal result. The text-only TUI refuses recall of a pending or
+cancelled schema-bearing follow-up rather than dropping its contract; use the
+SDK to explicitly resubmit one with its schema.

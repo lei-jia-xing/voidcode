@@ -372,6 +372,7 @@ class PendingFollowupRecord:
     created_at: int
     max_steps: int | None
     image_count: int
+    has_output_schema: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -79,7 +79,7 @@ class _FollowupsMixin(_ConnectionStore):
             records: list[PendingFollowupRecord] = []
             for row in rows:
                 cid = str(row[0])
-                prompt, steps, images, _ = _decode_followup_payload(cid, str(row[2]))
+                prompt, steps, images, payload = _decode_followup_payload(cid, str(row[2]))
                 records.append(
                     PendingFollowupRecord(
                         continuation_id=cid,
@@ -88,6 +88,7 @@ class _FollowupsMixin(_ConnectionStore):
                         created_at=int(row[3]),
                         max_steps=steps,
                         image_count=len(images),
+                        has_output_schema=payload.get("output_schema") is not None,
                     )
                 )
             return tuple(records)
@@ -126,7 +127,7 @@ class _FollowupsMixin(_ConnectionStore):
                 cont_revision, cont_status, payload_json, created_at = str(row[3]), str(row[4]), str(row[5]), int(row[6])
                 if cont_status != "pending":
                     raise StoreConflict(f"follow-up {continuation_id!r} cannot be withdrawn in state {cont_status!r}")
-                prompt, steps, images, _ = _decode_followup_payload(continuation_id, payload_json)
+                prompt, steps, images, payload = _decode_followup_payload(continuation_id, payload_json)
                 now = self._clock.now_ms()
                 updated = self._connection.execute(
                     """
@@ -146,6 +147,8 @@ class _FollowupsMixin(_ConnectionStore):
                 }
                 if steps is not None:
                     event_payload["max_steps"] = steps
+                if payload.get("output_schema") is not None:
+                    event_payload["has_output_schema"] = True
                 stored = insert_session_event_locked(
                     self._connection,
                     session_id,
@@ -166,6 +169,7 @@ class _FollowupsMixin(_ConnectionStore):
                     created_at=created_at,
                     max_steps=steps,
                     image_count=len(images),
+                    has_output_schema=payload.get("output_schema") is not None,
                 )
 
     def claim_pending_followup(

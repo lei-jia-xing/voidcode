@@ -160,7 +160,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     want_json = bool(root_args.json or getattr(args, "json", False))
     want_text = bool(root_args.text or getattr(args, "text", False))
-    stream_jsonl = args.command == "run" and bool(getattr(args, "stream_jsonl", False))
+    stream_jsonl = args.command in ("run", "resume") and bool(getattr(args, "stream_jsonl", False))
     if want_json and want_text:
         parser.error("--json and --text cannot be used together")
     if stream_jsonl and want_text:

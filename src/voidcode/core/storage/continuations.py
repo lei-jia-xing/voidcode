@@ -681,6 +681,8 @@ class _ContinuationsMixin(_ConnectionStore):
                     }
                     if type(payload.get("max_steps")) is int:
                         cancelled_payload["max_steps"] = payload["max_steps"]
+                    if payload.get("output_schema") is not None:
+                        cancelled_payload["has_output_schema"] = True
                     self._append_event_at_tip_locked(
                         session_id,
                         revision_id=str(row[4]),

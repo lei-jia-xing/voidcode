@@ -515,6 +515,8 @@ def recall_cancelled_followup(
     try:
         if followup.max_steps is not None:
             raise ValueError("Original follow-up used an explicit step cap; resend with that cap")
+        if followup.has_output_schema:
+            raise ValueError("Original follow-up used an output schema; resend with SDK")
         if len(followup.images) != followup.image_count:
             raise ValueError("Original attachments unavailable; reattach them before resending the text")
         if (

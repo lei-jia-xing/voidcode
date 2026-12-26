@@ -327,6 +327,7 @@ def _followup_from_payload(payload: Mapping[str, object], *, revision_id: str) -
         created_at=0,
         max_steps=raw_steps if type(raw_steps) is int else None,
         image_count=raw_images if type(raw_images) is int and raw_images >= 0 else 0,
+        has_output_schema=payload.get("has_output_schema") is True or payload.get("output_schema") is not None,
     )
 
 
@@ -483,7 +484,9 @@ def _followup_cancelled(app: CoreTuiApp, payload: Mapping[str, object], rows: li
         )
     except ValueError:
         images = ()
-    record = events.CancelledFollowup(queued.continuation_id, queued.prompt, queued.image_count, images, queued.max_steps)
+    record = events.CancelledFollowup(
+        queued.continuation_id, queued.prompt, queued.image_count, images, queued.max_steps, has_output_schema=queued.has_output_schema
+    )
     previous = app.state.cancelled_followups.get(app.state.session_id, ())
     if not any(item.continuation_id == record.continuation_id for item in previous):
         app.state.cancelled_followups[app.state.session_id] = (*previous, record)[-HISTORY_DEPTH:]
@@ -492,7 +495,7 @@ def _followup_cancelled(app: CoreTuiApp, payload: Mapping[str, object], rows: li
     preview = " ".join(record.prompt.split())
     preview = safe(preview[:120] + ("…" if len(preview) > 120 else ""))
     hint = action_hint(app.effective_shortcut_for, "followup.withdraw", "recall cancelled")
-    if record.max_steps is not None or len(images) != record.image_count:
+    if record.max_steps is not None or len(images) != record.image_count or record.has_output_schema:
         hint = ""
     image_hint = ""
     if record.image_count:
@@ -501,6 +504,8 @@ def _followup_cancelled(app: CoreTuiApp, payload: Mapping[str, object], rows: li
             image_hint += " · reattach images to resend"
     if record.max_steps is not None:
         image_hint += f" · original step cap {record.max_steps}; resend with explicit cap"
+    if record.has_output_schema:
+        image_hint += " · original output schema; resend with SDK"
     if not hint:
         hint = " · text in Up history"
     rows.extend(prefixed_rows("Cancelled queued follow-up (not sent):", f"{preview}{image_hint}{hint}", app.styles, slot="warning"))

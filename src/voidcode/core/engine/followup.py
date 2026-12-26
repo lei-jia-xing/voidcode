@@ -215,6 +215,7 @@ class FollowupManager:
                     created_at=row.created_at,
                     max_steps=row.max_steps,
                     image_count=row.image_count,
+                    has_output_schema=row.has_output_schema,
                 )
                 for row in rows
             ),
@@ -249,6 +250,7 @@ class FollowupManager:
             max_steps=record.max_steps,
             image_count=record.image_count,
             withdrawn=True,
+            has_output_schema=record.has_output_schema,
         )
 
     def queue_followup(

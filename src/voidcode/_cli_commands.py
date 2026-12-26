@@ -439,22 +439,41 @@ def _execute_run_streaming(
         except KeyError, UnknownSession:
             # Core.run admits a fresh named session; absence before its first commit is expected.
             cursor = 0
+    return _execute_streaming_operation(
+        core,
+        session_id=target_session_id,
+        cursor=cursor,
+        operation=lambda: _call_core_run(
+            core,
+            prompt,
+            session_id=target_session_id,
+            max_steps=max_steps,
+            root_action_budget=root_action_budget,
+            images=images,
+            interaction=interaction,
+        ),
+        on_event=on_event,
+    )
+
+
+def _execute_streaming_operation(
+    core: Core,
+    *,
+    session_id: str,
+    cursor: int,
+    operation: Callable[[], CoreResult],
+    on_event: Callable[[str, StoredEvent], None],
+) -> CoreResult:
+    """Tail only newly committed session events during a foreground operation."""
+    from .core.storage.store import UnknownSession
+
     result_box: list[CoreResult] = []
     error_box: list[BaseException] = []
     done = threading.Event()
 
     def _worker() -> None:
         try:
-            initial = _call_core_run(
-                core,
-                prompt,
-                session_id=target_session_id,
-                max_steps=max_steps,
-                root_action_budget=root_action_budget,
-                images=images,
-                interaction=interaction,
-            )
-            result_box.append(core.await_foreground_composition(initial))
+            result_box.append(core.await_foreground_composition(operation()))
         except BaseException as exc:
             error_box.append(exc)
         finally:
@@ -465,13 +484,13 @@ def _execute_run_streaming(
         nonlocal cursor
         while True:
             try:
-                batch = core.events_after(target_session_id, after_sequence=cursor, limit=100)
+                batch = core.events_after(session_id, after_sequence=cursor, limit=100)
             except KeyError, UnknownSession:
                 return
             if not batch:
                 return
             for event in batch:
-                on_event(target_session_id, event)
+                on_event(session_id, event)
                 cursor = event.sequence
             if len(batch) < 100:
                 return
@@ -511,8 +530,6 @@ def _run_stream_jsonl(
     images: tuple[ImageAttachment, ...] = (),
 ) -> CoreResult:
     """Execute one ``core.run`` while streaming committed session events as flushed JSON lines."""
-    from .transport.projection import event_payload
-
     return _execute_run_streaming(
         core,
         prompt,
@@ -521,8 +538,14 @@ def _run_stream_jsonl(
         root_action_budget=root_action_budget,
         images=images,
         interaction=interaction,
-        on_event=lambda sid, ev: emit_json(event_payload(sid, ev), flush=True),
+        on_event=_emit_stream_event,
     )
+
+
+def _emit_stream_event(session_id: str, event: StoredEvent) -> None:
+    from .transport.projection import event_payload
+
+    emit_json(event_payload(session_id, event), flush=True)
 
 
 def _auth_store() -> AuthStore:
@@ -973,6 +996,17 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str
 
     if args.command == "resume":
         t0 = time.perf_counter()
+        if getattr(args, "stream_jsonl", False):
+            cursor = core.session(args.session_id).last_event_sequence
+            result = _execute_streaming_operation(
+                core,
+                session_id=args.session_id,
+                cursor=cursor,
+                operation=lambda: core.resume(args.session_id, args.resume_request.spec),
+                on_event=_emit_stream_event,
+            )
+            _emit_waiting_notice(result, mode="json", quiet=quiet, ephemeral=False, recovery_prefix=recovery_prefix)
+            return _run_exit_code(result), result.as_payload()
         result = core.await_foreground_composition(core.resume(args.session_id, args.resume_request.spec))
         elapsed_ms = max(0, int((time.perf_counter() - t0) * 1000))
         payload = result.as_payload()

@@ -153,3 +153,43 @@ def test_http_call_failure_is_retained_and_next_call_reconnects(tmp_path: Path):
             assert manager.current_state().servers["demo"].status == "running"
         finally:
             manager.shutdown()
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_public_prompt_discovery_keeps_actual_server_failure(tmp_path: Path, partial: bool) -> None:
+    import asyncio
+
+    from tests.fixtures.core_factory import bundled_plugin_config
+    from voidcode.client import Client
+    from voidcode.config import dumps_toml
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with server() as (bad_url, failures, bad_responses), server() as (good_url, _, good_responses):
+        failures["posts"] = True
+        servers = {"broken": {"transport": "remote-http", "url": bad_url}}
+        if partial:
+            servers["healthy"] = {"transport": "remote-http", "url": good_url}
+        plugins = bundled_plugin_config("mcp")
+        plugins["mcp"] = {"enabled": True, "config": {"servers": servers}}
+        (workspace / "voidcode.toml").write_text(dumps_toml({"plugins": plugins, "policy": {"approval_mode": "yolo"}}), encoding="utf-8")
+
+        async def exercise() -> None:
+            async with Client.local(workspace, state_dir=tmp_path / "state") as client:
+                session = await client.create_session()
+                revision = (await client.command_catalog()).revision_id
+                result = await session.invoke_command("mcp.prompts", {}, expected_revision=revision)
+                if partial:
+                    assert result.status == "ok"
+                    assert result.output is not None and "# healthy" in result.output and "review" in result.output
+                    assert "broken: MCP server error: Server returned an error response" in result.output
+                else:
+                    assert result.status == "error"
+                    assert result.error is not None
+                    assert "broken: MCP server error: Server returned an error response" in result.error
+                    assert "CommandResult" not in result.error
+                assert ("POST", 503) in bad_responses
+                if partial:
+                    assert ("POST", 200) in good_responses
+
+        asyncio.run(exercise())

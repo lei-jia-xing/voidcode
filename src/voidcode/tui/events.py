@@ -309,6 +309,7 @@ class CancelledFollowup:
     images: tuple[ArtifactReference, ...]
     max_steps: int | None = None
     recalled: bool = False
+    has_output_schema: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
