@@ -2,7 +2,10 @@
 
 import json
 import os
+import shlex
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,8 +13,9 @@ import pytest
 from voidcode import cli
 from voidcode._paths import state_directory, state_root
 from voidcode.capabilities.worktrees import default_worktree_base
+from voidcode.core.events import EventType
 from voidcode.core.storage._database import DATABASE_FILENAME, DatabaseChangedError, inspect_database
-from voidcode.core.storage.store import SqliteStore
+from voidcode.core.storage.store import EventDraft, SessionStatus, SqliteStore
 
 
 def test_relative_xdg_never_uses_the_launch_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -62,6 +66,67 @@ def test_inventory_and_read_only_history_after_rename(tmp_path: Path, capsys: py
     assert cli.main(["-C", str(left), "session", "new"]) != 0
     assert not left.exists() and not state_directory(moved).exists()
     assert sorted(p.name for p in left_state.iterdir()) == [DATABASE_FILENAME]
+
+
+@pytest.mark.parametrize("has_session", [True, False])
+def test_missing_custom_state_inventory_lists_exact_retained_context(tmp_path: Path, capsys: pytest.CaptureFixture[str], has_session: bool) -> None:
+    workspace = tmp_path / ("old project's history" if sys.platform != "win32" else "old project history")
+    workspace.mkdir()
+    directory = tmp_path / "custom state"
+    directory.mkdir()
+    database = directory / DATABASE_FILENAME
+    with SqliteStore(database) as store:
+        revision = store.put_revision({})
+        store.record_workspace_revision(str(workspace), revision)
+        if has_session:
+            store.create_session("retained", str(workspace), revision)
+            store.commit_staged(
+                "retained",
+                run_id="fixture-run",
+                revision_id=revision,
+                events=(EventDraft(EventType.USER_MESSAGE, "client", "user", {"content": "recover this history"}),),
+                status=SessionStatus.IDLE,
+            )
+            store.set_session_archived("retained", workspace=str(workspace), archived=True)
+    workspace.rename(tmp_path / "moved")
+    before = database.read_bytes()
+    assert cli.main(["--text", "state", "list", "--state-dir", str(directory)]) == 0
+    output = capsys.readouterr().out
+    hint = next(line.strip().removeprefix("List retained sessions: ") for line in output.splitlines() if "List retained sessions: " in line)
+    copied = shlex.split(hint)
+    assert copied == ["voidcode", "--workspace", str(workspace), "--state-dir", str(directory), "session", "list", "--include-archived"]
+    assert "latest" not in output
+    assert "export SESSION_ID --format md" in output
+
+    # Execute the advertised command from a different cwd with no implicit
+    # custom state-dir or workspace configuration.
+    launcher = [sys.executable, "-m", "voidcode"]
+    result = subprocess.run([*launcher, "--json", *copied[1:]], cwd=tmp_path, text=True, capture_output=True, timeout=20)
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = json.loads(result.stdout)["sessions"]
+    assert [row["session_id"] for row in rows] == (["retained"] if has_session else [])
+    if has_session:
+        exported = subprocess.run(
+            [*launcher, *copied[1:-2], "export", rows[0]["session_id"], "--format", "md"], cwd=tmp_path, text=True, capture_output=True, timeout=20
+        )
+        assert exported.returncode == 0 and "recover this history" in exported.stdout
+
+    assert cli.main(["--json", "state", "list", "--state-dir", str(directory)]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "workspaces": [{"workspace": str(workspace), "state_dir": str(directory), "present": False}],
+        "errors": [],
+    }
+    assert database.read_bytes() == before
+    assert list(directory.iterdir()) == [database]
+
+
+def test_empty_inventory_has_no_recovery_hint(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    directory = tmp_path / "empty-state"
+    directory.mkdir()
+    with SqliteStore(directory / DATABASE_FILENAME):
+        pass
+    assert cli.main(["--text", "state", "list", "--state-dir", str(directory)]) == 0
+    assert capsys.readouterr().out == "No recorded workspaces.\n"
 
 
 def test_settled_inspection_has_no_sidecars_and_rejects_incomplete_wal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

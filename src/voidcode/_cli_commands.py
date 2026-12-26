@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Literal
 from ._cli_render import (
     CliOutputMode,
     OutputPreference,
+    _shell_command,
     emit_json,
     format_bytes,
     render_auth_check_human,
@@ -234,10 +235,15 @@ def _list_state(directory: Path | None, *, mode: CliOutputMode) -> int:
         for entry in entries:
             label = "present" if entry.present else "missing"
             print(f"{entry.workspace!r} ({label})  {entry.state_dir!r}")
+            if not entry.present:
+                command = _shell_command(
+                    ("voidcode", "--workspace", entry.workspace, "--state-dir", entry.state_dir, "session", "list", "--include-archived")
+                )
+                print(f"  List retained sessions: {command}")
         if not entries and not errors:
             print("No recorded workspaces.")
         if any(not entry.present for entry in entries):
-            print("Read a missing workspace's history: voidcode -C <original-path> session export latest --format md")
+            print("To export a listed session, replace 'list --include-archived' with 'export SESSION_ID --format md', using the exact session ID.")
         for error in errors:
             print(f"Could not inspect state: {error!r}", file=sys.stderr)
     return int(bool(errors))
