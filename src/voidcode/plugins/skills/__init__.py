@@ -12,7 +12,7 @@ from .commands import (
     create_skills_command,
 )
 from .config import parse_skills_config
-from .context import SkillsContextProvider
+from .context import FILE_RULES_QUERY, SkillsContextProvider
 from .reader import SkillReader
 from .state import (
     RULES_STATE_SCHEMA_VERSION,
@@ -41,6 +41,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         ),
         commands=(create_skills_command(skills_config), create_skill_show_command(skills_config)),
         context=SkillsContextProvider(skills_config),
+        queries=(FILE_RULES_QUERY,),
         observer=FactObserver(skills_observer, kinds=("invocation_finished",)),
         state=JsonState(
             version=RULES_STATE_SCHEMA_VERSION,

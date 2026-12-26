@@ -14,13 +14,14 @@ from pydantic import ValidationError
 from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.capabilities.prompts import load_prompt
 from voidcode.capabilities.resource_pages import render_stored_artifact_page
+from voidcode.capabilities.workspace_queries import FILE_RULES, FILE_RULES_MAX_PATHS, FileRulesRequest
 from voidcode.sdk.arguments import Arguments, JsonArguments
 from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult, SlashEntry, command, present
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.resources import ResourceReadCaller
-from voidcode.sdk.services import ArtifactServices, ChildOutcome, PluginServices
+from voidcode.sdk.services import ArtifactServices, ChildOutcome, PluginServices, QueryUnavailable
 from voidcode.sdk.tools import TextOutput, ToolEffect
 from voidcode.sdk.views import ChoiceOption, FormField, FormViewData
 
@@ -107,7 +108,7 @@ def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def build_review_prompt(*, workspace: Path, target: ReviewTarget, focus: str | None) -> ReviewPrompt:
+def build_review_prompt(*, workspace: Path, target: ReviewTarget, focus: str | None, services: PluginServices | None = None) -> ReviewPrompt:
     """Build one prompt whose Git diff is clearly delimited as untrusted data."""
     if target.type == "base_branch" and not target.branch:
         raise ValueError("base branch target requires a branch name")
@@ -134,6 +135,24 @@ def build_review_prompt(*, workspace: Path, target: ReviewTarget, focus: str | N
         lead = f"Review the code changes introduced by commit {target.sha}."
 
     parts = [lead, _UNTRUSTED_GUIDANCE]
+    if services is not None:
+        paths = tuple(path for path in diff.changed_paths if not any(0xD800 <= ord(char) <= 0xDFFF for char in path))
+        omitted = len(diff.changed_paths) - len(paths)
+        if omitted:
+            parts.append(f"Scoped rule lookup omitted {omitted} non-UTF-8 path(s); their Git diff remains included.")
+        over_budget = max(0, len(paths) - FILE_RULES_MAX_PATHS)
+        try:
+            rules = FILE_RULES.ask(services, FileRulesRequest(paths=paths[:FILE_RULES_MAX_PATHS]))
+        except QueryUnavailable:
+            rules = None
+        if rules is not None:
+            if over_budget:
+                parts.append(
+                    f"Scoped rule lookup omitted {over_budget} path(s) beyond its {FILE_RULES_MAX_PATHS}-path budget; "
+                    "their Git diff remains included."
+                )
+            if rules.text:
+                parts.append("Workspace rules for reviewed paths (apply only to their scope):\n" + rules.text)
     if instructions:
         parts.append(f"Reviewer focus: {instructions}")
     if diff.skipped_untracked:
@@ -398,7 +417,7 @@ def _invoke_review_command(args: _ReviewArgs, invocation: CommandInvocation, ser
     try:
         parsed = _parse_review_args(invocation.arguments)
         target = resolve_review_target(_target_input(parsed), focus=parsed.focus)
-        prompt = build_review_prompt(workspace=workspace, target=target, focus=parsed.focus)
+        prompt = build_review_prompt(workspace=workspace, target=target, focus=parsed.focus, services=services)
         allowlist = _inspection_allowlist(invocation.context)
     except ValueError as exc:
         return CommandResult(status="error", error=str(exc))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -1030,3 +1031,36 @@ def test_review_factory_rejects_unsupported_config() -> None:
     assert create_plugin({"providers": {}}).commands
     with pytest.raises(ValueError, match="plugin review config has unsupported keys"):
         create_plugin({"max_steps": 8})
+
+
+def test_review_changed_paths_follow_selected_git_target(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    _git(repo, "branch", "base")
+    committed = repo / "committed\nfile.py"
+    committed.write_text("value = 1\n", encoding="utf-8")
+    _git(repo, "add", committed.name)
+    _git(repo, "commit", "-m", "feature")
+    staged = repo / "staged.py"
+    staged.write_text("value = 2\n", encoding="utf-8")
+    _git(repo, "add", staged.name)
+    untracked = repo / "untracked.py"
+    untracked.write_text("value = 3\n", encoding="utf-8")
+    (repo / ".env").write_text("SYNTHETIC=1\n", encoding="utf-8")
+    service = WorkspaceReviewService(workspace=repo)
+    git = git_status_snapshot(repo)
+    assert set(service.diff_all(git=git).changed_paths) == {str(staged), str(untracked)}
+    assert set(service.diff_commit("HEAD", git=git).changed_paths) == {str(committed)}
+    assert set(service.diff_base_branch("base", git=git).changed_paths) == {str(committed), str(staged), str(untracked)}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX supports non-UTF-8 filenames")
+def test_review_keeps_tracked_diff_for_non_utf8_path(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    odd = repo / os.fsdecode(b"odd-\xff.txt")
+    odd.write_text("old\n", encoding="utf-8")
+    _git(repo, "add", odd.name)
+    _git(repo, "commit", "-m", "odd path")
+    odd.write_text("new\n", encoding="utf-8")
+    prompt = build_review_prompt(workspace=repo, target=ReviewTarget(), focus=None, services=FakeServices())
+    assert "+new" in prompt.text
+    assert "omitted 1 non-UTF-8 path(s)" in prompt.text
