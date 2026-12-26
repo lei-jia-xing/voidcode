@@ -89,6 +89,7 @@ execute concurrently, so a long run never blocks session cancellation.
 | `session.get` | `session_id` → session record. |
 | `session.resolve` | `reference` (exact ID, unique prefix, or `latest`) and optional `include_archived` → session record within this workspace; ambiguous references are rejected. Archived visibility applies to latest/prefix; an exact ID can intentionally select an archived session. |
 | `session.show` | `session_id`, optional `events` → durable state. |
+| `session.admission_snapshot` | `session_id`, typed `receipt`, optional `include_result` (run admissions only) → matched receipt and optional exact terminal result; no projected event replay. |
 | `session.run` | `session_id`, `prompt`, optional `max_steps`, `root_action_budget`, `images`, `output_schema` → run result. The schema optionally validates [terminal output](client-runs.md#request-structured-terminal-output). |
 | `session.resume` | `session_id`, optional paired `approval_request_id`/`decision`, `max_steps`, paired `extend_root_actions`/`root_action_grant_id` → run result. |
 | `command.input` | `session_id`, `name`, `expected_revision`, optional `arguments` → read-only prepared input with its captured revision. |

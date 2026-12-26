@@ -12,6 +12,7 @@ from ._client_common import HealthStatus, SessionRow, SessionSearchHit
 from ._client_frames import SessionFrame
 from ._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
 from ._client_run_models import (
+    AdmissionSnapshot,
     ApprovalPolicyListReceipt,
     CancelReceipt,
     FollowupListReceipt,
@@ -188,6 +189,8 @@ class SessionTransport(Protocol):
     ) -> SessionTraceReport: ...
 
     def cancel(self, session_id: str) -> CancelReceipt: ...
+
+    def admission_snapshot(self, session_id: str, receipt: AdmissionReceipt, *, include_result: bool = False) -> AdmissionSnapshot: ...
 
     def cancel_run(self, session_id: str, run_id: str) -> RunCancelReceipt: ...
 

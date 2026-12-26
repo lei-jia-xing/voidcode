@@ -262,9 +262,8 @@ def test_structured_output_wire_envelope_refuses_without_losing_raw(tmp_path: Pa
                 assert result.output_data is None and result.output_parse_error is not None
                 assert "1 MiB result envelope" in result.output_parse_error.message
                 assert isinstance(result.admission, RunAdmission)
-                if not remote:
-                    restored = await (await session.attach_run(result.admission)).wait()
-                    assert restored.output == raw and restored.output_parse_error == result.output_parse_error
+                restored = await (await session.attach_run(result.admission)).wait()
+                assert restored.output == raw and restored.output_parse_error == result.output_parse_error
 
         asyncio.run(exercise())
 

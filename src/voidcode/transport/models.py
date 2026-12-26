@@ -155,6 +155,11 @@ class RunRequest(SessionParams):
     output_schema: dict[str, object] | None = None
 
 
+class AdmissionSnapshotParams(SessionParams):
+    receipt: dict[str, object]
+    include_result: bool = False
+
+
 class ApprovalPolicyRevokeRequest(SessionParams):
     rule_id: str = Field(min_length=1, max_length=128)
 
