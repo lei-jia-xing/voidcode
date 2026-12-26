@@ -14,10 +14,12 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from voidcode.capabilities.files.path_queries import PATH_COMPLETION_QUERY
 from voidcode.core.engine import Core
+from voidcode.core.engine._turn_contracts import CoreResult
 from voidcode.core.log_context import bind_log_context
 from voidcode.maintenance import collect_state_garbage, inspect_prune_plan
 from voidcode.projections.rewind import prepare_branch_summary
 from voidcode.projections.session import show_session
+from voidcode.sdk._client_admission import AdmissionReceipt
 from voidcode.sdk._client_common import (
     ArtifactPageWire,
     SessionRow,
@@ -34,6 +36,7 @@ from voidcode.sdk._client_run_models import (
     CancelReceipt,
     FollowupListReceipt,
     FollowupWithdrawReceipt,
+    RunCancelReceipt,
     RunResult,
     RunSpec,
 )
@@ -100,6 +103,20 @@ def _rpc_session_rewind(core: Core, params: m.RewindRequest) -> dict[str, object
     ).as_payload()
 
 
+def _rpc_run(core: Core, params: m.RunRequest, *, on_update: Callable[[AdmissionReceipt | CoreResult], None] | None = None) -> dict[str, object]:
+    return core.run_existing(
+        params.session_id,
+        RunSpec(
+            params.prompt,
+            max_steps=params.max_steps,
+            root_action_budget=params.root_action_budget,
+            images=tuple(ImageAttachment.from_payload(image.model_dump(exclude_none=True)) for image in params.images),
+            interaction=params.interaction,
+        ),
+        on_update=on_update,
+    ).as_payload()
+
+
 METHODS: dict[str, RpcMethod] = {
     "artifact.read": RpcMethod(
         m.ArtifactReadParams,
@@ -151,20 +168,7 @@ METHODS: dict[str, RpcMethod] = {
         m.SessionReferenceParams, SessionRow, lambda c, p: c.resolve_session(p.reference, include_archived=p.include_archived).as_payload()
     ),
     "session.show": RpcMethod(m.ShowParams, m.ShowBody, lambda c, p: show_session(c, p.session_id, events=p.events)),
-    "session.run": RpcMethod(
-        m.RunRequest,
-        RunResult,
-        lambda c, p: c.run_existing(
-            p.session_id,
-            RunSpec(
-                p.prompt,
-                max_steps=p.max_steps,
-                root_action_budget=p.root_action_budget,
-                images=tuple(ImageAttachment.from_payload(image.model_dump(exclude_none=True)) for image in p.images),
-                interaction=p.interaction,
-            ),
-        ).as_payload(),
-    ),
+    "session.run": RpcMethod(m.RunRequest, RunResult, _rpc_run),
     "session.resume": RpcMethod(
         m.ResumeRequest,
         RunResult,
@@ -257,6 +261,11 @@ METHODS: dict[str, RpcMethod] = {
         m.SessionParams,
         CancelReceipt,
         lambda c, p: {"session_id": p.session_id, "cancellation_requested": c.cancel_session(p.session_id, reason="RPC session cancellation")},
+    ),
+    "run.cancel": RpcMethod(
+        m.RunIdentityParams,
+        RunCancelReceipt,
+        lambda c, p: {"session_id": p.session_id, "run_id": p.run_id, "cancellation_requested": c.cancel_run(p.session_id, p.run_id)},
     ),
     "followup.list": RpcMethod(m.SessionParams, FollowupListReceipt, lambda c, p: c.list_followups(p.session_id).as_payload()),
     "followup.withdraw": RpcMethod(
@@ -376,7 +385,7 @@ class RpcConnection:
                 # Bound tasks before spawning, while leaving room for a cancellation
                 # or unsubscribe even when every ordinary call is occupied.
                 count = len(raw) if isinstance(raw, list) else 1
-                control = isinstance(raw, dict) and raw.get("method") in {"session.cancel", "session.unsubscribe", "session.ack"}
+                control = isinstance(raw, dict) and raw.get("method") in {"session.cancel", "run.cancel", "session.unsubscribe", "session.ack"}
                 if self.active + count > RPC_MAX_PENDING + (8 if control else 0):
                     self.enqueue(failure(None, -32003, "Too many pending calls"))
                     await self.socket.close(code=1013, reason="pending call limit")
@@ -456,7 +465,30 @@ class RpcConnection:
                 params = method.params.model_validate(request.params)
                 sid = getattr(params, "session_id", None)
                 with bind_log_context(session_id=sid if isinstance(sid, str) and sid else None):
-                    result = await asyncio.to_thread(method.invoke, self.core, params)
+                    if isinstance(params, m.RunRequest) and params.notify_updates and not notification:
+                        loop = asyncio.get_running_loop()
+
+                        def observed(update: AdmissionReceipt | CoreResult) -> None:
+                            # This is an observation of an already durable
+                            # commit. Losing the connection cannot stop the run.
+                            try:
+                                loop.call_soon_threadsafe(
+                                    self.enqueue,
+                                    {
+                                        "jsonrpc": "2.0",
+                                        "method": "session.run_update",
+                                        "params": {
+                                            "request_id": identity,
+                                            "result" if isinstance(update, CoreResult) else "receipt": update.as_payload(),
+                                        },
+                                    },
+                                )
+                            except RuntimeError:
+                                pass
+
+                        result = await asyncio.to_thread(_rpc_run, self.core, params, on_update=observed)
+                    else:
+                        result = await asyncio.to_thread(method.invoke, self.core, params)
             return None if notification else {"jsonrpc": "2.0", "id": identity, "result": result}
         except ValidationError as exc:
             first = exc.errors(include_input=False, include_context=False)[0]

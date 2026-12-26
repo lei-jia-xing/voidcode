@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Literal
 
+from ...sdk._client_admission import AdmissionReceipt
 from ...sdk._client_common import SessionRow, SessionSearchHit
 from ...sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
 from ...sdk._client_run_models import ApprovalPolicyListReceipt, ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, ResumeSpec, RunSpec
@@ -508,7 +509,7 @@ class Core(
             interaction=interaction,
         )
 
-    def run_existing(self, session_id: str, spec: RunSpec) -> CoreResult:
+    def run_existing(self, session_id: str, spec: RunSpec, *, on_update: Callable[[AdmissionReceipt | CoreResult], None] | None = None) -> CoreResult:
         """Run on a session that already exists; never recreate a stale handle."""
         return self._run_coordinator.run(
             spec.prompt,
@@ -518,6 +519,7 @@ class Core(
             images=spec.images,
             interaction=spec.interaction,
             create_if_missing=False,
+            on_update=on_update,
         )
 
     def run_internal(

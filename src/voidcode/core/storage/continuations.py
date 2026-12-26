@@ -416,7 +416,7 @@ class _ContinuationsMixin(_ConnectionStore):
         payload: Mapping[str, object],
         *,
         root_id: str,
-    ) -> None:
+    ) -> StoredEvent:
         """Commit the queued continuation and its visible event together."""
         prompt = payload.get("prompt")
         if not isinstance(prompt, str):
@@ -435,7 +435,7 @@ class _ContinuationsMixin(_ConnectionStore):
                 self.enqueue_continuation(
                     continuation_id, "core", session_id, "user_message", run_id, revision_id, payload, root_id=root_id, role="user"
                 )
-                self._append_event_at_tip_locked(
+                return self._append_event_at_tip_locked(
                     session_id,
                     revision_id=revision_id,
                     run_id=run_id or continuation_id,

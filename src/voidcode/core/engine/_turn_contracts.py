@@ -7,6 +7,7 @@ from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
+from ...sdk._client_admission import AdmissionReceipt
 from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object
 from ...sdk.services import BudgetExhaustion
@@ -47,11 +48,13 @@ class CoreResult:
     pending_ask: Mapping[str, object] | None = None
     stop_cause: StopCause | None = None
     budget_exhaustion: BudgetExhaustion | None = None
+    admission: AdmissionReceipt | None = None
+    settled_sequence: int | None = None
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
             "session_id": self.session_id,
-            "run_id": self.run_id,
+            "run_id": None if self.status == "queued" else self.run_id,
             "revision_id": self.revision_id,
             "status": self.status.value if isinstance(self.status, SessionStatus) else self.status,
             "output": self.output,
@@ -66,6 +69,10 @@ class CoreResult:
             payload["stop_cause"] = self.stop_cause
         if self.budget_exhaustion is not None:
             payload["budget_exhaustion"] = asdict(self.budget_exhaustion)
+        if self.admission is not None:
+            payload["admission"] = self.admission.as_payload()
+        if self.settled_sequence is not None:
+            payload["settled_sequence"] = self.settled_sequence
         return payload
 
 

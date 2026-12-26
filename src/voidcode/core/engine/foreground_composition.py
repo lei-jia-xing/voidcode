@@ -191,8 +191,8 @@ class ForegroundCompositionManager:
             if cursor.root_id != record.root_id or cursor.initial_root_budget != record.root_action_budget:
                 raise StoreConflict("foreground composition root authorization does not match the parked checkpoint")
             abort = Cancellation()
-            run_abort_id = uuid4().hex
-            self._host.cancellations.register_run(record.session_id, run_abort_id, abort)
+            # Adoption resumes the same durable run, not a new run identity.
+            self._host.cancellations.register_run(record.session_id, execution.run_id, abort)
             try:
                 self._host.tool_execution.report(execution, call, result)
                 result_after = self._host.turn_driver.drive(execution)

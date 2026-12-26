@@ -49,7 +49,7 @@ from ..storage.store import (
     StoredEvent,
 )
 from ..workspace_lock import WorkspaceLease
-from ._lifecycle_cancel import cancel_session_run, settle_parked_cancel
+from ._lifecycle_cancel import cancel_exact_run, cancel_session_run, settle_parked_cancel
 from .command_runtime import CommandRuntime
 from .continuation_scheduler import ContinuationScheduler
 from .deferred_cancellation import DeferredCancellationManager
@@ -320,6 +320,12 @@ class CoreLifecycle:
     ) -> bool:
         """Signal the currently executing run and command invocations of one session."""
         return cancel_session_run(self, session_id, reason, cause=cause, target=target)
+
+    def cancel_run(self, session_id: str, run_id: str, reason: str = "run cancellation") -> bool:
+        """Signal only one exact run, without cancelling separately queued input."""
+        if not isinstance(run_id, str) or not run_id:
+            raise ValueError("run identity must be non-empty")
+        return cancel_exact_run(self, session_id, run_id, reason)
 
     def settle_parked_cancel(self, session_id: str, reason: str, stop_cause: StopCause) -> None:
         settle_parked_cancel(self, session_id, reason, stop_cause)

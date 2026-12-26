@@ -64,6 +64,7 @@ class Cancellation:
         self._lock = threading.Lock()
         self._cancel_callbacks: list[Callable[[], None]] = []
         self._stop_cause: StopCause = "user_stop"
+        self._cancel_followups = True
         self._linked_event = linked_event
         self._linked_reason = linked_reason
         self._linked_stop_cause_provider = linked_stop_cause_provider
@@ -91,8 +92,17 @@ class Cancellation:
             return self._linked_stop_cause_provider()
         return self._linked_stop_cause
 
-    def set_cancelled(self, value: bool, *, reason: str | None = None, stop_cause: StopCause = "user_stop") -> None:
+    @property
+    def cancel_followups(self) -> bool:
+        """Whether the stop request also cancels unrelated queued session work."""
         with self._lock:
+            return self._cancel_followups
+
+    def set_cancelled(self, value: bool, *, reason: str | None = None, stop_cause: StopCause = "user_stop", cancel_followups: bool = True) -> None:
+        with self._lock:
+            # A later run-only stop cannot narrow an already requested stronger
+            # whole-session stop. A reset prepares the next independent use.
+            self._cancel_followups = ((self._event.is_set() and self._cancel_followups) or cancel_followups) if value else True
             self._reason = reason if value else None
             self._stop_cause = stop_cause if value else "user_stop"
             firing: tuple[Callable[[], None], ...] = ()
@@ -243,6 +253,18 @@ class CancellationCoordinator:
         for signal in signals:
             signal.set_cancelled(True, reason=reason, stop_cause=cause)
         return CancelSelection(abort, len(signals))
+
+    def signal_exact_run(self, session_id: str, run_id: str, *, reason: str) -> CancelSelection:
+        """Signal only this run; never touch commands, pending inputs or a later entry."""
+        with self._lock:
+            entry = self._session_aborts.get(session_id)
+            if entry is None:
+                return CancelSelection(None, 0)
+            if entry[0] != run_id:
+                return CancelSelection(None, 0, blocked=True)
+            abort = entry[1]
+        abort.set_cancelled(True, reason=reason, stop_cause="user_stop", cancel_followups=False)
+        return CancelSelection(abort, 1)
 
     def session_ids(self) -> tuple[str, ...]:
         """Sessions holding a live run signal, for durable settlement by the caller."""

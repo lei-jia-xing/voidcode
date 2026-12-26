@@ -8,6 +8,7 @@ from typing import Annotated, Final, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, PlainValidator, field_validator, model_validator
 
+from ._client_admission import AdmissionReceipt, QueuedAdmission, RunAdmission
 from ._client_common import SessionId, _decode
 from ._client_gate_models import PendingApproval, PendingAsk, PendingComposition, decode_pending_approval
 from .hooks import StopCause
@@ -238,7 +239,7 @@ class RunResult:
     """Outcome of one run/resume call: terminal facts, never a live handle."""
 
     session_id: str
-    run_id: str
+    run_id: str | None
     revision_id: str
     status: Literal["completed", "waiting", "failed", "interrupted", "queued"]
     output: str | None = None
@@ -248,6 +249,19 @@ class RunResult:
     pending_composition: PendingComposition | None = None
     stop_cause: StopCause | None = None
     budget_exhaustion: BudgetExhaustion | None = None
+    admission: AdmissionReceipt | None = None
+    settled_sequence: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.status == "queued":
+            if self.run_id is not None or not isinstance(self.admission, QueuedAdmission):
+                raise ValueError("queued run result requires a queued admission and no run ID")
+        elif self.run_id is None or isinstance(self.admission, QueuedAdmission):
+            raise ValueError("nonqueued run result requires a run ID and no queued admission")
+        if self.admission is not None and self.admission.session_id != self.session_id:
+            raise ValueError("run result admission belongs to another session")
+        if isinstance(self.admission, RunAdmission) and self.admission.run_id != self.run_id:
+            raise ValueError("run result does not match its admission")
 
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> RunResult:
@@ -278,6 +292,10 @@ class RunResult:
                 "remaining": self.budget_exhaustion.remaining,
                 "continue_with": self.budget_exhaustion.continue_with,
             }
+        if self.admission is not None:
+            payload["admission"] = self.admission.as_payload()
+        if self.settled_sequence is not None:
+            payload["settled_sequence"] = self.settled_sequence
         return payload
 
 
@@ -291,6 +309,17 @@ class CancelReceipt:
     @staticmethod
     def from_payload(payload: Mapping[str, object]) -> CancelReceipt:
         return _decode(CancelReceipt, payload, "cancel receipt")
+
+
+@dataclass(frozen=True, slots=True)
+class RunCancelReceipt:
+    session_id: str
+    run_id: str
+    cancellation_requested: bool
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> RunCancelReceipt:
+        return _decode(RunCancelReceipt, payload, "run cancellation")
 
 
 @dataclass(frozen=True, slots=True)

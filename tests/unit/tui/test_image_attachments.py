@@ -11,6 +11,7 @@ import pytest
 
 from tests.fixtures.tui_stubs import StubClient, StubTerminal
 from voidcode.config import parse_config
+from voidcode.sdk import QueuedAdmission
 from voidcode.sdk._client_protocol import ClientCapabilities
 from voidcode.sdk._client_run_models import (
     FollowupWithdrawReceipt,
@@ -237,7 +238,9 @@ def test_clipboard_image_success_attaches_and_announces(monkeypatch: pytest.Monk
 
 def test_queued_followup_carries_images_and_edit_refuses_before_withdrawal() -> None:
     queued_terminal = _Terminal()
-    queued_client = _Client(run_result=RunResult(session_id="s1", run_id="r1", revision_id="rev-1", status="queued"))
+    queued_client = _Client(
+        run_result=RunResult(session_id="s1", run_id=None, revision_id="rev-1", status="queued", admission=QueuedAdmission("s1", "cid-1", "rev-1", 1))
+    )
     app = CoreTuiApp(queued_client, session_id="s1", terminal=queued_terminal)
     app.status_line = ""
     app.state.working.run_active = True

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal, Protocol, runtime_checkable
 
+from ._client_admission import AdmissionReceipt
 from ._client_common import HealthStatus, SessionRow, SessionSearchHit
 from ._client_frames import SessionFrame
 from ._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
@@ -16,6 +17,7 @@ from ._client_run_models import (
     FollowupListReceipt,
     FollowupWithdrawReceipt,
     ResumeSpec,
+    RunCancelReceipt,
     RunResult,
     RunSpec,
 )
@@ -115,7 +117,7 @@ class SessionTransport(Protocol):
 
     def read_artifact(self, sha256: str, *, offset: int = 0, limit: int = 65536) -> ArtifactPage: ...
 
-    def run(self, session_id: str, spec: RunSpec) -> RunResult: ...
+    def run(self, session_id: str, spec: RunSpec, *, on_update: Callable[[AdmissionReceipt | RunResult], None] | None = None) -> RunResult: ...
 
     def resume(self, session_id: str, spec: ResumeSpec | None = None) -> RunResult: ...
 
@@ -186,6 +188,8 @@ class SessionTransport(Protocol):
     ) -> SessionTraceReport: ...
 
     def cancel(self, session_id: str) -> CancelReceipt: ...
+
+    def cancel_run(self, session_id: str, run_id: str) -> RunCancelReceipt: ...
 
     def list_followups(self, session_id: str) -> FollowupListReceipt: ...
 

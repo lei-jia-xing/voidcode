@@ -79,6 +79,10 @@ class SessionParams(RpcModel):
     session_id: SessionId
 
 
+class RunIdentityParams(SessionParams):
+    run_id: str = Field(min_length=1, max_length=128)
+
+
 class SessionReferenceParams(RpcModel):
     reference: SessionId
     include_archived: bool = True
@@ -142,6 +146,7 @@ class ImageAttachmentPayload(RpcModel):
 
 
 class RunRequest(SessionParams):
+    notify_updates: bool = False
     prompt: str = Field(min_length=1, max_length=65536)
     max_steps: int | None = Field(default=None, ge=1)
     root_action_budget: int | None = Field(default=None, ge=0, le=SQLITE_INT_MAX)
