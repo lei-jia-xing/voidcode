@@ -16,6 +16,7 @@ from tests.fixtures.polling import wait_for
 from tests.provider_loopback import openai_response
 from voidcode.client import Client
 from voidcode.config import dumps_toml
+from voidcode.sdk import ClientError
 from voidcode.transport.server import read_server_handoff
 
 
@@ -78,6 +79,17 @@ def test_template_command_idle_and_busy_public_client(tmp_path: Path, remote: bo
                 handoff = read_server_handoff(state)
                 assert handoff is not None and isinstance(handoff["endpoint"], str)
                 url = handoff["endpoint"]
+
+                # Handoff advertises the bound address before the HTTP listener
+                # starts. Await authenticated readiness, not just the file.
+                async def healthy() -> bool:
+                    try:
+                        async with Client.remote(url, token=token) as client:
+                            return (await client.health()).status == "ok"
+                    except ClientError:
+                        return False
+
+                wait_for(lambda: asyncio.run(healthy()), what="template SDK server health")
 
             def target() -> Client:
                 return Client.remote(url, token=token) if remote else Client.local(workspace, state_dir=state)
