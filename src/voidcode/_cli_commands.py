@@ -23,6 +23,7 @@ from ._cli_render import (
     render_auth_status_human,
     render_doctor_human,
     render_error_human,
+    render_recovery_hints,
     render_rewind_restore_preview_human,
     render_rpc_human,
     render_run_progress_event,
@@ -863,6 +864,7 @@ def _emit_waiting_notice(
     mode: CliOutputMode,
     quiet: bool,
     ephemeral: bool,
+    recovery_prefix: Sequence[str] = ("voidcode",),
 ) -> None:
     """Describe recovery from a parked run, including temporary-state loss."""
     if ephemeral and (result.status == "waiting" or result.budget_exhaustion is not None):
@@ -874,29 +876,11 @@ def _emit_waiting_notice(
             file=sys.stderr,
         )
         return
-    if result.status != "waiting" or quiet:
+    if quiet or mode != "json":
         return
-    if mode == "json" and result.pending_approval is not None:
-        raw_req = result.pending_approval.get("request_id", result.pending_approval.get("approval_request_id"))
-        req_id = raw_req if isinstance(raw_req, str) else ""
-        call = result.pending_approval.get("call")
-        raw_tool = call.get("tool_name") if isinstance(call, Mapping) else result.pending_approval.get("tool_name")
-        tool_name = raw_tool if isinstance(raw_tool, str) else ""
-        if req_id:
-            print(
-                f"Approval needed{f' for {tool_name}' if tool_name else ''}: "
-                f"voidcode resume {result.session_id} --approval-request-id {req_id} --decision allow",
-                file=sys.stderr,
-            )
-    if mode == "json" and result.pending_ask is not None:
-        nested = result.pending_ask.get("request")
-        nested_id = nested.get("request_id") if isinstance(nested, Mapping) else None
-        req_id = nested_id if isinstance(nested_id, str) else ""
-        if req_id:
-            print(
-                f"Ask parked: voidcode rpc answer-ask {result.session_id} {req_id} --values '{{...}}' --expected-revision {result.revision_id}",
-                file=sys.stderr,
-            )
+    hints = render_recovery_hints(result.as_payload(), recovery_prefix)
+    for kind, hint in hints.items():
+        print(f"Continue with: {hint}" if kind == "budget" else hint, file=sys.stderr)
 
 
 def _latest_session_from_core(core: Core) -> str:
@@ -907,6 +891,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str
     mode: CliOutputMode = getattr(args, "_output_mode", "json")
     quiet: bool = bool(getattr(args, "_quiet", False))
     err_color = should_colorize(sys.stderr, mode=mode)
+    recovery_prefix: Sequence[str] = getattr(args, "_recovery_prefix", ("voidcode",))
 
     if args.command == "run":
         prompt = args.prompt
@@ -927,7 +912,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str
                 interaction=None,
                 images=images,
             )
-            _emit_waiting_notice(result, mode="json", quiet=quiet, ephemeral=is_ephemeral)
+            _emit_waiting_notice(result, mode="json", quiet=quiet, ephemeral=is_ephemeral, recovery_prefix=recovery_prefix)
             return _run_exit_code(result), _run_cli_payload(result, ephemeral=is_ephemeral)
 
         if mode == "text" and not quiet and hasattr(core, "events_after") and hasattr(core, "commit_generation"):
@@ -977,12 +962,13 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str
                 elapsed_ms=elapsed_ms,
                 err_color=err_color,
                 quiet=quiet,
+                recovery_prefix=recovery_prefix,
             )
             if stdout_text:
                 print(stdout_text)
             if footer_text:
                 print(footer_text, file=sys.stderr)
-        _emit_waiting_notice(result, mode=mode, quiet=quiet, ephemeral=is_ephemeral)
+        _emit_waiting_notice(result, mode=mode, quiet=quiet, ephemeral=is_ephemeral, recovery_prefix=recovery_prefix)
         return _run_exit_code(result)
 
     if args.command == "resume":
@@ -993,12 +979,14 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str
         if mode == "json":
             emit_json(payload)
         else:
-            stdout_text, footer_text = render_run_result_human(payload, elapsed_ms=elapsed_ms, err_color=err_color, quiet=quiet)
+            stdout_text, footer_text = render_run_result_human(
+                payload, elapsed_ms=elapsed_ms, err_color=err_color, quiet=quiet, recovery_prefix=recovery_prefix
+            )
             if stdout_text:
                 print(stdout_text)
             if footer_text:
                 print(footer_text, file=sys.stderr)
-        _emit_waiting_notice(result, mode=mode, quiet=quiet, ephemeral=False)
+        _emit_waiting_notice(result, mode=mode, quiet=quiet, ephemeral=False, recovery_prefix=recovery_prefix)
         return _run_exit_code(result)
 
     if args.command == "session":
@@ -1083,15 +1071,16 @@ def _dispatch_session(core: Core, args: argparse.Namespace, *, mode: CliOutputMo
     raise AssertionError(f"unhandled session command: {args.session_command}")
 
 
-def _emit_rpc(rpc_command: str, payload: object, *, mode: CliOutputMode, color: bool) -> None:
+def _emit_rpc(rpc_command: str, payload: object, *, mode: CliOutputMode, color: bool, recovery_prefix: Sequence[str] = ("voidcode",)) -> None:
     if mode == "json":
         emit_json(payload)
         return
-    print(render_rpc_human(rpc_command, payload, color=color))
+    print(render_rpc_human(rpc_command, payload, color=color, recovery_prefix=recovery_prefix))
 
 
 def _dispatch_rpc(core: Core, args: argparse.Namespace, *, mode: CliOutputMode = "json") -> int:
     color = should_colorize(sys.stdout, mode=mode)
+    recovery_prefix: Sequence[str] = getattr(args, "_recovery_prefix", ("voidcode",))
     if args.rpc_command == "answer-ask":
         result = core.await_foreground_composition(
             core.answer_ask(
@@ -1101,7 +1090,8 @@ def _dispatch_rpc(core: Core, args: argparse.Namespace, *, mode: CliOutputMode =
                 expected_revision=args.expected_revision,
             )
         )
-        _emit_rpc("answer-ask", result.as_payload(), mode=mode, color=color)
+        _emit_rpc("answer-ask", result.as_payload(), mode=mode, color=color, recovery_prefix=recovery_prefix)
+        _emit_waiting_notice(result, mode=mode, quiet=bool(getattr(args, "_quiet", False)), ephemeral=False, recovery_prefix=recovery_prefix)
         return _run_exit_code(result)
     if args.rpc_command == "cancel-ask":
         result = core.await_foreground_composition(
@@ -1111,7 +1101,8 @@ def _dispatch_rpc(core: Core, args: argparse.Namespace, *, mode: CliOutputMode =
                 expected_revision=args.expected_revision,
             )
         )
-        _emit_rpc("cancel-ask", result.as_payload(), mode=mode, color=color)
+        _emit_rpc("cancel-ask", result.as_payload(), mode=mode, color=color, recovery_prefix=recovery_prefix)
+        _emit_waiting_notice(result, mode=mode, quiet=bool(getattr(args, "_quiet", False)), ephemeral=False, recovery_prefix=recovery_prefix)
         return _run_exit_code(result)
     if args.rpc_command == "approval-policies":
         if args.revoke:

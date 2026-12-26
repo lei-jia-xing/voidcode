@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -342,6 +343,50 @@ def render_run_progress_event(event_type: str, payload: Mapping[str, object], *,
     return None
 
 
+def _shell_command(arguments: Sequence[str]) -> str:
+    # PowerShell is the Windows terminal convention for these examples. Its
+    # literal strings escape an apostrophe by doubling it; POSIX shells use
+    # shlex. Keep the fixed executable name unquoted.
+    if sys.platform == "win32":
+        return " ".join(arg if re.fullmatch(r"[a-zA-Z0-9_./:-]+", arg) else "'" + arg.replace("'", "''") + "'" for arg in arguments)
+    return shlex.join(arguments)
+
+
+def render_recovery_hints(payload: Mapping[str, object], prefix: Sequence[str] = ("voidcode",)) -> dict[str, str]:
+    """Present recovery commands from one resolved CLI context, without mutating the wire receipt."""
+    if payload.get("state_retained") is False:
+        return {}
+    session_id = _as_str(payload.get("session_id"), "")
+    if not session_id:
+        return {}
+    hints: dict[str, str] = {}
+    pending = _as_mapping(payload.get("pending_approval"))
+    if pending is not None:
+        req_id = _as_str(pending.get("request_id"), _as_str(pending.get("approval_request_id"), ""))
+        call = _as_mapping(pending.get("call")) or {}
+        tool = _as_str(call.get("tool_name"), _as_str(pending.get("tool_name"), ""))
+        if req_id:
+            command = _shell_command((*prefix, "resume", session_id, "--approval-request-id", req_id, "--decision", "allow"))
+            hints["approval"] = f"Approval needed{f' for {tool}' if tool else ''}: {command}"
+    ask = _as_mapping(payload.get("pending_ask"))
+    if ask is not None:
+        request = _as_mapping(ask.get("request")) or {}
+        req_id = _as_str(request.get("request_id"), "")
+        revision = _as_str(payload.get("revision_id"), "")
+        if req_id and revision:
+            command = _shell_command((*prefix, "rpc", "answer-ask", session_id, req_id, "--values", "{...}", "--expected-revision", revision))
+            hints["ask"] = f"Ask parked: {command}"
+    budget = _as_mapping(payload.get("budget_exhaustion"))
+    if budget is not None:
+        continue_with = _as_str(budget.get("continue_with"))
+        option = {"resume_with_max_steps": "--max-steps", "extend_root_actions": "--extend-root-actions"}.get(continue_with)
+        if option:
+            hints["budget"] = _shell_command((*prefix, "resume", session_id, option)) + " <N>"
+        elif continue_with:
+            hints["budget"] = continue_with
+    return hints
+
+
 def render_run_result_human(
     payload: Mapping[str, object],
     *,
@@ -349,6 +394,7 @@ def render_run_result_human(
     elapsed_ms: int | None = None,
     err_color: bool = False,
     quiet: bool = False,
+    recovery_prefix: Sequence[str] = ("voidcode",),
 ) -> tuple[str, str | None]:
     """Render ``run``/``resume`` outcome: clean answer on stdout, compact metadata footer on stderr."""
     status = _as_str(payload.get("status"), "unknown")
@@ -358,7 +404,7 @@ def render_run_result_human(
     pending_approval = _as_mapping(payload.get("pending_approval"))
     pending_ask = _as_mapping(payload.get("pending_ask"))
     budget_exhaustion = _as_mapping(payload.get("budget_exhaustion"))
-    state_retained = payload.get("state_retained") is not False
+    hints = render_recovery_hints(payload, recovery_prefix)
 
     stdout_text = output.rstrip("\n") if output.strip() else ""
     stderr_lines: list[str] = []
@@ -392,14 +438,11 @@ def render_run_result_human(
     if pending_approval is not None:
         from .sdk.hooks import PolicyApprovalContext
 
-        req_id = _as_str(pending_approval.get("request_id"), _as_str(pending_approval.get("approval_request_id"), ""))
-        call = _as_mapping(pending_approval.get("call")) or {}
-        tool_name = _as_str(call.get("tool_name"), _as_str(pending_approval.get("tool_name"), ""))
         try:
             policy = PolicyApprovalContext.from_payload(pending_approval)
         except ValueError as exc:
             stderr_lines.append(f"Invalid policy approval context: {_safe_terminal_line(str(exc))}. Inspect the JSON receipt before deciding.")
-            req_id = ""
+            hints.pop("approval", None)
         else:
             if policy is not None:
                 stderr_lines.append(f"Policy: {_safe_terminal_line(policy.owner)}")
@@ -407,42 +450,20 @@ def render_run_result_human(
                 if policy.ask.preview is not None:
                     stderr_lines.append("Policy preview:")
                     stderr_lines.extend(f"  {_safe_terminal_line(line)}" for line in policy.ask.preview.split("\n"))
-        if req_id and state_retained:
-            stderr_lines.append(
-                _style(
-                    f"Approval needed{f' for {tool_name}' if tool_name else ''}: "
-                    f"voidcode resume {session_id} --approval-request-id {req_id} --decision allow",
-                    "33",
-                    color=err_color,
-                )
-            )
+        if hint := hints.get("approval"):
+            stderr_lines.append(_style(hint, "33", color=err_color))
     if pending_ask is not None:
         if (ask := _ask_request(pending_ask)) is not None:
             stderr_lines.extend(_ask_question_lines(ask))
-        request = _as_mapping(pending_ask.get("request")) or {}
-        req_id = _as_str(request.get("request_id"), "")
-        if req_id and state_retained:
-            rev = _as_str(payload.get("revision_id"))
-            stderr_lines.append(
-                _style(
-                    f"Ask parked: voidcode rpc answer-ask {session_id} {req_id} --values '{{...}}' --expected-revision {rev}",
-                    "33",
-                    color=err_color,
-                )
-            )
+        if hint := hints.get("ask"):
+            stderr_lines.append(_style(hint, "33", color=err_color))
     if budget_exhaustion is not None:
         dimension = _as_str(budget_exhaustion.get("dimension"), "budget")
         consumed = budget_exhaustion.get("consumed")
         limit = budget_exhaustion.get("limit")
-        continue_with = _as_str(budget_exhaustion.get("continue_with"))
-        if continue_with == "resume_with_max_steps":
-            hint = f"voidcode resume {session_id} --max-steps <N>"
-        elif continue_with == "resume_with_root_action_extension":
-            hint = f"voidcode resume {session_id} --extend-root-actions <N>"
-        else:
-            hint = continue_with
+        hint = hints.get("budget")
         summary = f"Limit reached ({dimension}: {consumed}/{limit})"
-        stderr_lines.append(_style(f"{summary}. Continue with: {hint}" if hint and state_retained else f"{summary}.", "33", color=err_color))
+        stderr_lines.append(_style(f"{summary}. Continue with: {hint}" if hint else f"{summary}.", "33", color=err_color))
     return stdout_text, "\n".join(stderr_lines)
 
 
@@ -910,7 +931,7 @@ def _format_command_result_human(mapping: Mapping[str, object], *, color: bool) 
     return "\n".join(lines)
 
 
-def render_rpc_human(rpc_command: str, payload: object, *, color: bool) -> str:
+def render_rpc_human(rpc_command: str, payload: object, *, color: bool, recovery_prefix: Sequence[str] = ("voidcode",)) -> str:
     mapping = _as_mapping(payload)
     if rpc_command == "catalog" and mapping is not None:
         cmds = _as_seq(mapping.get("commands"))
@@ -929,7 +950,7 @@ def render_rpc_human(rpc_command: str, payload: object, *, color: bool) -> str:
     if rpc_command in ("invoke", "confirm") and mapping is not None:
         return _format_command_result_human(mapping, color=color)
     if rpc_command in ("answer-ask", "cancel-ask") and mapping is not None:
-        out_text, err_text = render_run_result_human(mapping, err_color=color)
+        out_text, err_text = render_run_result_human(mapping, err_color=color, recovery_prefix=recovery_prefix)
         return "\n".join(part for part in (out_text, err_text) if part)
     if rpc_command == "views" and mapping is not None:
         rev = _as_str(mapping.get("revision_id"))

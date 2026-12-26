@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -263,7 +264,9 @@ def test_nontty_run_parked_on_approval_or_ask_exits_nonzero_without_reading_stdi
         payload = json.loads(stdout_json)
         assert payload["status"] == "waiting"
         assert payload["pending_approval"] is not None
-        assert "voidcode resume" in stderr_json
+        hint = next(line for line in stderr_json.splitlines() if line.startswith("Approval needed"))
+        copied = shlex.split(hint.split(": ", 1)[1])
+        assert copied[:6] == ["voidcode", "--workspace", str(workspace.resolve()), "--state-dir", str(state.resolve()), "resume"]
         assert "--approval-request-id" in stderr_json
         assert not (workspace / "blocked.txt").exists()
 
@@ -436,3 +439,17 @@ def test_invalid_run_cannot_admit_approval_override_before_validation(tmp_path: 
         assert result["status"] == "completed" and result["session_id"] == "valid_user%id"
         assert (yolo_workspace / "proof.txt").read_text(encoding="utf-8") == "loopback only\n"
         assert len(server.requests) == 3
+
+
+def test_windows_recovery_hint_uses_powershell_literal_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    from voidcode._cli_render import render_recovery_hints
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    hints = render_recovery_hints(
+        {"session_id": "sid", "pending_ask": {"request": {"request_id": "rid"}}, "revision_id": "rev"},
+        ("voidcode", "--workspace", r"C:\project's space", "--state-dir", r"C:\state & logs"),
+    )
+    assert hints["ask"] == (
+        "Ask parked: voidcode --workspace 'C:\\project''s space' --state-dir 'C:\\state & logs' "
+        "rpc answer-ask sid rid --values '{...}' --expected-revision rev"
+    )

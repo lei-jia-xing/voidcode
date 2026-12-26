@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -16,7 +16,7 @@ from tests.provider_loopback import openai_response
 from voidcode.config import dumps_toml
 
 
-@pytest.mark.parametrize("mode", ["--text", "--json"])
+@pytest.mark.parametrize("mode", ["--text", "--json", "--stream-jsonl"])
 def test_headless_ask_exposes_questions_and_explicit_rpc_answers(tmp_path: Path, mode: str) -> None:
     args = {
         "title": "Choose migration\x1b[2J",
@@ -45,10 +45,10 @@ def test_headless_ask_exposes_questions_and_explicit_rpc_answers(tmp_path: Path,
         openai_response(message={"role": "assistant", "content": None, "tool_calls": [call]}, finish="tool_calls"),
         openai_response(message={"role": "assistant", "content": "ANSWER-ACCEPTED"}, finish="stop"),
     ]
-    workspace = tmp_path / "workspace"
+    workspace = tmp_path / "workspace with spaces"
     workspace.mkdir()
-    state = tmp_path / "state"
-    cli = [sys.executable, "-m", "voidcode", "-C", str(workspace), "--state-dir", str(state)]
+    state = tmp_path / "state with spaces"
+    cli = [sys.executable, "-m", "voidcode"]
     with loopback_server(replies) as server:
         (workspace / "voidcode.toml").write_text(
             dumps_toml(
@@ -60,12 +60,21 @@ def test_headless_ask_exposes_questions_and_explicit_rpc_answers(tmp_path: Path,
             ),
             encoding="utf-8",
         )
-        parked = subprocess.run([*cli, mode, "run", "Clarify tests"], input="", capture_output=True, text=True, timeout=20)
+        parked = subprocess.run(
+            [*cli, "-C", workspace.name, "--state-dir", state.name, "run", mode, "Clarify tests"],
+            cwd=tmp_path,
+            input="",
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
         assert parked.returncode == 2 and len(server.requests) == 1
         assert "\x1b" not in parked.stderr and "\x07" not in parked.stderr
-        command = re.search(r"voidcode rpc answer-ask (\w+) (\w+) --values '\{\.\.\.\}' --expected-revision (\w+)", parked.stderr)
-        assert command is not None, parked.stderr
-        session, request, revision = command.groups()
+        line = next(line for line in parked.stderr.splitlines() if line.startswith("Ask parked: "))
+        copied = shlex.split(line.removeprefix("Ask parked: "))
+        assert copied[:7] == ["voidcode", "--workspace", str(workspace), "--state-dir", str(state), "rpc", "answer-ask"]
+        session, request, values_flag, placeholder, revision_flag, revision = copied[7:]
+        assert (values_flag, placeholder, revision_flag) == ("--values", "{...}", "--expected-revision")
         if mode == "--text":
             assert parked.stdout == ""
             assert f"? input requested: Choose migration\\x1b[2J ({request})" in parked.stderr
@@ -78,29 +87,19 @@ def test_headless_ask_exposes_questions_and_explicit_rpc_answers(tmp_path: Path,
             assert '"test": Tests' in parked.stderr and '"lint": Lint' in parked.stderr
             assert '"note" (text; optional): Optional note\\x07' in parked.stderr
         else:
-            payload = json.loads(parked.stdout)
+            if mode == "--json":
+                payload = json.loads(parked.stdout)
+            else:
+                events = [json.loads(line) for line in parked.stdout.splitlines()]
+                assert [event["type"] for event in events].count("run_result") == 1
+                payload = events[-1]["result"]
             assert payload["status"] == "waiting"
             nested = payload["pending_ask"]["request"]
             assert nested["request_id"] == request and nested["title"] == args["title"]
             assert len(nested["questions"]) == 4 and nested["questions"][2]["options"][1]["id"] == "lint"
-        result = subprocess.run(
-            [
-                *cli,
-                "--json",
-                "rpc",
-                "answer-ask",
-                session,
-                request,
-                "--values",
-                json.dumps({"count": 42, "mode": "safe", "checks": ["test", "lint"]}),
-                "--expected-revision",
-                revision,
-            ],
-            input="",
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
+        answer = json.dumps({"count": 42, "mode": "safe", "checks": ["test", "lint"]})
+        copied[copied.index("{...}")] = answer
+        result = subprocess.run([*cli, "--json", *copied[1:]], cwd=tmp_path, input="", capture_output=True, text=True, timeout=20)
         assert result.returncode == 0, result.stdout + result.stderr
         assert json.loads(result.stdout)["status"] == "completed"
         assert len(server.requests) == 2
