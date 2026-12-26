@@ -54,3 +54,25 @@ def test_mcp_slash_usage_matches_actual_schema_and_transport(tmp_path: Path, wid
             assert any(method == "POST" and status == 200 for method, status in responses)
             assert term.process.poll() is None
             term.quit()
+
+
+def test_mcp_prompt_discovery_failure_shows_server_not_internal_constructor(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    with server() as (url, failures, responses):
+        failures["posts"] = True
+        plugins = bundled_plugin_config("mcp")
+        plugins["mcp"] = {"enabled": True, "config": {"servers": {"broken": {"transport": "remote-http", "url": url}}}}
+        (workspace / "voidcode.toml").write_text(dumps_toml({"plugins": plugins, "policy": {"approval_mode": "yolo"}}), encoding="utf-8")
+        with TuiPty(workspace, tmp_path / "state", width=100, height=28) as term:
+            term.until("no model")
+            term.send(b"/mcp prompts\r")
+            term.until("MCP prompt discovery failed")
+            term.until_screen(
+                lambda screen: "broken: MCP server error: Server returned an error response" in " ".join(screen.visible().split()),
+                "actual MCP server diagnostic",
+            )
+            assert r"\x0a" not in term.screen.document
+            assert "CommandResult" not in term.screen.document
+            assert ("POST", 503) in responses
+            term.quit()
