@@ -159,6 +159,23 @@ class _EventStreamMixin(_ConnectionStore):
                 self._extend_event_cache(session_id, cached, extra)
             return (*prefix, *extra)
 
+    def latest_run_outcome(self, session_id: str, run_id: str, *, after_sequence: int) -> StoredEvent | None:
+        """Read the latest terminal/resumed fact, not projected intervening history."""
+        with self._lock:
+            self._check_open()
+            self.session(session_id)
+            row = self._connection.execute(
+                """
+                SELECT session_id, sequence, run_id, event_type, source, actor, revision_id, payload_json
+                FROM session_events
+                WHERE session_id = ? AND run_id = ? AND sequence > ?
+                  AND event_type IN (?, ?, ?, ?)
+                ORDER BY sequence DESC LIMIT 1
+                """,
+                (session_id, run_id, after_sequence, EventType.RUN_COMPLETED, EventType.RUN_FAILED, EventType.RUN_INTERRUPTED, EventType.RUN_RESUMED),
+            ).fetchone()
+            return None if row is None else _decode_event(row)
+
     def event_views(self, session_id: str, *, after_sequence: int, limit: int, payload_budget: int | None) -> tuple[EventView, ...]:
         """Read a bounded page. Omit bodies that cannot fit even on an empty page."""
         payload = "NULL" if payload_budget is None else "CASE WHEN payload_bytes <= :budget THEN payload_json END"

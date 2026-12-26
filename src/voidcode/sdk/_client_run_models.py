@@ -318,6 +318,25 @@ class RunResult:
 
 
 @dataclass(frozen=True, slots=True)
+class AdmissionSnapshot:
+    """Internal read-only verification of a durable receipt and optional terminal result."""
+
+    matched: bool
+    result: RunResult | None = None
+
+    def __post_init__(self) -> None:
+        if not self.matched and self.result is not None:
+            raise ValueError("an unmatched admission cannot have a result")
+
+    def as_payload(self) -> dict[str, object]:
+        return {"matched": self.matched, "result": None if self.result is None else self.result.as_payload()}
+
+    @staticmethod
+    def from_payload(payload: Mapping[str, object]) -> AdmissionSnapshot:
+        return _decode(AdmissionSnapshot, payload, "admission snapshot")
+
+
+@dataclass(frozen=True, slots=True)
 class CancelReceipt:
     """One cancellation request outcome."""
 

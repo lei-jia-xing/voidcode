@@ -19,7 +19,7 @@ from voidcode.core.log_context import bind_log_context
 from voidcode.maintenance import collect_state_garbage, inspect_prune_plan
 from voidcode.projections.rewind import prepare_branch_summary
 from voidcode.projections.session import show_session
-from voidcode.sdk._client_admission import AdmissionReceipt
+from voidcode.sdk._client_admission import AdmissionReceipt, decode_admission
 from voidcode.sdk._client_common import (
     ArtifactPageWire,
     SessionRow,
@@ -31,6 +31,7 @@ from voidcode.sdk._client_rewind_models import (
     RewindReceipt,
 )
 from voidcode.sdk._client_run_models import (
+    AdmissionSnapshot,
     ApprovalPolicyListReceipt,
     ApprovalPolicyRevokeReceipt,
     CancelReceipt,
@@ -170,6 +171,11 @@ METHODS: dict[str, RpcMethod] = {
     ),
     "session.show": RpcMethod(m.ShowParams, m.ShowBody, lambda c, p: show_session(c, p.session_id, events=p.events)),
     "session.run": RpcMethod(m.RunRequest, RunResult, _rpc_run),
+    "session.admission_snapshot": RpcMethod(
+        m.AdmissionSnapshotParams,
+        AdmissionSnapshot,
+        lambda c, p: c.admission_snapshot(p.session_id, decode_admission(p.receipt), include_result=p.include_result).as_payload(),
+    ),
     "session.resume": RpcMethod(
         m.ResumeRequest,
         RunResult,
