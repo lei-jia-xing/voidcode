@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
 from typing import Literal, Self, cast
 
-from .sdk._client_common import ClientError, HealthStatus, SessionRow, SessionSearchHit
-from .sdk._client_frames import SessionFrame
+from .sdk._client_admission import AdmissionReceipt, QueuedAdmission, RunAdmission
+from .sdk._client_common import ClientError, HealthStatus, SessionRow, SessionSearchHit, StreamEvent
+from .sdk._client_frames import ErrorFrame, EventFrame, HeadFrame, RestartFrame, SessionFrame
 from .sdk._client_protocol import SessionTransport
 from .sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
 from .sdk._client_run_models import (
@@ -22,10 +24,12 @@ from .sdk._client_run_models import (
     FollowupWithdrawReceipt,
     ResumeSpec,
     RootActionExtension,
+    RunCancelReceipt,
     RunResult,
     RunSpec,
 )
 from .sdk._client_stream import StreamCancellation
+from .sdk.codec import decode_provider_result
 from .sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from .sdk.maintenance import PrunePlan, StateGcPlan
 from .sdk.services import ArtifactPage, ContinuationResult, SessionUsageReport
@@ -126,7 +130,7 @@ class Client:
         if not operation.cancelled():
             operation.exception()
 
-    async def _invoke[T](self, fn: Callable[[SessionTransport], T], *, control: bool = False) -> T:
+    def _submit[T](self, fn: Callable[[SessionTransport], T], *, control: bool = False) -> asyncio.Future[T]:
         transport = self._active()
         if control:
             # A stop request must not queue behind long-running model calls
@@ -137,7 +141,10 @@ class Client:
         owned = cast(asyncio.Future[object], operation)
         self._operations.add(owned)
         owned.add_done_callback(self._completed)
-        return await asyncio.shield(operation)
+        return operation
+
+    async def _invoke[T](self, fn: Callable[[SessionTransport], T], *, control: bool = False) -> T:
+        return await asyncio.shield(self._submit(fn, control=control))
 
     async def _finish_close(self) -> None:
         try:
@@ -220,6 +227,78 @@ class Session:
         except ValueError as exc:
             raise ClientError(str(exc), status_code=400, code="invalid_params") from None
         return await self._client._invoke(lambda t: t.run(self.id, spec))
+
+    async def start(self, prompt: str | RunSpec) -> RunHandle | QueuedSubmission:
+        """Wait for an exact durable admission, not for model execution to finish."""
+        self._client._active()
+        try:
+            spec = prompt if isinstance(prompt, RunSpec) else RunSpec(prompt)
+        except ValueError as exc:
+            raise ClientError(str(exc), status_code=400, code="invalid_params") from None
+        loop = asyncio.get_running_loop()
+        admitted: asyncio.Future[AdmissionReceipt] = loop.create_future()
+        settled: asyncio.Future[RunResult] = loop.create_future()
+
+        def observe(update: AdmissionReceipt | RunResult) -> None:
+            def deliver() -> None:
+                if isinstance(update, RunResult):
+                    if not settled.done():
+                        settled.set_result(update)
+                elif not admitted.done():
+                    admitted.set_result(update)
+
+            try:
+                loop.call_soon_threadsafe(deliver)
+            except RuntimeError:
+                pass  # observer gone; the committed run still has an owner
+
+        operation = self._client._submit(lambda t: t.run(self.id, spec, on_update=observe))
+
+        def completed(call: asyncio.Future[RunResult]) -> None:
+            if settled.done():
+                return
+            if call.cancelled():
+                settled.cancel()
+            elif error := call.exception():
+                settled.set_exception(error)
+            else:
+                settled.set_result(call.result())
+
+        operation.add_done_callback(completed)
+        settled.add_done_callback(lambda future: future.exception() if not future.cancelled() else None)
+        await asyncio.wait((admitted, operation), return_when=asyncio.FIRST_COMPLETED)
+        receipt = admitted.result() if admitted.done() else operation.result().admission
+        if receipt is None or receipt.session_id != self.id:
+            raise ClientError("run call did not report its own durable admission", code="outcome_unknown")
+        if isinstance(receipt, QueuedAdmission):
+            return QueuedSubmission(self, receipt)
+        return RunHandle(self, receipt, settled)
+
+    async def _admission_event(self, receipt: AdmissionReceipt) -> StreamEvent:
+        if receipt.session_id != self.id:
+            raise ClientError("admission receipt belongs to another session", status_code=400, code="invalid_params")
+        async with self.events(after_sequence=receipt.sequence - 1, follow=False) as frames:
+            async for frame in frames:
+                for event in _frame_events(frame):
+                    if event.sequence == receipt.sequence and event.revision_id == receipt.revision_id:
+                        return event
+                    break
+                break
+        raise ClientError("admission does not match durable history", status_code=404, code="unknown_run")
+
+    async def attach_run(self, receipt: RunAdmission) -> RunHandle:
+        """Verify a previously saved receipt against its exact committed user event."""
+        event = await self._admission_event(receipt)
+        if event.run_id != receipt.run_id or event.type != "core.user_message" or event.payload.get("trigger") != "user":
+            raise ClientError("run admission does not match durable history", status_code=404, code="unknown_run")
+        return RunHandle(self, receipt, None)
+
+    async def attach_queued(self, receipt: QueuedAdmission) -> QueuedSubmission:
+        """Verify a saved queue receipt; only a still-pending input can be withdrawn."""
+        event = await self._admission_event(receipt)
+        if event.type != "core.followup_queued" or event.payload.get("continuation_id") != receipt.continuation_id:
+            raise ClientError("queued admission does not match durable history", status_code=404, code="unknown_submission")
+        return QueuedSubmission(self, receipt)
 
     async def resume(
         self,
@@ -345,6 +424,160 @@ class Session:
 
     async def withdraw_followup(self, continuation_id: str, *, expected_revision: str) -> FollowupWithdrawReceipt:
         return await self._client._invoke(lambda t: t.withdraw_followup(self.id, continuation_id, expected_revision=expected_revision))
+
+
+@dataclass(frozen=True, slots=True)
+class QueuedSubmission:
+    """A queued input, not a promise of its own separate run."""
+
+    _session: Session
+    admission: QueuedAdmission
+
+    def __post_init__(self) -> None:
+        if self._session.id != self.admission.session_id:
+            raise ClientError("queued admission belongs to another session", status_code=400, code="invalid_params")
+
+    async def withdraw(self) -> FollowupWithdrawReceipt:
+        """Withdraw this exact still-pending input. Claimed/steered input is not cancellable."""
+        return await self._session.withdraw_followup(self.admission.continuation_id, expected_revision=self.admission.revision_id)
+
+
+def _frame_events(frame: SessionFrame) -> tuple[StreamEvent, ...]:
+    if isinstance(frame, HeadFrame):
+        return frame.events
+    if isinstance(frame, EventFrame):
+        return (frame.event,)
+    if isinstance(frame, ErrorFrame):
+        raise ClientError(frame.error, code="stream_error")
+    if isinstance(frame, RestartFrame):
+        raise ClientError("server is restarting; reopen from the last applied event", code="server_restart")
+    raise AssertionError("unknown session frame")
+
+
+class RunHandle:
+    """One positively admitted run, never the current run inferred from session state."""
+
+    def __init__(self, session: Session, admission: RunAdmission, operation: asyncio.Future[RunResult] | None) -> None:
+        if session.id != admission.session_id:
+            raise ClientError("run admission belongs to another session", status_code=400, code="invalid_params")
+        self._session = session
+        self.admission = admission
+        self._operation = operation
+
+    @property
+    def id(self) -> str:
+        return self.admission.run_id
+
+    async def cancel(self) -> RunCancelReceipt:
+        """Stop this exact run only; a later run and pending inputs are untouched."""
+        return await self._session._client._invoke(lambda t: t.cancel_run(self.admission.session_id, self.id), control=True)
+
+    async def wait(self) -> RunResult:
+        """Await the owned call; on reattachment, read its exact durable terminal outcome."""
+        if self._operation is not None:
+            result = await asyncio.shield(self._operation)
+            if result.admission != self.admission or result.run_id != self.id:
+                raise ClientError("run response does not match its admission", code="outcome_unknown")
+            return result
+        terminal: StreamEvent | None = None
+        previous: StreamEvent | None = None
+        completed_output: str | None = None
+        async with self.events(follow=False) as events:
+            async for event in events:
+                if event.type in {"core.run_completed", "core.run_failed", "core.run_interrupted"}:
+                    terminal = event
+                    if event.type == "core.run_completed":
+                        # Ordinary completions commit their exact provider turn
+                        # immediately before the terminal fact; other completion
+                        # sites carry an explicit (possibly null) output.
+                        if "output" in event.payload:
+                            value = event.payload["output"]
+                            if value is not None and not isinstance(value, str):
+                                raise ClientError("invalid committed output", code="protocol_error")
+                            completed_output = value
+                        elif previous is not None and previous.sequence == event.sequence - 1 and previous.type == "core.model_turn":
+                            wire = previous.payload.get("result")
+                            if not isinstance(wire, Mapping):
+                                raise ClientError("invalid committed provider result", code="protocol_error")
+                            completed_output = decode_provider_result(wire).output
+                        else:
+                            raise ClientError("terminal result has no committed output provenance", code="protocol_error")
+                elif event.type == "core.run_resumed":
+                    terminal = None
+                previous = event
+        if terminal is None:
+            raise ClientError("this run has no committed terminal outcome", code="run_pending")
+        status = {"core.run_completed": "completed", "core.run_failed": "failed", "core.run_interrupted": "interrupted"}[terminal.type]
+        body: dict[str, object] = {
+            "session_id": terminal.session_id,
+            "run_id": terminal.run_id,
+            "revision_id": terminal.revision_id,
+            "status": status,
+            "output": completed_output if status == "completed" else None,
+            "error": terminal.payload.get("error") if status == "failed" else terminal.payload.get("reason") if status == "interrupted" else None,
+            "stop_cause": "completed" if status == "completed" else "error" if status == "failed" else terminal.payload.get("stop_cause"),
+            "admission": self.admission.as_payload(),
+        }
+        if terminal.payload.get("budget_exhaustion") is not None:
+            body["budget_exhaustion"] = terminal.payload["budget_exhaustion"]
+        return RunResult.from_payload(body)
+
+    @asynccontextmanager
+    async def events(self, *, after_sequence: int = 0, follow: bool = True) -> AsyncGenerator[AsyncIterator[StreamEvent]]:
+        """Observe just this run's events, starting at its own durable admission.
+
+        A live owned invocation ends observation at its committed return watermark
+        (including a park). Reattached runs support bounded historical replay.
+        """
+        if self._operation is None and follow:
+            raise ClientError("reattached run requires explicit finite replay", code="run_pending")
+        cursor = max(after_sequence, self.admission.sequence - 1)
+        async with self._session.events(after_sequence=cursor, follow=follow) as frames:
+
+            async def selected() -> AsyncGenerator[StreamEvent]:
+                seen = cursor
+                while True:
+                    # A completed operation specifies the exact commit watermark.
+                    watermark = None
+                    if self._operation is not None and self._operation.done() and follow:
+                        watermark = self._operation.result().settled_sequence
+                        if watermark is None:
+                            raise ClientError("run result lacks its commit watermark", code="outcome_unknown")
+                        if seen >= watermark:
+                            return
+                    request = asyncio.create_task(anext(frames))
+                    try:
+                        if self._operation is not None and follow and not self._operation.done():
+                            done, _ = await asyncio.wait((request, self._operation), return_when=asyncio.FIRST_COMPLETED)
+                            if self._operation in done:
+                                watermark = self._operation.result().settled_sequence
+                                if watermark is None:
+                                    raise ClientError("run result lacks its commit watermark", code="outcome_unknown")
+                                if seen >= watermark:
+                                    return
+                        frame = await request
+                    except StopAsyncIteration:
+                        return
+                    finally:
+                        if not request.done():
+                            request.cancel()
+                            await asyncio.gather(request, return_exceptions=True)
+                    for event in _frame_events(frame):
+                        if self._operation is not None and self._operation.done() and follow:
+                            watermark = self._operation.result().settled_sequence
+                            if watermark is None:
+                                raise ClientError("run result lacks its commit watermark", code="outcome_unknown")
+                        if watermark is not None and event.sequence > watermark:
+                            return
+                        seen = event.sequence
+                        if event.run_id == self.id:
+                            yield event
+
+            iterator = selected()
+            try:
+                yield iterator
+            finally:
+                await iterator.aclose()
 
 
 class SessionEvents:

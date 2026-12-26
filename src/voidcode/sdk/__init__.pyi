@@ -27,6 +27,7 @@ from ._ask_validation import (
     validate_ask_answer as validate_ask_answer,
 )
 
+from ._client_admission import AdmissionReceipt as AdmissionReceipt, RunAdmission as RunAdmission, QueuedAdmission as QueuedAdmission
 from ._client_common import (
     ArtifactPageWire as ArtifactPageWire,
     ClientError as ClientError,
@@ -77,6 +78,7 @@ from ._client_run_models import (
     QueuedFollowup as QueuedFollowup,
     RootActionExtension as RootActionExtension,
     RunResult as RunResult,
+    RunCancelReceipt as RunCancelReceipt,
     RunSpec as RunSpec,
 )
 from .hooks import PolicyApprovalContext as PolicyApprovalContext

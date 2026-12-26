@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import logging
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack
+from dataclasses import replace
 from typing import Literal
 from uuid import uuid4
 
+from ...sdk._client_admission import AdmissionReceipt, RunAdmission
 from ...sdk._client_common import validated_session_id
 from ...sdk._client_run_models import (
     CLIENT_PROMPT_MAX_BYTES,
@@ -48,6 +51,18 @@ from .governance import (
 )
 from .turn_execution import CoreResult
 
+logger = logging.getLogger(__name__)
+
+
+def _notify_run_update(observer: Callable[[AdmissionReceipt | CoreResult], None] | None, update: AdmissionReceipt | CoreResult) -> None:
+    if observer is not None:
+        try:
+            observer(update)
+        except Exception:
+            # Observers report already committed facts. A failed observer must
+            # never roll back, abandon or interrupt the driver that owns them.
+            logger.exception("run update observer failed")
+
 
 class RunCoordinator:
     """Manages top-level run, resume, follow-up draining, and startup work recovery."""
@@ -65,6 +80,7 @@ class RunCoordinator:
         images: tuple[ImageAttachment, ...] = (),
         interaction: Literal["interactive", "unattended"] | None = None,
         create_if_missing: bool = True,
+        on_update: Callable[[AdmissionReceipt | CoreResult], None] | None = None,
     ) -> CoreResult:
         return self.run_internal(
             prompt,
@@ -75,6 +91,7 @@ class RunCoordinator:
             images=images,
             interaction=interaction,
             create_if_missing=create_if_missing,
+            on_update=on_update,
         )
 
     def _resolve_root_authorization(
@@ -130,6 +147,7 @@ class RunCoordinator:
         _refuse_reserved_cancelled: bool = False,
         interaction: Literal["interactive", "unattended"] | None = None,
         create_if_missing: bool = True,
+        on_update: Callable[[AdmissionReceipt | CoreResult], None] | None = None,
     ) -> CoreResult:
         # A core-driven child run carries a delegated payload (e.g. a review diff).
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > prompt_max_bytes:
@@ -149,7 +167,10 @@ class RunCoordinator:
                     self._host.check_session(active_sess)
                     if root_action_budget is not None:
                         raise ValueError("a queued follow-up cannot assign a new root action budget; resume with an explicit extension")
-                    return self._host.queue_followup(active_sess, prompt, max_steps, images=images)
+                    result = self._host.queue_followup(active_sess, prompt, max_steps, images=images)
+                    if result.admission is not None:
+                        _notify_run_update(on_update, result.admission)
+                    return result
             except KeyError:
                 pass
         effective_session_id = uuid4().hex if session_id is None else session_id
@@ -172,7 +193,10 @@ class RunCoordinator:
                 if session.status in (SessionStatus.RUNNING, SessionStatus.WAITING):
                     if root_action_budget is not None:
                         raise ValueError("a queued follow-up cannot assign a new root action budget; resume with an explicit extension")
-                    return self._host.queue_followup(session, prompt, max_steps, images=images)
+                    result = self._host.queue_followup(session, prompt, max_steps, images=images)
+                    if result.admission is not None:
+                        _notify_run_update(on_update, result.admission)
+                    return result
                 if not self._host.admits_fresh_work(session):
                     raise ValueError("unfinished session requires explicit resume")
                 root_id, initial_root_budget, birth_model = self._resolve_root_authorization(
@@ -223,15 +247,19 @@ class RunCoordinator:
                     user_payload["root_action_budget"] = root_action_budget
                 if images:
                     user_payload["images"] = [img.as_payload() for img in images]
-                self._host.commit_pipeline.commit(
+                committed = self._host.commit_pipeline.commit(
                     execution,
                     SessionStatus.RUNNING,
                     CheckpointKind.READY,
                     EventDraft(EventType.USER_MESSAGE, "client", "user", user_payload),
                     start_turn=True,
                 )
+                initial = next(event for event in committed if event.event_type == EventType.USER_MESSAGE)
+                admission = RunAdmission(initial.session_id, initial.run_id, initial.revision_id, initial.sequence)
+                _notify_run_update(on_update, admission)
                 log_scope.enter_context(bind_log_context(run_id=execution.session.run_id, revision_id=execution.session.active_revision_id))
-                result = self._host.turn_driver.drive(execution)
+                result = replace(self._host.turn_driver.drive(execution), admission=admission)
+                _notify_run_update(on_update, result)
             finally:
                 try:
                     self._host.cancellations.unregister_run(effective_session_id)

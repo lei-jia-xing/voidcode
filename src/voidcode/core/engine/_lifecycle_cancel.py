@@ -99,6 +99,32 @@ def cancel_session_run(host: CoreLifecycle, session_id: str, reason: str, *, cau
     return bool(selection.signalled) or settled
 
 
+def cancel_exact_run(host: CoreLifecycle, session_id: str, run_id: str, reason: str) -> bool:
+    """Stop only an authenticated live or parked run, leaving queued submissions alone."""
+    host.ensure_open()
+    session = host.session(session_id)
+    if session.run_id != run_id or session.status not in (SessionStatus.RUNNING, SessionStatus.WAITING, SessionStatus.INTERRUPTED):
+        return False
+    selection = host._cancellations.signal_exact_run(session_id, run_id, reason=reason)
+    if selection.blocked:
+        return False
+    if selection.abort is not None:
+        return bool(selection.signalled)
+    checkpoint = host.store.checkpoint(session_id)
+    composition: tuple[str, str] | None = None
+    if checkpoint is not None and checkpoint.run_id == run_id and checkpoint.kind is not CheckpointKind.TERMINAL:
+        if isinstance(checkpoint.payload, Mapping):
+            cursor = _Cursor.model_validate(json_wire_object(checkpoint.payload))
+            if cursor.composition_owner is not None and cursor.composition_id is not None:
+                composition = (cursor.composition_owner, cursor.composition_id)
+    settled = settle_parked_cancel(host, session_id, reason, "user_stop", expected_run_id=run_id, is_bound=True)
+    if settled:
+        if composition is not None:
+            host._background.cancel_action(session_id, composition[0], composition[1], reason)
+        host._delegation.notify_child_state_changed()
+    return settled
+
+
 def _settle_foreground_composition(
     execution: _Execution,
     *,

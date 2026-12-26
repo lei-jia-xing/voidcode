@@ -8,7 +8,7 @@ import json
 import queue
 import threading
 import urllib.parse
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Callable, Mapping
 from typing import Literal
 from uuid import uuid4
 
@@ -18,6 +18,7 @@ from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import ClientConnection, connect
 from websockets.typing import Origin, Subprotocol
 
+from voidcode.sdk._client_admission import AdmissionReceipt, decode_admission
 from voidcode.sdk._client_common import (
     ArtifactPageWire,
     ClientError,
@@ -49,6 +50,7 @@ from voidcode.sdk._client_run_models import (
     FollowupWithdrawReceipt,
     ResumeRequest,
     ResumeSpec,
+    RunCancelReceipt,
     RunResult,
     RunSpec,
 )
@@ -131,6 +133,7 @@ class CoreRpcClient(SessionTransport):
         self._socket: ClientConnection | None = None
         self._reader_thread: threading.Thread | None = None
         self._pending: dict[str, concurrent.futures.Future[object]] = {}
+        self._run_observers: dict[str, Callable[[AdmissionReceipt | RunResult], None]] = {}
         self._streams: dict[str, queue.Queue[_StreamQueueItem]] = {}
         self._closed = False
 
@@ -198,6 +201,22 @@ class CoreRpcClient(SessionTransport):
                 raw = json.loads(text)
                 if isinstance(raw, dict) and "method" in raw:
                     notice = RpcNotification.model_validate(raw)
+                    if notice.method == "session.run_update":
+                        request_id = notice.params.get("request_id")
+                        if not isinstance(request_id, str):
+                            raise ValueError("run admission has no RPC request identity")
+                        with self._lock:
+                            observer = self._run_observers.get(request_id)
+                        if observer is not None:
+                            raw_receipt = notice.params.get("receipt")
+                            raw_result = notice.params.get("result")
+                            if isinstance(raw_receipt, dict) and raw_result is None:
+                                observer(decode_admission(raw_receipt))
+                            elif isinstance(raw_result, dict) and raw_receipt is None:
+                                observer(RunResult.from_payload(raw_result))
+                            else:
+                                raise ValueError("run update must carry exactly one receipt or result")
+                        continue
                     identity = notice.params.get("subscription_id")
                     with self._lock:
                         sink = self._streams.get(identity)
@@ -213,6 +232,7 @@ class CoreRpcClient(SessionTransport):
                     response = RpcFailure.model_validate(raw) if isinstance(raw, dict) and "error" in raw else RpcSuccess.model_validate(raw)
                     with self._lock:
                         future = self._pending.pop(str(response.id), None)
+                        self._run_observers.pop(str(response.id), None)
                     if future is not None:
                         if isinstance(response, RpcFailure):
                             data = response.error.data or {}
@@ -235,6 +255,7 @@ class CoreRpcClient(SessionTransport):
                         if not future.done():
                             future.set_exception(error)
                     self._pending.clear()
+                    self._run_observers.clear()
                     for sink in self._streams.values():
                         while not sink.empty():
                             try:
@@ -244,7 +265,13 @@ class CoreRpcClient(SessionTransport):
                         sink.put_nowait(error)
 
     def _call(
-        self, method: str, params: Mapping[str, object] | None = None, *, timeout: float = 300, subscription: _StreamSubscription | None = None
+        self,
+        method: str,
+        params: Mapping[str, object] | None = None,
+        *,
+        timeout: float = 300,
+        subscription: _StreamSubscription | None = None,
+        on_update: Callable[[AdmissionReceipt | RunResult], None] | None = None,
     ) -> dict[str, object]:
         identity = uuid4().hex
         future: concurrent.futures.Future[object] = concurrent.futures.Future()
@@ -261,16 +288,20 @@ class CoreRpcClient(SessionTransport):
                     raise StreamStopped
                 self._streams[subscription.identity] = subscription.sink
             self._pending[identity] = future
+            if on_update is not None:
+                self._run_observers[identity] = on_update
             try:
                 socket.send(json.dumps({"jsonrpc": "2.0", "id": identity, "method": method, "params": dict(params or {})}, allow_nan=False))
             except Exception as exc:
                 self._pending.pop(identity, None)
+                self._run_observers.pop(identity, None)
                 raise ClientError("RPC send failed; operation outcome may be unknown", code="outcome_unknown") from exc
         try:
             result = future.result(timeout=timeout)
         except TimeoutError as exc:
             with self._lock:
                 self._pending.pop(identity, None)
+                self._run_observers.pop(identity, None)
             raise ClientError("RPC response timed out; operation outcome may be unknown", code="outcome_unknown") from exc
         if not isinstance(result, dict):
             raise ClientError("RPC result must be an object")
@@ -384,7 +415,7 @@ class CoreRpcClient(SessionTransport):
             raise ClientError("malformed artifact page response", status_code=502, code="protocol_error")
         return page
 
-    def run(self, session_id: str, spec: RunSpec) -> RunResult:
+    def run(self, session_id: str, spec: RunSpec, *, on_update: Callable[[AdmissionReceipt | RunResult], None] | None = None) -> RunResult:
         params: dict[str, object] = {"session_id": session_id, "prompt": spec.prompt}
         if spec.max_steps is not None:
             params["max_steps"] = spec.max_steps
@@ -394,7 +425,9 @@ class CoreRpcClient(SessionTransport):
             params["interaction"] = spec.interaction
         if spec.images:
             params["images"] = [img.as_payload() for img in spec.images]
-        return RunResult.from_payload(self._call("session.run", params))
+        if on_update is not None:
+            params["notify_updates"] = True
+        return RunResult.from_payload(self._call("session.run", params, on_update=on_update))
 
     def resume(self, session_id: str, spec: ResumeSpec | None = None) -> RunResult:
         try:
@@ -577,6 +610,9 @@ class CoreRpcClient(SessionTransport):
 
     def cancel(self, session_id: str) -> CancelReceipt:
         return CancelReceipt.from_payload(self._call("session.cancel", {"session_id": session_id}))
+
+    def cancel_run(self, session_id: str, run_id: str) -> RunCancelReceipt:
+        return RunCancelReceipt.from_payload(self._call("run.cancel", {"session_id": session_id, "run_id": run_id}))
 
     def list_followups(self, session_id: str) -> FollowupListReceipt:
         return FollowupListReceipt.from_payload(self._call("followup.list", {"session_id": session_id}))

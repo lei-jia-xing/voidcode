@@ -157,6 +157,7 @@ def build_turn_result(
         pending_ask=pending_ask,
         stop_cause=stop_cause,
         budget_exhaustion=budget_exhaustion,
+        settled_sequence=execution.session.last_event_sequence,
     )
 
 
@@ -193,7 +194,9 @@ def stop_turn_execution(
     cursor.stop_cause = stop_cause
     if decision.interrupt_active_batch:
         host.tool_execution.interrupt_batch(execution, budget_exhaustion=budget_exhaustion)
-    host.cancel_pending_continuations(execution.session.session_id, "core")
+    active_abort = host.active_abort(execution.session.session_id)
+    if active_abort is None or not active_abort.cancelled or active_abort.cancel_followups or host.default_abort.cancelled:
+        host.cancel_pending_continuations(execution.session.session_id, "core")
     stop_payload: dict[str, object] = {
         "reason": message,
         "stop_cause": stop_cause,

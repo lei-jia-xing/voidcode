@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 from uuid import uuid4
 
+from ...sdk._client_admission import QueuedAdmission
 from ...sdk._client_run_models import FollowupListReceipt, FollowupWithdrawReceipt, QueuedFollowup
 from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ImageAttachment
@@ -276,7 +277,9 @@ class FollowupManager:
         if sub.images:
             refs = self.spill_followup_images(sub.images)
             payload["images"] = [ref.as_dict() for ref in refs]
-        self._host.store.enqueue_user_followup(cid, session.session_id, session.run_id or "", self._host.revision_id, payload, root_id=root_id)
+        event = self._host.store.enqueue_user_followup(
+            cid, session.session_id, session.run_id or "", self._host.revision_id, payload, root_id=root_id
+        )
         self._host.notify_commit()
         self._host.notify_child_state_changed()
         return CoreResult(
@@ -284,6 +287,8 @@ class FollowupManager:
             run_id=session.run_id or "",
             revision_id=self._host.revision_id,
             status="queued",
+            admission=QueuedAdmission(event.session_id, cid, event.revision_id, event.sequence),
+            settled_sequence=event.sequence,
         )
 
     def _mark_claimed_failed_best_effort(self, continuation_id: str) -> None:

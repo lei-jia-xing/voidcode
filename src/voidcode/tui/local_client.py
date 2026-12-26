@@ -21,6 +21,7 @@ from voidcode.core.transcript import transcript_entry
 from voidcode.maintenance import collect_state_garbage, inspect_prune_plan
 from voidcode.projections.rewind import prepare_branch_summary
 from voidcode.projections.session import show_session
+from voidcode.sdk._client_admission import AdmissionReceipt, QueuedAdmission, RunAdmission
 from voidcode.sdk._client_common import (
     ClientError,
     HealthModel,
@@ -52,6 +53,7 @@ from voidcode.sdk._client_run_models import (
     FollowupListReceipt,
     FollowupWithdrawReceipt,
     ResumeSpec,
+    RunCancelReceipt,
     RunResult,
     RunSpec,
 )
@@ -285,9 +287,14 @@ class CoreLocalClient(SessionTransport):
         self._validated(session_id)
         return self._call(lambda: show_session(self._core, session_id, events=events))
 
-    def run(self, session_id: str, spec: RunSpec) -> RunResult:
+    def run(self, session_id: str, spec: RunSpec, *, on_update: Callable[[AdmissionReceipt | RunResult], None] | None = None) -> RunResult:
         self._validated(session_id)
-        result = self._call(lambda: self._core.run_existing(session_id, spec))
+
+        def observe(update: AdmissionReceipt | CoreResult) -> None:
+            if on_update is not None:
+                on_update(update if isinstance(update, (RunAdmission, QueuedAdmission)) else self._run_result(update))
+
+        result = self._call(lambda: self._core.run_existing(session_id, spec, on_update=observe if on_update is not None else None))
         return self._run_result(result)
 
     def resume(
@@ -450,6 +457,11 @@ class CoreLocalClient(SessionTransport):
         self._validated(session_id)
         accepted = self._call(lambda: self._core.cancel_session(session_id, reason=f"local cancel for session {session_id}"))
         return CancelReceipt(session_id=session_id, cancellation_requested=bool(accepted))
+
+    def cancel_run(self, session_id: str, run_id: str) -> RunCancelReceipt:
+        self._validated(session_id)
+        accepted = self._call(lambda: self._core.cancel_run(session_id, run_id))
+        return RunCancelReceipt(session_id, run_id, accepted)
 
     def list_followups(self, session_id: str) -> FollowupListReceipt:
         self._validated(session_id)
