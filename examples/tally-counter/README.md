@@ -70,6 +70,10 @@ re-admits the live configuration as a new generation in-session.
   handlers in `__init__.py`. The view returns typed `ViewContent` with a
   `StatusViewData` value; the core supplies its registered name and plugin
   identity and encodes it for clients.
-- Each state write must satisfy the declared schema. Stored versions must match
+- `TALLY_STATE = ModelState(...)` declares the persisted fields once. Its
+  bound store reads typed values with their real CAS version and stages writes
+  using that same explicit version. An absent record gets the initial value
+  without writing a row.
+- Each state write must satisfy the declared model. Stored versions must match
   the declaration exactly. A mismatch refuses startup or reload and leaves the
   saved state intact. See the [plugin contract](../../docs/contracts/plugin.md).

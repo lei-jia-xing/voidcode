@@ -17,9 +17,9 @@ from ..events import EventType
 from ._database import StorageError as StorageError
 
 if TYPE_CHECKING:
-    from ...sdk.plugin import StateScope
     from ...sdk.provider import ProviderReasoningEffort
     from ...sdk.services import PluginBudget
+    from ...sdk.state import StateScope
 
 #: Maximum canonical (UTF-8 bytes of `canonical_json`) payload for one committed
 #: session event. Storage/integrity guard: session events are append-only and read

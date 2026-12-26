@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 
-from voidcode.sdk.plugin import SessionForkContext, StateScope
+from voidcode.sdk.plugin import SessionForkContext
+from voidcode.sdk.state import StateScope
 
 from .state import (
     DEACTIVATABLE_GOAL_STATUSES,
