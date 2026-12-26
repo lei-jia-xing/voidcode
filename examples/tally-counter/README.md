@@ -56,6 +56,63 @@ The model-tool smoke (`run` with a loopback provider driving `tally_add`) is
 covered by `tests/integration/test_tally_example.py`, which needs no credentials.
 Configure a real provider only if you also want to use the tool from a model.
 
+## Use the same plugin from a Python application
+
+The [public async client](../sdk-client/) can invoke admitted commands and read
+typed views without a model. Run this with the same `WS` and a fresh `STATE`
+(from your Python application's environment with VoidCode installed):
+
+```python
+import asyncio
+import os
+from pathlib import Path
+
+from voidcode.client import Client, Session
+from voidcode.sdk import StatusViewData
+
+
+async def add_tally(client: Client, session: Session, delta: int) -> None:
+    catalog = await client.command_catalog()
+    result = await session.invoke_command(
+        "tally", {"delta": delta}, expected_revision=catalog.revision_id
+    )
+    if result.status != "ok":
+        raise RuntimeError(result.error or "Tally did not complete")
+    snapshot = await session.views()
+    tally = next(view for view in snapshot.views if view.owner == "tally-counter")
+    if not isinstance(tally.parsed_data, StatusViewData):
+        raise RuntimeError("Expected a tally status view")
+    print(tally.parsed_data.value)
+
+
+async def main() -> None:
+    async with Client.local(Path(os.environ["WS"]), state_dir=Path(os.environ["STATE"])) as client:
+        session = await client.create_session("sdk-demo")
+        await add_tally(client, session, 3)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+Expected: `3 (1 update(s))`. The catalog revision binds the invocation to the
+generation you inspected; do not blindly retry a mutation after a refusal.
+
+To continue remotely, [start the loopback server](../sdk-client/#run-the-executable-example)
+for the same workspace and state (pass `--state-dir "$STATE"`). Replace
+`main()` above with this version and supply its endpoint and token as environment
+variables:
+
+```python
+async def main() -> None:
+    async with Client.remote(os.environ["VOIDCODE_SDK_SERVER"], token=os.environ["VOIDCODE_SDK_TOKEN"]) as client:
+        session = await client.session("sdk-demo")
+        await add_tally(client, session, 2)
+```
+
+Expected: `5 (2 update(s))`. Local and RPC clients read the same durable state,
+with the same typed results.
+
 ## After editing the plugin
 
 Restart the core, or run `reload` in a session: a restart imports

@@ -6,6 +6,7 @@ with the loopback provider.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -18,12 +19,16 @@ import pytest
 
 from tests.fixtures.core_factory import loopback_server as _provider
 from tests.fixtures.narrowing import as_mapping
+from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
 from voidcode.capabilities.providers.registry import PROVIDER_TABLE
+from voidcode.client import Client
 from voidcode.config import dumps_toml
 from voidcode.core.storage.store import SqliteStore
+from voidcode.sdk import ClientError
 from voidcode.sdk.views import StatusViewData, ViewsSnapshot
+from voidcode.transport.server import read_server_handoff
 
 _EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "tally-counter"
 
@@ -176,3 +181,55 @@ def test_documented_tally_quickstart(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert store.session_row("demo").turn == 0
         stored, _version = store.plugin_state("tally-counter", "session", "demo")
         assert stored == {"schema_version": 1, "total": 5, "updates": 2}
+
+
+def test_documented_tally_async_sdk_local_and_remote(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plugin = _copy_example(tmp_path)
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    workspace.mkdir()
+    for row in PROVIDER_TABLE:
+        for variable in row.env_vars:
+            monkeypatch.delenv(variable, raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("WS", str(workspace))
+    monkeypatch.setenv("STATE", str(state))
+    readme = (_EXAMPLE / "README.md").read_text(encoding="utf-8")
+    config = readme.split("```toml\n", 1)[1].split("```", 1)[0].replace('"/abs/path/to/tally-counter"', json.dumps(str(plugin)))
+    (workspace / "voidcode.toml").write_text(config, encoding="utf-8")
+    local, remote = [part.split("```", 1)[0] for part in readme.split("```python\n")[1:]]
+    before_main, _ = local.split("async def main()", 1)
+    remote_script = before_main + remote + '\nif __name__ == "__main__":\n    asyncio.run(main())\n'
+
+    def run(source: str) -> str:
+        proc = subprocess.run([sys.executable, "-c", source], capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, (proc.stdout, proc.stderr)
+        return proc.stdout.strip()
+
+    assert run(local) == "3 (1 update(s))"
+    token = "local-tally-fixture"
+    process = subprocess.Popen(
+        [sys.executable, "-m", "voidcode", "-C", str(workspace), "--state-dir", str(state), "serve", "--port", "0", "--bearer-token", token],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_for(lambda: read_server_handoff(state) is not None, what="tally SDK server handoff")
+        handoff = read_server_handoff(state)
+        assert handoff is not None and isinstance(endpoint := handoff["endpoint"], str)
+
+        async def healthy() -> bool:
+            try:
+                async with Client.remote(endpoint, token=token) as client:
+                    return (await client.health()).status == "ok"
+            except ClientError:
+                return False
+
+        wait_for(lambda: asyncio.run(healthy()), what="tally SDK server health")
+        monkeypatch.setenv("VOIDCODE_SDK_SERVER", endpoint)
+        monkeypatch.setenv("VOIDCODE_SDK_TOKEN", token)
+        assert run(remote_script) == "5 (2 update(s))"
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
