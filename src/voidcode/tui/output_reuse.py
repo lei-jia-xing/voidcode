@@ -18,6 +18,7 @@ from rich.text import Text
 
 from voidcode.sdk import ui
 from voidcode.sdk.provider import ProviderMessage, ProviderTurnResult
+from voidcode.sdk.services import ArtifactReference
 from voidcode.sdk.tools import (
     CompositeOutput,
     EmptyOutput,
@@ -110,12 +111,15 @@ def _extract_tool_diffs(tool: TranscriptTool) -> tuple[tuple[FileDiff, ...], boo
     return file_diff_evidence(tool.result.body)
 
 
-def _tool_plain_output(tool: TranscriptTool) -> str:
+def _tool_plain_output(tool: TranscriptTool, *, diff_complete: bool = False) -> str:
     result = tool.result
     output = result.output
     bodies: list[str] = []
     if isinstance(output, TextOutput):
-        text = output.presentation if output.presentation else output.text
+        # A complete structured diff substitutes only for the part the producer
+        # explicitly chose to omit from its presentation. Unknown producers
+        # may include independent diagnostics in their raw text.
+        text = output.presentation if diff_complete and output.presentation is not None else output.presentation or output.text
         if text:
             bodies.append(text)
     elif isinstance(output, EmptyOutput):
@@ -126,6 +130,11 @@ def _tool_plain_output(tool: TranscriptTool) -> str:
             text = content_part_text(part)
             if text:
                 bodies.append(text)
+    if diff_complete and output.bounds.reference is not None:
+        reference = output.bounds.reference
+        uri = reference.uri if isinstance(reference, ArtifactReference) else reference
+        if not any(uri in text for text in bodies):
+            bodies.append(f"Output reference: {uri}")
     if isinstance(result, ToolFailure) and result.error and result.error not in bodies:
         bodies.append(result.error)
     if tool.interrupted or isinstance(result, ToolFailure):
@@ -184,21 +193,20 @@ def extract_copy_snippets(entries: Sequence[TranscriptEntry]) -> tuple[CopyableS
                         sequence=entry.sequence,
                     )
                 )
-            if not complete:
-                tool_text = _tool_plain_output(content)
-                if diffs:
-                    tool_text = "\n\n".join(filter(None, (INCOMPLETE_DIFF_NOTICE, tool_text)))
-                if tool_text:
-                    tool_name = escape_terminal_controls(content.call.tool_name or "tool", preserve_tabs=False)
-                    add(
-                        _make_snippet(
-                            kind="tool",
-                            label=f"{tool_name} · {_one_line_preview(tool_text, max_chars=36)}",
-                            text=tool_text,
-                            language="text",
-                            sequence=entry.sequence,
-                        )
+            tool_text = _tool_plain_output(content, diff_complete=complete)
+            if diffs and not complete:
+                tool_text = "\n\n".join(filter(None, (INCOMPLETE_DIFF_NOTICE, tool_text)))
+            if tool_text:
+                tool_name = escape_terminal_controls(content.call.tool_name or "tool", preserve_tabs=False)
+                add(
+                    _make_snippet(
+                        kind="tool",
+                        label=f"{tool_name} · {_one_line_preview(tool_text, max_chars=36)}",
+                        text=tool_text,
+                        language="text",
+                        sequence=entry.sequence,
                     )
+                )
             continue
         else:
             continue
@@ -412,12 +420,11 @@ def export_transcript_markdown(session_id: str, entries: Sequence[TranscriptEntr
             diffs, complete = _extract_tool_diffs(content)
             for diff in diffs:
                 block.append(f"Diff `{diff.path}` (+{diff.additions} -{diff.deletions}):\n\n{_markdown_fence(diff.text.rstrip(), 'diff')}")
-            if not complete:
-                if diffs:
-                    block.append(INCOMPLETE_DIFF_NOTICE)
-                text = _tool_plain_output(content)
-                if text:
-                    block.append(_markdown_fence(text, "text"))
+            if diffs and not complete:
+                block.append(INCOMPLETE_DIFF_NOTICE)
+            text = _tool_plain_output(content, diff_complete=complete)
+            if text:
+                block.append(_markdown_fence(text, "text"))
             sections.append("\n\n".join(block))
         elif isinstance(content, TranscriptRun) and content.status != "completed":
             detail = content.error or content.reason or content.status

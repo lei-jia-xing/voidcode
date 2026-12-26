@@ -75,6 +75,7 @@ def _match_result_output(
     services: ArtifactServices,
     truncated: bool,
     artifact: ArtifactReference | None = None,
+    presentation: str | None = None,
 ) -> tuple[TextOutput, ArtifactReference | None]:
     if artifact is None and native_jsonl.strip():
         try:
@@ -91,6 +92,7 @@ def _match_result_output(
     return (
         TextOutput(
             prefix + output,
+            presentation=None if presentation is None else prefix + presentation,
             bounds=OutputBounds(truncated=truncated, partial=truncated, reference=artifact, source="ast-grep:json-stream"),
         ),
         artifact,

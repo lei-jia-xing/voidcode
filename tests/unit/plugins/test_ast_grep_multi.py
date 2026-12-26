@@ -20,6 +20,8 @@ class _MultiAstServices(FakeServices):
         self.preview_matches = preview_matches
         self.commands: list[Sequence[str]] = []
         self.mutate_on_preview: tuple[Path, str] | None = None
+        self.reported_count: int | None = None
+        self.apply_warning = ""
 
     def run_process(self, argv: Sequence[str], **kwargs: object) -> ProcessResult:
         _ = kwargs
@@ -30,7 +32,8 @@ class _MultiAstServices(FakeServices):
                 for path, updated in self.target_updates.items():
                     if path.name == rel or str(path).endswith(rel):
                         path.write_text(updated, encoding="utf-8")
-            return ProcessResult(0, f"Applied {len(self.preview_matches)} changes\n", "", 1)
+            reported = len(self.preview_matches) if self.reported_count is None else self.reported_count
+            return ProcessResult(0, f"Applied {reported} changes\n", self.apply_warning, 1)
         if self.mutate_on_preview is not None:
             path, text = self.mutate_on_preview
             path.write_text(text, encoding="utf-8")
@@ -131,3 +134,53 @@ def test_multi_file_staged_preflight_refuses_concurrent_edit_after_preview(tmp_p
     assert raced.diagnostics is not None and raced.diagnostics.kind == "stale_edit"
     assert len(race_services.commands) == 1
     assert a.read_text(encoding="utf-8") == "foo(1)\n"
+
+
+def test_multi_file_ast_replace_copy_export_preserve_warning_and_artifact(tmp_path: Path) -> None:
+    from voidcode.sdk.transcript import TranscriptEntry, TranscriptTool, decode_transcript_entry, encode_transcript_entry
+    from voidcode.tui.output_reuse import export_transcript_markdown, extract_copy_snippets
+
+    a, b = tmp_path / "a.py", tmp_path / "b.py"
+    a.write_text("foo(1)\n")
+    b.write_text("foo(2)\n")
+    services = _MultiAstServices(
+        {a: "bar(1)\n", b: "bar(2)\n"},
+        [
+            {
+                "file": "a.py",
+                "text": "foo(1)",
+                "replacement": "bar(1)",
+                "range": {"start": {"line": 0, "column": 0}, "end": {"line": 0, "column": 6}},
+            },
+            {
+                "file": "b.py",
+                "text": "foo(2)",
+                "replacement": "bar(2)",
+                "range": {"start": {"line": 0, "column": 0}, "end": {"line": 0, "column": 6}},
+            },
+        ],
+    )
+    services.reported_count = 1
+    services.apply_warning = "native apply warning"
+    call = ToolCall(
+        "ast_grep_replace",
+        {"pattern": "foo($X)", "rewrite": "bar($X)", "lang": "python", "apply": True, "targets": [{"path": "a.py"}, {"path": "b.py"}]},
+    )
+    result = AST_GREP_REPLACE_TOOL.invoke(call, context=_ctx(tmp_path), services=services)
+    assert isinstance(result, ToolSuccess) and isinstance(result.output, TextOutput)
+    assert a.read_text() == "bar(1)\n" and b.read_text() == "bar(2)\n"
+    reference = result.output.bounds.reference
+    assert isinstance(reference, ArtifactReference)
+    warning = "ast-grep reported 1 applied change(s) but preview found 2 match(es)."
+    assert warning in result.output.text and reference.uri in result.output.text
+    entry = TranscriptEntry(1, "r", "rev", "core", TranscriptTool(call, result, False, 1, False))
+    entries = (decode_transcript_entry(encode_transcript_entry(entry)),)
+    snippets = extract_copy_snippets(entries)
+    markdown = export_transcript_markdown("s", entries)
+    assert [s.label.split(" (")[0] for s in snippets if s.kind == "diff"] == ["a.py", "b.py"]
+    (summary,) = (s.text for s in snippets if s.kind == "tool")
+    for rendered in (summary, markdown):
+        assert warning in rendered and "native apply warning" in rendered and reference.uri in rendered
+        assert "Applied 2 AST replacement(s)" in rendered
+    assert "-foo(1)" not in summary and "+bar(2)" not in summary
+    assert markdown.count("-foo(1)") == 1 and markdown.count("+bar(2)") == 1

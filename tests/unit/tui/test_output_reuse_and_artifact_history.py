@@ -417,9 +417,28 @@ def test_multifile_copy_export_and_inline_share_committed_diff_evidence(status: 
     for path in ("a.txt", "b.txt"):
         assert (f"Diff `{path}`" in markdown) == (path in expected_paths)
         assert (f"Diff: {path}" in inline) == (path in expected_paths)
-    if status in ("failure", "interrupted", "incomplete", "empty_invalid"):
-        assert "actual diagnostic or summary" in markdown
-        assert any("actual diagnostic or summary" in snippet.text for snippet in snippets if snippet.kind == "tool")
+    assert "actual diagnostic or summary" in markdown
+    assert any("actual diagnostic or summary" in snippet.text for snippet in snippets if snippet.kind == "tool")
     if status in ("incomplete", "empty_invalid"):
         assert "Some file diffs are unavailable" in inline and "Some file diffs are unavailable" in markdown
         assert any("Some file diffs are unavailable" in snippet.text for snippet in snippets if snippet.kind == "tool")
+
+
+@pytest.mark.parametrize("presentation", [None, "", "producer summary"])
+def test_complete_diff_preserves_declared_presentation_and_reference(presentation: str | None) -> None:
+    diff = "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-OLD\n+NEW\n"
+    body = OpaqueToolBody({"files": [{"path": "a.txt", "diff": diff, "additions": 1, "deletions": 1}]})
+    reference = ArtifactReference("a" * 64, 10, "text/plain")
+    result = ToolSuccess(
+        "multi", output=TextOutput("raw-only receipt", presentation=presentation, bounds=OutputBounds(reference=reference)), body=body
+    )
+    entry = TranscriptEntry(1, "r", "rev", "core", TranscriptTool(ToolCall("multi", {}), result, False, 1, False))
+    entries = (decode_transcript_entry(encode_transcript_entry(entry)),)
+    snippets = extract_copy_snippets(entries)
+    (summary,) = (item.text for item in snippets if item.kind == "tool")
+    markdown = export_transcript_markdown("s", entries)
+    for text in (summary, markdown):
+        assert text.count(reference.uri) == 1
+        assert ("raw-only receipt" in text) == (presentation is None)
+        assert ("producer summary" in text) == (presentation == "producer summary")
+    assert markdown.count("+NEW") == 1
