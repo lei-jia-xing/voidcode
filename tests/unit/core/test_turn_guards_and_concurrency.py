@@ -247,8 +247,10 @@ class _TurnHost:
         model: str,
         tool_schema_characters: int,
         allow_pending: bool = False,
+        terminal_output_schema: dict[str, object] | None = None,
     ) -> tuple[ProviderMessage, ...]:
         _ = model, tool_schema_characters, allow_pending
+        assert terminal_output_schema is None  # These driver cases use ordinary, unstructured turns.
         if self.steering_seen is not None and execution.ephemeral_steering:
             self.steering_seen.append(list(execution.ephemeral_steering))
             execution.ephemeral_steering.clear()
