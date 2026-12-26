@@ -31,6 +31,7 @@ class StatusLineKind(StrEnum):
     NOTICE = "notice"
     LOADING = "loading"
     FOLLOWUP_QUEUED = "followup_queued"
+    CONNECTION = "connection"
 
 
 TONE_PREFIX: dict[NoticeTone | str, str] = {"warning": "Warning: ", "error": "Error: "}
