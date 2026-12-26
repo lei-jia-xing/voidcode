@@ -391,6 +391,105 @@ def test_auth_status_doctor_and_completions(tmp_path: Path, monkeypatch: pytest.
         assert "alpha" in generated and "beta" in generated
 
 
+def test_generated_bash_preserves_path_completion_candidates(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("Bash is unavailable")
+    assert cli.main(["completions", "bash"]) == 0
+    script = tmp_path / "completion.bash"
+    script.write_text(capsys.readouterr().out)
+    (tmp_path / "my image.png").touch()
+    (tmp_path / "my[1].png").touch()
+    (tmp_path / "my1.png").touch()
+    (tmp_path / "my workspace").mkdir()
+    (tmp_path / "my[2]").mkdir()
+    (tmp_path / "my2").mkdir()
+
+    def candidates(*words: str) -> set[str]:
+        result = subprocess.run(
+            [
+                bash,
+                "--noprofile",
+                "--norc",
+                "-c",
+                'source "$1"; shift; COMP_WORDS=(voidcode "$@"); COMP_CWORD=${#COMP_WORDS[@]}; ((COMP_CWORD--)); '
+                r'_voidcode_completions; printf "%s\0" "${COMPREPLY[@]}"',
+                "fixture",
+                str(script),
+                *words,
+            ],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+        return set(result.stdout.decode().rstrip("\0").split("\0"))
+
+    dirs = {"my workspace", "my[2]", "my2"}
+    assert candidates("--workspace", "my") == dirs
+    assert candidates("run", "--image", "my") == dirs | {"my image.png", "my[1].png", "my1.png"}
+    assert candidates("resume", "--decision", "") == {"allow", "deny"}
+    assert candidates("session", "sh") == {"show"}
+
+
+def test_bash_tab_inserts_complete_path_argument(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    import os
+    import select
+    import shutil
+    import subprocess
+    import time
+
+    bash = shutil.which("bash")
+    if not bash or os.name != "posix":
+        pytest.skip("requires Bash and a POSIX PTY")
+    assert cli.main(["completions", "bash"]) == 0
+    (tmp_path / "completion.bash").write_text(capsys.readouterr().out)
+    (tmp_path / "my image.png").touch()
+    (tmp_path / "our workspace").mkdir()
+
+    master, slave = os.openpty()
+    process = subprocess.Popen(
+        [bash, "--noprofile", "--norc", "-i"],
+        cwd=tmp_path,
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env={**os.environ, "PS1": "VC-PROMPT> ", "TERM": "dumb", "LC_ALL": "C"},
+    )
+    os.close(slave)
+
+    def until(marker: bytes) -> bytes:
+        deadline = time.monotonic() + 10
+        output = bytearray()
+        while time.monotonic() < deadline:
+            if select.select([master], [], [], 0.1)[0]:
+                output.extend(os.read(master, 4096))
+                if marker in output:
+                    return bytes(output)
+        raise AssertionError(f"never saw {marker!r}: {bytes(output)!r}")
+
+    try:
+        until(b"VC-PROMPT> ")
+        # A stub prints the actual argv Bash produces without running an agent.
+        os.write(master, b'source completion.bash; voidcode(){ printf "ARG=<%s>\\n" "$@"; }\n')
+        until(b"VC-PROMPT> ")
+        for command, argument in ((b"voidcode run --image my\t\n", b"my image.png"), (b"voidcode --workspace our\t\n", b"our workspace/")):
+            os.write(master, command)
+            output = until(b"VC-PROMPT> ")
+            assert b"ARG=<" + argument + b">" in output
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=3)
+        os.close(master)
+
+
 def test_doctor_does_not_treat_unrestorable_revision_as_pending_config(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     workspace, state_dir = tmp_path / "ws", tmp_path / "state"
     _seed_sessions(workspace, state_dir)
