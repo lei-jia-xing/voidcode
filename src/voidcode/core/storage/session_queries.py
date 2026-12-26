@@ -180,45 +180,61 @@ def _search_sessions(
     if fts_query is None:
         return ()
     capped_limit = min(limit, 200)
-    scan_limit = max(capped_limit * 10, 200)
+    # FTS5 rank is BM25 by default. Limit distinct, eligible sessions,
+    # not raw matching events: one busy/archived session must never hide
+    # other conversations. The second MATCH supplies snippets only for
+    # the bounded winning rowids (snippet is not legal in a window query).
     raw_hits = connection.execute(
         """
-        SELECT session_id, sequence, role, snippet(session_search_fts, 3, '[', ']', '...', 20)
-        FROM session_search_fts
+        WITH ranked AS (
+            SELECT session_search_fts.rowid AS fts_id,
+                   session_search_fts.session_id AS session_id,
+                   session_search_fts.sequence AS sequence,
+                   rank AS score,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY session_search_fts.session_id
+                       ORDER BY rank, session_search_fts.sequence DESC
+                   ) AS position
+            FROM session_search_fts
+            JOIN sessions ON sessions.session_id = session_search_fts.session_id
+            WHERE session_search_fts MATCH ?
+              AND sessions.workspace = ?
+              AND (? OR sessions.archived_at IS NULL)
+        ),
+        best AS (
+            SELECT fts_id, session_id, sequence, score FROM ranked
+            WHERE position = 1
+            ORDER BY score, sequence DESC, session_id
+            LIMIT ?
+        )
+        SELECT best.session_id, best.sequence, session_search_fts.role,
+               snippet(session_search_fts, 3, '[', ']', '...', 20)
+        FROM best
+        JOIN session_search_fts ON session_search_fts.rowid = best.fts_id
         WHERE session_search_fts MATCH ?
-        ORDER BY bm25(session_search_fts), sequence DESC
-        LIMIT ?
+        ORDER BY best.score, best.sequence DESC, best.session_id
         """,
-        (fts_query, scan_limit),
+        (fts_query, workspace, include_archived, capped_limit, fts_query),
     ).fetchall()
     if not raw_hits:
         return ()
 
-    # Deduplicate to the highest-ranked match per session while preserving BM25 order.
-    best_by_session: dict[str, tuple[int, str, str]] = {}
-    ordered_ids: list[str] = []
-    for raw_sid, raw_seq, raw_role, raw_snippet in raw_hits:
-        sid = str(raw_sid)
-        if sid in best_by_session:
-            continue
-        best_by_session[sid] = (int(raw_seq), str(raw_role), " ".join(str(raw_snippet or "").split()))
-        ordered_ids.append(sid)
-
+    ordered_ids = [str(row[0]) for row in raw_hits]
     placeholders = ",".join("?" for _ in ordered_ids)
     sql = _SESSION_ROWS + f" WHERE workspace = ? AND session_id IN ({placeholders})"
     if not include_archived:
         sql += " AND archived_at IS NULL"
     rows_by_id = {row.session_id: row for row in (_decode_session_row(r) for r in connection.execute(sql, (*_ROW_EVENTS, workspace, *ordered_ids)))}
-    hits: list[SessionSearchHit] = []
-    for sid in ordered_ids:
-        session_row = rows_by_id.get(sid)
-        if session_row is None:
-            continue
-        seq, role, snippet = best_by_session[sid]
-        hits.append(SessionSearchHit(session=session_row, match_sequence=seq, match_role=role, snippet=snippet))
-        if len(hits) >= capped_limit:
-            break
-    return tuple(hits)
+    return tuple(
+        SessionSearchHit(
+            session=session_row,
+            match_sequence=int(raw_seq),
+            match_role=str(raw_role),
+            snippet=" ".join(str(raw_snippet or "").split()),
+        )
+        for raw_sid, raw_seq, raw_role, raw_snippet in raw_hits
+        if (session_row := rows_by_id.get(str(raw_sid))) is not None
+    )
 
 
 def inspect_session_list(database: Path, workspace: str, *, limit: int, include_archived: bool = False) -> tuple[SessionRow, ...]:
