@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 import sys
@@ -21,10 +22,12 @@ from tests.fixtures.narrowing import as_mapping, at_path
 from tests.fixtures.polling import wait_for
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
 from voidcode.bootstrap import open_core
+from voidcode.client import Client, RunHandle
 from voidcode.config import dumps_toml
 from voidcode.core.engine import Core, CoreResult
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import CheckpointKind, ContinuationStatus, SessionStatus
+from voidcode.sdk import ClientError
 from voidcode.sdk._ask_models import AskRequest
 from voidcode.sdk._ask_validation import (
     AskError,
@@ -34,6 +37,7 @@ from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.codec import decode_tool_result
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.tools import TextOutput, ToolCall, ToolFailure, ToolSuccess
+from voidcode.transport.server import read_server_handoff
 
 PLUGIN_ID = "ask-fixture"
 
@@ -663,6 +667,105 @@ def test_shutdown_waits_for_the_adopted_composition_to_finish(tmp_path: Path, mo
                 release.set()
             closing.result(timeout=10)
             assert settled == [SessionStatus.COMPLETED]
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_run_handle_cancels_adopted_foreground_composition(tmp_path: Path, remote: bool) -> None:
+    adopted, release = Event(), Event()
+    later_started, later_release = Event(), Event()
+    token = "local-adoption-fixture"
+
+    def hold(_payload: Mapping[str, object], index: int) -> dict[str, object] | None:
+        if index == 2:
+            adopted.set()
+            assert release.wait(20)
+        elif index == 3:
+            later_started.set()
+            assert later_release.wait(20)
+        return None
+
+    with loopback_server([_turn(_call("c1", "compose_probe")), _turn(output="must not complete"), _turn(output="new run")]) as server:
+        server.before_reply = hold
+        workspace = _configure(tmp_path, server)
+        state = tmp_path / "state"
+        process: subprocess.Popen[bytes] | None = None
+        endpoint = ""
+        try:
+            if remote:
+                process = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "voidcode",
+                        "-C",
+                        str(workspace),
+                        "--state-dir",
+                        str(state),
+                        "serve",
+                        "--port",
+                        "0",
+                        "--bearer-token",
+                        token,
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                wait_for(lambda: read_server_handoff(state) is not None, what="foreground adoption server")
+                handoff = read_server_handoff(state)
+                assert handoff is not None and isinstance(endpoint := handoff["endpoint"], str)
+
+                async def healthy() -> bool:
+                    try:
+                        async with Client.remote(endpoint, token=token) as client:
+                            return (await client.health()).status == "ok"
+                    except ClientError:
+                        return False
+
+                wait_for(lambda: asyncio.run(healthy()), what="foreground adoption server health")
+
+            async def exercise() -> None:
+                client = Client.remote(endpoint, token=token) if remote else Client.local(workspace, state_dir=state)
+                async with client:
+                    session = await client.create_session("s")
+                    handle = await session.start("compose")
+                    assert isinstance(handle, RunHandle)
+                    parked = await handle.wait()
+                    assert parked.status == "waiting" and parked.pending_composition is not None
+                    try:
+                        async with asyncio.timeout(10):
+                            while not adopted.is_set():
+                                await asyncio.sleep(0.01)
+                        current = await session.info()
+                        assert current.run_id == handle.id and current.status == "running"
+                        assert (await handle.cancel()).cancellation_requested
+                    finally:
+                        release.set()
+                    async with asyncio.timeout(10):
+                        while (await session.info()).status != "interrupted":
+                            await asyncio.sleep(0.01)
+                    recovered = await session.attach_run(handle.admission)
+                    assert (await recovered.wait()).status == "interrupted"
+                    later = await session.start("new")
+                    assert isinstance(later, RunHandle) and later.id != handle.id
+                    try:
+                        async with asyncio.timeout(10):
+                            while not later_started.is_set():
+                                await asyncio.sleep(0.01)
+                        current = await session.info()
+                        assert current.run_id == later.id and current.status == "running"
+                        assert not (await handle.cancel()).cancellation_requested
+                        assert (await session.info()).status == "running"
+                    finally:
+                        later_release.set()
+                    assert (await later.wait()).output == "new run"
+
+            asyncio.run(exercise())
+        finally:
+            release.set()
+            later_release.set()
+            if process is not None:
+                process.terminate()
+                process.wait(timeout=15)
 
 
 def test_cancel_parked_composition_settles_before_driver_deferred_request(tmp_path: Path) -> None:
