@@ -3,19 +3,30 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
+import threading
 from pathlib import Path
 
+import pytest
+import uvicorn
+
+from tests.fixtures.core_factory import bundled_plugin_config
+from tests.fixtures.network import free_port
+from tests.fixtures.polling import wait_for
 from voidcode.bootstrap import open_core
 from voidcode.cli import main as cli_main
 from voidcode.config import dumps_toml
 from voidcode.core.events import EventType
 from voidcode.core.storage import DATABASE_FILENAME
 from voidcode.core.storage.session_queries import inspect_session_search
+from voidcode.core.storage.store import EventDraft, SessionStatus
 from voidcode.core.transcript import transcript_entry
 from voidcode.maintenance.pruning import prune_state_branch
 from voidcode.projections.rewind import prepare_branch_summary
 from voidcode.sdk import ProviderMessage
+from voidcode.transport.http import create_core_app
+from voidcode.tui.client import CoreRpcClient
 from voidcode.tui.local_client import CoreLocalClient
 
 
@@ -117,6 +128,111 @@ def test_fts5_cross_session_search_ranking_punctuation_archiving_pruning_and_cli
     prune_state_branch(state, workspace=str(ws.resolve()), session_id="sess-archived")
     after_prune = inspect_session_search(state / DATABASE_FILENAME, str(ws.resolve()), "ERR_SIG_CLOCK_SKEW_4192", include_archived=True)
     assert [h.session.session_id for h in after_prune] == ["sess-webhook"]
+
+
+@pytest.mark.parametrize("scenario", ["archived", "foreign", "duplicate"])
+def test_search_limit_counts_eligible_distinct_sessions(tmp_path: Path, scenario: str) -> None:
+    workspace = tmp_path / "workspace"
+    foreign = tmp_path / "foreign"
+    workspace.mkdir()
+    foreign.mkdir()
+    state = tmp_path / "state"
+    (workspace / "voidcode.toml").write_text(dumps_toml({"plugins": bundled_plugin_config()}))
+    with open_core(workspace, state_dir=state) as core:
+        revision = core.revision_id
+        core.store.record_workspace_revision(str(foreign), revision)
+        for sid, owner, messages in (
+            ("active-one", workspace, 1),
+            ("noisy", foreign if scenario == "foreign" else workspace, 250),
+        ):
+            core.store.create_session(sid, str(owner), revision)
+            core.store.commit_staged(
+                sid,
+                run_id=f"run-{sid}",
+                revision_id=revision,
+                events=tuple(
+                    EventDraft(EventType.USER_MESSAGE, "client", "user", {"content": "needlemarker", "eligible_owners": []}) for _ in range(messages)
+                ),
+                status=SessionStatus.IDLE,
+            )
+        if scenario == "archived":
+            core.set_session_archived("noisy", archived=True)
+        limit = 2 if scenario == "duplicate" else 1
+        wanted = [("noisy", 250), ("active-one", 1)] if scenario == "duplicate" else [("active-one", 1)]
+        local = CoreLocalClient(core, workspace=workspace)
+        hits = local.search_sessions("needlemarker", limit=limit)
+        assert [(hit.session.session_id, hit.match_sequence) for hit in hits] == wanted
+        assert all(hit.snippet == "[needlemarker]" and hit.match_role == "user" for hit in hits)
+        if scenario == "archived":
+            assert [hit.session.session_id for hit in local.search_sessions("needlemarker", limit=2, include_archived=True)] == [
+                "noisy",
+                "active-one",
+            ]
+        if scenario == "foreign":
+            assert [hit.session.session_id for hit in local.search_sessions("needlemarker", limit=2, include_archived=True)] == ["active-one"]
+
+    # Same offline CLI used by a developer, from a separate cwd.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "voidcode",
+            "-C",
+            str(workspace),
+            "--state-dir",
+            str(state),
+            "session",
+            "search",
+            "needlemarker",
+            "--limit",
+            str(limit),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [(hit["session"]["session_id"], hit["match_sequence"]) for hit in json.loads(result.stdout)["hits"]] == wanted
+
+    if scenario == "duplicate":
+        token = "search-fixture"
+        app = create_core_app(workspace=workspace, state_dir=state, bearer_token=token)
+        port = free_port()
+        server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+        worker = threading.Thread(target=server.run, daemon=True)
+        worker.start()
+        try:
+            wait_for(lambda: server.started, what="isolated search RPC server")
+            with CoreRpcClient(f"http://127.0.0.1:{port}", token=token) as client:
+                assert client.search_sessions("needlemarker", limit=limit) == list(hits)
+        finally:
+            server.should_exit = True
+            worker.join(timeout=10)
+            assert not worker.is_alive()
+
+
+def test_search_preserves_bm25_best_event_and_snippet(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "voidcode.toml").write_text(dumps_toml({"plugins": bundled_plugin_config()}))
+    with open_core(workspace, state_dir=tmp_path / "state") as core:
+        revision = core.revision_id
+        for sid, texts in (
+            ("ranked-first", ("needlemarker needlemarker needlemarker best", "needlemarker " + "filler " * 100)),
+            ("ranked-second", ("needlemarker " + "filler " * 5,)),
+        ):
+            core.store.create_session(sid, str(workspace), revision)
+            core.store.commit_staged(
+                sid,
+                run_id=f"run-{sid}",
+                revision_id=revision,
+                events=tuple(EventDraft(EventType.USER_MESSAGE, "client", "user", {"content": text, "eligible_owners": []}) for text in texts),
+                status=SessionStatus.IDLE,
+            )
+        hits = core.search_sessions("needlemarker", limit=2)
+        assert [(hit.session.session_id, hit.match_sequence) for hit in hits] == [("ranked-first", 1), ("ranked-second", 1)]
+        assert "best" in hits[0].snippet and "[needlemarker]" in hits[0].snippet
 
 
 def test_rewind_carry_summary_projects_dynamic_system_note_without_perturbing_static_prefix(tmp_path: Path) -> None:
