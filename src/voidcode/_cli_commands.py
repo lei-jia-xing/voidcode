@@ -1068,8 +1068,7 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str
 
 def _dispatch_session(core: Core, args: argparse.Namespace, *, mode: CliOutputMode = "json") -> int:
     if args.session_command == "new":
-        record = core.create_session(args.session_id)
-        payload = core.session_row(record.session_id).as_payload()
+        payload = core.session_row(args.session_id).as_payload()
         _emit_payload(payload, mode=mode, render_text=lambda p, c: render_session_mutation_human("new", p, color=c))
         return 0
     if args.session_command == "rewind":

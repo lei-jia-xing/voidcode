@@ -22,6 +22,7 @@ from ._database import (
     DATABASE_FILENAME,
     SCHEMA_VERSION,
     ForeignDatabaseError,
+    InitialSession,
     SessionWorkspaceMismatch,
     StorageError,
     inspect_existing_workspace,
@@ -105,6 +106,7 @@ __all__ = [
     "EventDraft",
     "FencedSubtree",
     "ForeignDatabaseError",
+    "InitialSession",
     "ForkPreparedStateSpec",
     "InvalidRevision",
     "MAX_CHILD_LABEL_BYTES",
@@ -163,19 +165,15 @@ class SqliteStore(
 
     _path: Path
 
-    def admit_workspace_session(self, workspace: str, revision_id: str, session_id: str) -> None:
-        """Adopt the workspace for an existing session in one transaction.
-
-        Recheck the exact session identity before adoption: a stale selector
-        must not silently recreate a session or admit a foreign workspace.
-        """
+    def admit_workspace_session(self, workspace: str, revision_id: str, initial: InitialSession) -> None:
+        """Atomically adopt a workspace and fulfill its exact initial-session intent."""
         with self._lock:
             self._check_open()
             with self._atomic():
-                exists = _database.existing_session_for_workspace(self._connection, workspace, session_id)
-                if not exists:
-                    raise UnknownSession(f"unknown session: {session_id!r}", session_id)
+                _database.check_initial_session(self._connection, workspace, initial)
                 self.record_workspace_revision(workspace, revision_id)
+                if initial.kind == "new":
+                    self.create_session(initial.session_id, workspace, revision_id)
 
     def __init__(self, path: Path | str, *, create: bool = True, clock: Clock | None = None) -> None:
         self._clock = clock if clock is not None else SYSTEM_CLOCK

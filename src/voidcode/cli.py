@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from .bootstrap import ApprovalMode
     from .config import BannerConfig, TuiBorderName, TuiConfig, TuiStyleName
     from .core.engine import Core
+    from .core.storage.store import InitialSession
 
 
 def open_core(
@@ -71,14 +72,14 @@ def open_core(
     state_dir: Path | None = None,
     approval_mode: ApprovalMode | None = None,
     bare: bool = False,
-    initial_session_id: str | None = None,
+    initial_session: InitialSession | None = None,
 ) -> Core:
     """Keep core startup behind the CLI dispatch boundary."""
     from .bootstrap import open_core as bootstrap_core
 
-    if approval_mode is None and not bare and initial_session_id is None:
+    if approval_mode is None and not bare and initial_session is None:
         return bootstrap_core(workspace, state_dir=state_dir)
-    return bootstrap_core(workspace, state_dir=state_dir, approval_mode=approval_mode, bare=bare, initial_session_id=initial_session_id)
+    return bootstrap_core(workspace, state_dir=state_dir, approval_mode=approval_mode, bare=bare, initial_session=initial_session)
 
 
 _ORIGINAL_OPEN_CORE = open_core
@@ -214,6 +215,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         workspace = (workspace_option or Path.cwd()).resolve(strict=not read_history)
         bare_directory = state_dir_option if state_dir_option is not None else state_directory(workspace, allow_missing=read_history)
         prefs = _tui_prefs(args, workspace=workspace) if args.command is None else None
+        initial_session: InitialSession | None = None
         if args.command == "rpc" and args.rpc_command == "invoke":
             args.parsed_arguments = _parse_arguments(args.arguments)
         elif args.command == "rpc" and args.rpc_command == "answer-ask":
@@ -258,7 +260,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.output_schema_loaded = _load_cli_output_schema(args.output_schema)
             reference = "latest" if getattr(args, "continue_latest", False) else args.session_id
             if reference is not None:
+                from .core.storage.store import InitialSession
+
                 args.session_id = _resolve_session_ref(workspace, bare_directory, reference, include_archived=False, require_existing=True)
+                initial_session = InitialSession(args.session_id, "existing")
+        if args.command == "session" and args.session_command == "new":
+            from ._cli_commands import _inspection_directory
+            from .core.storage.store import DATABASE_FILENAME, InitialSession, inspect_existing_workspace
+
+            if args.session_id is None:
+                args.session_id = uuid4().hex
+            initial_session = InitialSession(args.session_id, "new")
+            database = _inspection_directory(workspace, bare_directory) / DATABASE_FILENAME
+            inspect_existing_workspace(database, str(workspace), initial_session=initial_session)
 
         is_offline = args.command in ("auth", "state", "doctor") or (
             args.command == "session" and args.session_command in ("show", "list", "search", "export", "archive", "unarchive", "prune-plan", "prune")
@@ -413,16 +427,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                     raise ValueError("ephemeral state directory (TMPDIR) must be outside the workspace writable by file tools")
                 effective_state_dir = ephemeral_dir
             args._recovery_prefix = ("voidcode", "--workspace", str(workspace), "--state-dir", str(effective_state_dir.resolve()))
-            initial_session_id = args.session_id if args.command == "run" else None
             core = stack.enter_context(
                 open_core(
                     workspace,
                     state_dir=effective_state_dir,
                     approval_mode=run_approval_mode,
                     bare=run_bare,
-                    initial_session_id=initial_session_id,
+                    initial_session=initial_session,
                 )
-                if (run_approval_mode is not None or run_bare or initial_session_id is not None)
+                if (run_approval_mode is not None or run_bare or initial_session is not None)
                 else open_core(workspace, state_dir=effective_state_dir)
             )
             if args.command == "run" and not is_ephemeral and open_core is _ORIGINAL_OPEN_CORE and core.snapshot.admission is not None:

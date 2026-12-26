@@ -64,6 +64,7 @@ from ..storage.store import (
     CheckpointKind,
     ContinuationRecord,
     EventDraft,
+    InitialSession,
     SessionOverlayRecord,
     SessionRecord,
     SessionStatus,
@@ -116,7 +117,7 @@ class Core(
         revision_id: str,
         revision_payload: Mapping[str, object],
         auto_drain: bool = True,
-        initial_session_id: str | None = None,
+        initial_session: InitialSession | None = None,
         admission: Admission | None = None,
         load_revision: RevisionLoader | None = None,
         persist_revision: RevisionPersister | None = None,
@@ -231,10 +232,10 @@ class Core(
                 self._start_background_work()
             # Adopt the generation LAST: a failed cold start must leave the workspace unadopted, so
             # fixing the same authorized source and retrying works without deleting any database.
-            if initial_session_id is None:
+            if initial_session is None:
                 self.store.record_workspace_revision(str(self.workspace), revision_id)
             else:
-                self.store.admit_workspace_session(str(self.workspace), revision_id, initial_session_id)
+                self.store.admit_workspace_session(str(self.workspace), revision_id, initial_session)
             self._resources = resources.pop_all()
 
     def background_abort_event(self, action_id: str) -> threading.Event | None:
