@@ -311,3 +311,29 @@ def test_skill_reader_serves_unknown_and_disabled_through_real_read(tmp_path: Pa
     assert isinstance(missing, ToolFailure)
     assert "skill://missing" in (missing.error or "")
     assert "no such resource" in (missing.error or "")
+
+
+def test_workspace_prompt_template_browse_then_submit_exact_user_text(tmp_path: Path) -> None:
+    replies = [openai_response(message={"role": "assistant", "content": "template complete"}, finish="stop")]
+    with loopback_server(replies) as server:
+        core = _core(tmp_path, server, skill_plugin_enabled=True, skills_enabled=True)
+        directory = core.workspace / ".voidcode" / "commands"
+        directory.mkdir(parents=True)
+        (directory / "review.md").write_text("---\ndescription: Review changes\n---\nReview $ARGUMENTS carefully.", encoding="utf-8")
+        (directory / "broken.md").write_bytes(b"\xff")
+        session = core.create_session("template").session_id
+        rev = core.command_catalog().revision_id
+        prepared = core.command_input(session, "skills.prompt", expected_revision=rev)
+        assert prepared.presentation.view_type == "form"
+        assert "review" in str(prepared.presentation.data)
+        assert "broken.md" in prepared.presentation.title
+        assert not server.requests
+        bad = core.invoke_command(session, "skills.prompt", {"selection": "broken"}, expected_revision=rev)
+        assert bad.status == "error"
+        assert not server.requests
+        literal = "src/ $(printf not-executed) $ARGUMENTS"
+        result = core.invoke_command(session, "skills.prompt", {"selection": "review " + literal}, expected_revision=rev)
+        assert result.status == "ok", result.error
+        assert len(server.requests) == 1
+        messages = _messages(server.requests[0])
+        assert [message["content"] for message in messages if message["role"] == "user"] == ["Review " + literal + " carefully."]

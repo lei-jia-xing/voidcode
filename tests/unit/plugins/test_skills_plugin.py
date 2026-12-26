@@ -445,7 +445,7 @@ def test_create_plugin_registers_declared_reader_and_command() -> None:
     plugin = create_plugin({"enabled": True})
     assert plugin.tools == ()
     assert [reader.scheme for reader in plugin.resource_readers] == ["skill"]
-    assert [command.definition.name for command in plugin.commands] == ["skills", "skills.show"]
+    assert [command.definition.name for command in plugin.commands] == ["skills", "skills.show", "skills.prompt"]
 
 
 @pytest.mark.parametrize(

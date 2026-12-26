@@ -9,6 +9,32 @@ Workspace skill discovery and on-demand loading, plus always-on rule context: th
 - Context (each provider request that carries plugin context): the skill catalog (gated on `enabled`), touched-path file rules, an optional bounded rule-diagnostics block when rule files were ignored, then the rulebook. The catalog lists `skill://<name>` as the load target and keeps the source path separately; it is metadata only. If the session cannot see the `read` tool, the catalog says bodies cannot be loaded and does not print a `read` instruction. Broken entries are omitted from the catalog and reported in a bounded diagnostics block. Rule context is independent of the skills setting — it ships whether or not skills are enabled.
 - Observer on `invocation_finished`: records the workspace paths each finished invocation touched (from committed `resource_paths` in public facts, never tool-name guessing) into recency-ordered session state (most recent 64).
 
+## Workspace prompt templates
+
+Enable skills and add `.voidcode/commands/review.md`:
+
+```markdown
+---
+description: Review a specific part of the project
+---
+Review $ARGUMENTS for correctness. Report concrete findings.
+```
+
+Use `/prompt review src/` or browse `/prompt` and choose a template and arguments.
+The lowercase filename stem is the identifier; optional YAML metadata accepts
+`description` and a matching `name`. The body is literal Markdown, with surrounding
+whitespace removed. Each `$ARGUMENTS` is replaced once with the literal argument
+text (not recursively expanded); if no placeholder exists, nonempty arguments
+are appended under an Arguments label. There is no shell or environment expansion.
+Selecting a template queues one user continuation through the same path as MCP
+prompts, subject to normal run/queue behavior. Browsing does not submit anything.
+Only the first 64 top-level `*.md` files in filename order are considered;
+the 64 KiB input and 48 KiB body/rendered byte caps also apply. Files resolving
+outside the command directory are rejected. Broken files are diagnosed without
+disabling healthy siblings. The picker keeps every selectable template identifier
+within its view budget, shortening descriptions or diagnostic summaries visibly
+when necessary. Project templates do not shadow other slash commands.
+
 ## Configuration
 
 `plugins.skills.config` (strict; unknown keys refused, `providers` accepted and ignored):
