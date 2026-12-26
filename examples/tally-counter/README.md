@@ -73,9 +73,7 @@ from voidcode.sdk import StatusViewData
 
 async def add_tally(client: Client, session: Session, delta: int) -> None:
     catalog = await client.command_catalog()
-    result = await session.invoke_command(
-        "tally", {"delta": delta}, expected_revision=catalog.revision_id
-    )
+    result = await session.invoke_command("tally", {"delta": delta}, expected_revision=catalog.revision_id)
     if result.status != "ok":
         raise RuntimeError(result.error or "Tally did not complete")
     snapshot = await session.views()
