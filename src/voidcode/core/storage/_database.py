@@ -20,7 +20,6 @@ from importlib.resources import files
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from ...sdk._session_row import validated_session_id
 from ...sdk.json_values import json_wire_object
 
 if TYPE_CHECKING:
@@ -172,6 +171,8 @@ class InitialSession:
     kind: Literal["existing", "new"]
 
     def __post_init__(self) -> None:
+        from ...sdk._session_row import validated_session_id
+
         validated_session_id(self.session_id)
 
 
