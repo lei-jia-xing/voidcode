@@ -408,6 +408,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if ephemeral_dir.is_relative_to(workspace):
                     raise ValueError("ephemeral state directory (TMPDIR) must be outside the workspace writable by file tools")
                 effective_state_dir = ephemeral_dir
+            args._recovery_prefix = ("voidcode", "--workspace", str(workspace), "--state-dir", str(effective_state_dir.resolve()))
             initial_session_id = args.session_id if args.command == "run" else None
             core = stack.enter_context(
                 open_core(
