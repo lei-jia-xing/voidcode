@@ -671,7 +671,8 @@ def _activation_committed(app: CoreTuiApp, committed: _ActivationCommittedPayloa
         app._close_live_input()
         app.state.overlays.clear_active()
     app._apply_gate_change(ActivationCommitted(to_revision_id))
-    app._reload_tui_config()
+    if app.state.model_switch_in_flight or app.state.suppressed_reload_revision != to_revision_id:
+        app._reload_tui_config()
     catalog.invalidate(app, to_revision_id)
     if not app.catalog_revision:
         catalog.load(app, rows=rows)

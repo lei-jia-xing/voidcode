@@ -6,7 +6,7 @@ import json
 import shlex
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -602,14 +602,18 @@ class CommandCoordinator:
         if app.state.upgrade is not None and app.state.upgrade.fenced:
             app.terminal.commit_rows([app.styles.fg("error", "Core is draining for an upgrade; retry after it restarts")])
             return None
+        if app.state.model_switch_in_flight:
+            app.terminal.commit_rows([app.styles.fg("error", "Configuration switch in progress: wait for it to finish, then retry")])
+            return None
         if (
             app.state.working.run_active
+            or app.state.working.commands_in_flight
             or app.state.overlays.approval is not None
             or app.state.gates.confirmations
             or app.state.gates.asks
             or isinstance(app.state.overlays.active, InteractiveConfirmation)
         ):
-            app.terminal.commit_rows([app.styles.fg("error", "Session is busy: resolve the run or gate first")])
+            app.terminal.commit_rows([app.styles.fg("error", "Session is busy: wait for current work or resolve the gate first")])
             return None
         if app._workspace_dir is None:
             app.terminal.commit_rows([app.styles.fg("error", "No workspace: cannot rewrite configuration")])
@@ -638,25 +642,21 @@ class CommandCoordinator:
                 app.terminal.commit_rows([app.styles.fg("error", f"Unsupported level for this model: {_safe(value)} ({_safe(_levels_text(model))})")])
                 return
         workspace, revision = target
-        session_id, generation = app.state.session_id, app._generation
+        session_id = app.state.session_id
         client = app.client
         label = "effort" if field == "reasoning_effort" else field
-        app.status_line = f"Switching {label}..."
-        app.state.model_switch_in_flight = True
-        submitted = app._work.submit(
-            "ModelSwitch",
-            lambda: app.event_queue.put(
-                operations.switch_model(
-                    client,
-                    workspace=workspace,
-                    field=field,
-                    value=value,
-                    revision=revision,
-                    session_id=session_id,
-                    generation=generation,
-                )
-            ),
+        self._activate_workspace(
+            f"Switching {label}...",
+            lambda: operations.switch_model(client, workspace=workspace, field=field, value=value, revision=revision, session_id=session_id),
         )
+
+    def _activate_workspace(self, status: str, operation: Callable[[], events.ModelSwitchDoneEvent]) -> None:
+        app = self._app
+        app.status_line = status
+        # Start a new activation: a repeated revision is not the same request.
+        app.state.suppressed_reload_revision = None
+        app.state.model_switch_in_flight = True
+        submitted = app._work.submit("WorkspaceActivation", lambda: app.event_queue.put(operation()))
         if submitted is None:
             app.state.model_switch_in_flight = False
 
@@ -676,6 +676,9 @@ class CommandCoordinator:
         # The revision of the catalog this descriptor was read from.
         app = self._app
         revision = app.catalog_revision
+        if cmd_desc.owner == "core" and cmd_desc.name == "reload" and app.state.model_switch_in_flight:
+            app.terminal.commit_rows([app.styles.fg("error", "Configuration switch in progress: wait before reloading — draft kept")])
+            return False
         if not arg_str and cmd_desc.has_input:
             app._prepare_command_input_async(cmd_desc)
             return True
@@ -798,6 +801,13 @@ class CommandCoordinator:
                     app.terminal.commit_rows([app.styles.fg("error", "Arguments must be a JSON object — draft kept")])
                     return False
                 arguments = parsed
+
+        if cmd_desc.owner == "core" and cmd_desc.name == "reload" and not arguments:
+            session_id, client = app.state.session_id, app.client
+            self._activate_workspace(
+                "Reloading configuration...", lambda: operations.reload_workspace(client, revision=revision, session_id=session_id)
+            )
+            return True
 
         path = command_label(cmd_desc)
         app.status_line = f"Dispatching {path}..."

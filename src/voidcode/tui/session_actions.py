@@ -174,11 +174,18 @@ class SessionCoordinator:
                 app.state.session_drafts.pop(current_session, None)
         app._follower.new_epoch()
         app._completion.reset_session()
+        # Workspace configuration activation survives session navigation; don't
+        # drop its sole terminal receipt when discarding stale session events.
+        model_switch_done: events.ModelSwitchDoneEvent | None = None
         while True:
             try:
-                app.event_queue.get_nowait()
+                frame = app.event_queue.get_nowait()
             except queue.Empty:
                 break
+            if isinstance(frame, events.ModelSwitchDoneEvent):
+                model_switch_done = frame
+        if model_switch_done is not None:
+            app.event_queue.put(model_switch_done)
         app._streams.close_live_input()
         restored_history = app._session_controller.reset_for_switch(session_id, current_history=app.composer.history)
         app.composer.load_history(restored_history)

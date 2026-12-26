@@ -153,7 +153,6 @@ def test_model_switch_config_read_failure_returns_a_visible_event(tmp_path: Path
         value="openai/gpt-5.2",
         revision="rev-1",
         session_id="s1",
-        generation=1,
     )
 
     assert event.ok is False

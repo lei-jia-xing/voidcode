@@ -341,6 +341,9 @@ def _handle_model_switch_done(app: CoreTuiApp, frame: ModelSwitchDoneEvent, rows
         if app.state.suppressed_reload_revision == frame.revision:
             app.state.suppressed_reload_revision = None
         else:
+            # The activation stream is session-scoped; its receipt may be
+            # the only notification after navigation to another session.
+            app._reload_tui_config()
             app.state.suppressed_reload_revision = frame.revision
         catalog.invalidate(app, frame.revision)
         short_rev = frame.revision[:8] if len(frame.revision) > 8 else frame.revision
@@ -350,14 +353,14 @@ def _handle_model_switch_done(app: CoreTuiApp, frame: ModelSwitchDoneEvent, rows
         elif frame.field == "reasoning_effort" and frame.value:
             message = f"[Effort set: {safe(frame.value)} (rev {safe(short_rev)})]"
         else:
-            message = f"[Model switched: revision {safe(short_rev)} admitted]"
+            message = f"[Reloaded: revision {safe(short_rev)} admitted]"
         rows.append(app.styles.fg("success", message))
         app._streams.refresh_health_async()
         return
     app.state.suppressed_reload_revision = None
     if app.state.upgrade is None or not app.state.upgrade.fenced:
         app.status_line = ""
-    label = "Config rewrite refused" if frame.stage == "config" else "Model switch failed"
+    label = ("Config rewrite refused" if frame.stage == "config" else "Model switch failed") if frame.field else "Reload failed"
     rows.append(app.styles.fg("error", f"{label}: {safe(frame.error or 'unknown error')}"))
 
 

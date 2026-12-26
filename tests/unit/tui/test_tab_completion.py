@@ -10,7 +10,7 @@ from tests.fixtures.tui_stubs import StubClient as _BaseStubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
 from tests.fixtures.tui_stubs import settle_app as _settle
 from voidcode.capabilities.files.path_queries import PathCompletionRequest, complete_workspace_paths
-from voidcode.sdk.commands import CommandCatalog, CommandDescriptor, SlashEntry
+from voidcode.sdk.commands import CommandCatalog, CommandDescriptor, CommandResult, SlashEntry
 from voidcode.sdk.plugin import PluginQueryCaller
 from voidcode.tui.catalog import cache as cache_catalog
 from voidcode.tui.composer import Composer, ComposerAction
@@ -346,7 +346,7 @@ def test_namespace_root_summary_and_subcommand_hint_come_from_catalog_paths() ->
     assert calls == []
 
 
-def test_spaced_core_path_dispatches_canonical_id_without_dotted_alias() -> None:
+def test_spaced_core_path_dispatches_canonical_id_without_dotted_alias(monkeypatch) -> None:
     app, terminal = _app()
     cache_catalog(
         app,
@@ -359,7 +359,14 @@ def test_spaced_core_path_dispatches_canonical_id_without_dotted_alias() -> None
     calls: list[tuple[str, Any, str]] = []
     app._invoke_async = lambda name, arguments, revision, **kwargs: calls.append((name, arguments, revision))
 
+    def invoke_reload(session_id, name, arguments=None, expected_revision=""):
+        calls.append((name, arguments, expected_revision))
+        return CommandResult(status="ok", data={"to_revision_id": expected_revision})
+
+    monkeypatch.setattr(app.client, "invoke_command", invoke_reload)
+    monkeypatch.setattr(app._streams, "refresh_health_async", lambda: None)
     app._dispatch_slash_command("/reload")
+    _settle(app)
     assert calls == [("reload", {}, "rev-1")]
 
     app._dispatch_slash_command("/plugin   reload")

@@ -679,8 +679,8 @@ def switch_model(
     value: str | int,
     revision: str,
     session_id: str,
-    generation: int,
 ) -> ModelSwitchDoneEvent:
+    """Return a workspace-scoped receipt; session_id only authorizes the reload call."""
     config_path = workspace / CONFIG_FILE_NAME
     previous_bytes: bytes | None = None
     try:
@@ -690,36 +690,31 @@ def switch_model(
         update_model_section(workspace, field, value)
         written_bytes = config_path.read_bytes() if config_path.is_file() and not config_path.is_symlink() else None
     except Exception as exc:
-        return ModelSwitchDoneEvent(ok=False, stage="config", error=str(exc), session_id=session_id, generation=generation)
+        return ModelSwitchDoneEvent(ok=False, stage="config", field=field, error=str(exc))
+    receipt = reload_workspace(client, revision=revision, session_id=session_id)
+    if receipt.ok:
+        value_text = str(value)
+        return ModelSwitchDoneEvent(
+            ok=True,
+            revision=receipt.revision,
+            field=field,
+            value=value_text,
+            not_in_catalog=field == "model" and _is_model_outside_local_catalog(workspace, value_text),
+        )
+    rollback_note = _rollback_model_config(config_path, previous_bytes, written_bytes) or ""
+    return ModelSwitchDoneEvent(ok=False, stage="reload", field=field, error=receipt.error + rollback_note)
+
+
+def reload_workspace(client: SessionTransport, *, revision: str, session_id: str) -> ModelSwitchDoneEvent:
+    """Run the shared workspace activation, returning a receipt independent of session navigation."""
     try:
         result = client.invoke_command(session_id, "reload", {}, expected_revision=revision)
     except Exception as exc:
-        rollback_note = _rollback_model_config(config_path, previous_bytes, written_bytes) or ""
-        return ModelSwitchDoneEvent(
-            ok=False, stage="reload", error=f"Reload failed: {exc}{rollback_note}", session_id=session_id, generation=generation
-        )
-    if result.status == "ok":
-        data = result.data if isinstance(result.data, Mapping) else {}
-        to_revision = str(data.get("to_revision_id", "")) or revision
-        value_text = str(value)
-        not_in_catalog = field == "model" and _is_model_outside_local_catalog(workspace, value_text)
-        return ModelSwitchDoneEvent(
-            ok=True,
-            revision=to_revision,
-            field=field,
-            value=value_text,
-            not_in_catalog=not_in_catalog,
-            session_id=session_id,
-            generation=generation,
-        )
-    rollback_note = _rollback_model_config(config_path, previous_bytes, written_bytes) or ""
-    return ModelSwitchDoneEvent(
-        ok=False,
-        stage="reload",
-        error=f"Reload {result.status}: {result.error}{rollback_note}",
-        session_id=session_id,
-        generation=generation,
-    )
+        return ModelSwitchDoneEvent(ok=False, stage="reload", error=str(exc))
+    if result.status != "ok":
+        return ModelSwitchDoneEvent(ok=False, stage="reload", error=f"{result.status}: {result.error}")
+    data = result.data if isinstance(result.data, Mapping) else {}
+    return ModelSwitchDoneEvent(ok=True, revision=str(data.get("to_revision_id", "")) or revision)
 
 
 def _fetch_input_view(
