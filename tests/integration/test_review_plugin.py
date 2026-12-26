@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
+
+import pytest
 
 from tests.fixtures.core_factory import bundled_plugin_config, loopback_server, register_core
 from tests.provider_loopback import OpenAILoopbackServer, openai_response
@@ -522,3 +525,33 @@ def test_review_first_request_receives_only_applicable_nested_rules(tmp_path: Pa
         assert "SCOPED_REVIEW_A_LEAF_REQUIRED" in messages
         assert "UNRELATED_REVIEW_B" not in messages
         assert messages.count("ROOT_REVIEW_MARKER") == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Git executable mode changes require POSIX")
+@pytest.mark.parametrize("skills_enabled", [False, True])
+def test_review_large_path_inventory_within_prompt_budget(tmp_path: Path, skills_enabled: bool) -> None:
+    replies = [openai_response(message={"role": "assistant", "content": "review large inventory"}, finish="stop")]
+    with loopback_server(replies) as server:
+        core = _core(tmp_path, server, skills_enabled=skills_enabled)
+        root = core.workspace
+        files = [root / f"f{index:04}" for index in range(4097)]
+        for path in files:
+            path.write_text("fixture\n", encoding="utf-8")
+        _git(root, "add", ".")
+        _git(root, "commit", "-m", "large mode changes")
+        for path in files:
+            path.chmod(0o755)
+        diff = WorkspaceReviewService(workspace=root).diff_all(git=git_status_snapshot(root))
+        assert len(diff.changed_paths) == 4097
+        assert diff.diff is not None and len(diff.diff.encode("utf-8")) < 256 * 1024
+        parent = core.create_session("large").session_id
+        result = _invoke_review(core, parent, {})
+        assert result.status == "ok", result.error
+        assert len(server.requests) == 1
+        prompt = str(_messages(server.requests[0])[-1]["content"])
+        assert "diff --git a/f0000 b/f0000" in prompt
+        assert "diff --git a/f4096 b/f4096" in prompt
+        if skills_enabled:
+            assert "Scoped rule lookup omitted 1 path" in prompt
+        else:
+            assert "Scoped rule lookup omitted" not in prompt

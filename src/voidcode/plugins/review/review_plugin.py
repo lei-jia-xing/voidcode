@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from voidcode.capabilities.model_roles import resolve_role_model
 from voidcode.capabilities.prompts import load_prompt
 from voidcode.capabilities.resource_pages import render_stored_artifact_page
-from voidcode.capabilities.workspace_queries import FILE_RULES, FileRulesRequest
+from voidcode.capabilities.workspace_queries import FILE_RULES, FILE_RULES_MAX_PATHS, FileRulesRequest
 from voidcode.sdk.arguments import Arguments, JsonArguments
 from voidcode.sdk.child_schema import CHILD_PROMPT_MAX_BYTES
 from voidcode.sdk.commands import CommandInvocation, CommandPresentation, CommandResult, SlashEntry, command, present
@@ -140,12 +140,19 @@ def build_review_prompt(*, workspace: Path, target: ReviewTarget, focus: str | N
         omitted = len(diff.changed_paths) - len(paths)
         if omitted:
             parts.append(f"Scoped rule lookup omitted {omitted} non-UTF-8 path(s); their Git diff remains included.")
+        over_budget = max(0, len(paths) - FILE_RULES_MAX_PATHS)
         try:
-            rules = FILE_RULES.ask(services, FileRulesRequest(paths=paths))
+            rules = FILE_RULES.ask(services, FileRulesRequest(paths=paths[:FILE_RULES_MAX_PATHS]))
         except QueryUnavailable:
             rules = None
-        if rules is not None and rules.text:
-            parts.append("Workspace rules for reviewed paths (apply only to their scope):\n" + rules.text)
+        if rules is not None:
+            if over_budget:
+                parts.append(
+                    f"Scoped rule lookup omitted {over_budget} path(s) beyond its {FILE_RULES_MAX_PATHS}-path budget; "
+                    "their Git diff remains included."
+                )
+            if rules.text:
+                parts.append("Workspace rules for reviewed paths (apply only to their scope):\n" + rules.text)
     if instructions:
         parts.append(f"Reviewer focus: {instructions}")
     if diff.skipped_untracked:

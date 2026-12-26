@@ -66,10 +66,13 @@ DOCUMENT_STATES = TypedQuery(
 )
 
 
+FILE_RULES_MAX_PATHS = 4096
+
+
 class FileRulesRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
 
-    paths: tuple[str, ...] = Field(max_length=4096)
+    paths: tuple[str, ...] = Field(max_length=FILE_RULES_MAX_PATHS)
 
 
 @dataclass(frozen=True, slots=True)
