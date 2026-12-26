@@ -237,6 +237,9 @@ def _applicable_rule_paths(
     baseline_rules = []
     if include_workspace_root:
         baseline_rules = _new_rule_paths(workspace_root, root=_find_project_root(workspace_root), visited=visited)
+    else:
+        # Dynamic paths must not reintroduce the root that the caller excluded.
+        visited.add(workspace_root)
     dynamic_rules: list[_RuleCandidate] = []
     # Cache per-dispatch symlink checks using string paths so files sharing a directory under
     # the already-resolved workspace root avoid repeated pathlib parsing and ancestor lstats.

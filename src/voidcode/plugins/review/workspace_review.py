@@ -47,6 +47,7 @@ class ReviewFileDiff:
     merge_base: str | None = None
     #: Repo-relative untracked paths omitted as likely secrets; only the count is surfaced.
     skipped_untracked: tuple[str, ...] = ()
+    changed_paths: tuple[str, ...] = ()
 
 
 def _run_git_bytes(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
@@ -163,8 +164,8 @@ class WorkspaceReviewService:
         if git.state != "git_ready":
             return ReviewFileDiff(state="not_git_repo", diff=None)
         scope = self._scope_pathspec(root)
-        diff_output, skipped = self._workspace_diff(root, scope)
-        return ReviewFileDiff(state="changed" if diff_output else "clean", diff=diff_output or None, skipped_untracked=skipped)
+        diff_output, skipped, paths = self._workspace_diff(root, scope)
+        return ReviewFileDiff(state="changed" if diff_output else "clean", diff=diff_output or None, skipped_untracked=skipped, changed_paths=paths)
 
     def diff_base_branch(self, branch: str, *, git: GitStatusSnapshot) -> ReviewFileDiff:
         root = Path(git.root).resolve() if git.root is not None else self._workspace
@@ -183,6 +184,7 @@ class WorkspaceReviewService:
             detail = command.stderr.strip() or "unknown git error"
             raise ValueError(f"git diff failed: {detail}")
         parts = [command.stdout]
+        paths = self._changed_paths(root, ("diff", merge_base_sha), scope)
         untracked, skipped = self._untracked_paths(root, scope)
         for path in untracked:
             diff = self._untracked_diff(path, root=root)
@@ -194,6 +196,7 @@ class WorkspaceReviewService:
             diff=diff_output or None,
             merge_base=merge_base_sha,
             skipped_untracked=skipped,
+            changed_paths=tuple(dict.fromkeys((*paths, *(str(root / path) for path in untracked)))),
         )
 
     def diff_commit(self, sha: str, *, git: GitStatusSnapshot) -> ReviewFileDiff:
@@ -220,7 +223,11 @@ class WorkspaceReviewService:
             detail = command.stderr.strip() or f"unknown commit '{clean_sha}'"
             raise ValueError(f"git show failed: {detail}")
         diff_output = command.stdout
-        return ReviewFileDiff(state="changed" if diff_output.strip() else "clean", diff=diff_output or None)
+        return ReviewFileDiff(
+            state="changed" if diff_output.strip() else "clean",
+            diff=diff_output or None,
+            changed_paths=self._changed_paths(root, ("show", "--format=", commit_sha), scope),
+        )
 
     def _resolve_commit(self, root: Path, ref: str, *, where: str) -> str:
         result = _run_git(root, "rev-parse", "--verify", f"{ref}^{{commit}}")
@@ -240,20 +247,28 @@ class WorkspaceReviewService:
             raise ValueError("workspace is outside the Git repository root") from exc
         return () if relative == Path(".") else (relative.as_posix(),)
 
-    def _workspace_diff(self, root: Path, scope: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
+    def _changed_paths(self, root: Path, args: tuple[str, ...], scope: tuple[str, ...]) -> tuple[str, ...]:
+        result = _run_git_bytes(root, *args, "--name-only", "-z", "--no-renames", "--", *_tracked_pathspecs(scope))
+        if result.returncode != 0:
+            raise ValueError("git changed-path inventory failed")
+        return tuple(str(root / os.fsdecode(path)) for path in result.stdout.split(b"\0") if path)
+
+    def _workspace_diff(self, root: Path, scope: tuple[str, ...]) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
         parts: list[str] = []
+        paths: list[str] = []
         for args in (("diff",), ("diff", "--cached")):
             command = _run_git(root, *args, "--no-ext-diff", "--no-textconv", "--no-color", "--binary", "--", *_tracked_pathspecs(scope))
             if command.returncode != 0:
                 detail = command.stderr.strip() or "unknown git error"
                 raise ValueError(f"git diff failed: {detail}")
             parts.append(command.stdout)
+            paths.extend(self._changed_paths(root, args, scope))
         untracked, skipped = self._untracked_paths(root, scope)
         for path in untracked:
             diff = self._untracked_diff(path, root=root)
             if diff:
                 parts.append(diff)
-        return self._join_diffs(parts), skipped
+        return self._join_diffs(parts), skipped, tuple(dict.fromkeys((*paths, *(str(root / path) for path in untracked))))
 
     @staticmethod
     def _join_diffs(parts: list[str]) -> str:

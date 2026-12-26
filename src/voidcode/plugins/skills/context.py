@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from voidcode.capabilities.workspace_queries import FILE_RULES, FileRulesAnswer, FileRulesRequest
 from voidcode.sdk._text import truncate_utf8
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
+from voidcode.sdk.plugin import PluginQueryCaller
 from voidcode.sdk.services import PluginServices
 
 from .catalog import catalog_skill_context
@@ -70,3 +72,16 @@ class SkillsContextProvider:
         if not contributions:
             return None
         return contributions[0] if len(contributions) == 1 else tuple(contributions)
+
+
+def scoped_file_rules(request: FileRulesRequest, caller: PluginQueryCaller) -> FileRulesAnswer:
+    result = runtime_file_rule_result(
+        workspace=caller.workspace,
+        touched_paths=tuple(request.paths),
+        include_workspace_root=False,
+    )
+    text = "\n\n".join(part for part in (render_file_rules(result.contexts), render_rule_diagnostics(result.diagnostics)) if part)
+    return FileRulesAnswer(truncate_utf8(text, limit=24 * 1024, suffix="\n[Scoped review rules truncated]"))
+
+
+FILE_RULES_QUERY = FILE_RULES.bind(scoped_file_rules)

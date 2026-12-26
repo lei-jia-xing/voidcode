@@ -42,6 +42,7 @@ def _core(
     custom_reader: bool = False,
     plan_enabled: bool = False,
     subagents_enabled: bool = False,
+    skills_enabled: bool = False,
     max_root_children: int | None = None,
 ) -> Core:
     workspace = tmp_path / "workspace"
@@ -57,6 +58,8 @@ def _core(
         "providers": {"enabled": True},
         "review": {"path": str(_REVIEW_PLUGIN_ROOT), "enabled": True},
     }
+    if skills_enabled:
+        plugins["skills"] = {"enabled": True}
     if plan_enabled:
         plugins["plan"] = {"enabled": True}
     if subagents_enabled:
@@ -127,7 +130,7 @@ def test_review_command_spawns_a_real_child_that_receives_the_git_diff(tmp_path:
 
         result = _invoke_review(core, parent_id, {})
 
-        assert result.status == "ok"
+        assert result.status == "ok", result.error
         assert result.output == "review: the dirty line needs a test"
         assert result.data is not None
         child_id = str(result.data["child_session_id"])
@@ -491,3 +494,31 @@ def test_long_review_returns_immutable_ref_readable_in_full_across_followup(tmp_
         assert follow.run_id != run_id
         assert follow.output == follow_text
         assert _read_full_text(core, digest) == long_text, "the exact old URI stays immutable across the follow-up"
+
+
+def test_review_first_request_receives_only_applicable_nested_rules(tmp_path: Path) -> None:
+    replies = [openai_response(message={"role": "assistant", "content": "review complete"}, finish="stop")]
+    with loopback_server(replies) as server:
+        core = _core(tmp_path, server, skills_enabled=True)
+        root = core.workspace
+        (root / "AGENTS.md").write_text("ROOT_REVIEW_MARKER\n" + "R" * 12_000, encoding="utf-8")
+        _git(root, "add", "AGENTS.md")
+        for package, rule in (("a", "SCOPED_REVIEW_A"), ("b", "UNRELATED_REVIEW_B")):
+            directory = root / package
+            directory.mkdir()
+            (directory / "AGENTS.md").write_text(rule + "\n" + "P" * 12_000, encoding="utf-8")
+            nested = directory / "leaf"
+            nested.mkdir()
+            (nested / "AGENTS.md").write_text("L" * 1_000 + "\n" + rule + "_LEAF_REQUIRED", encoding="utf-8")
+            (nested / "code.py").write_text("value = 1\n", encoding="utf-8")
+            _git(root, "add", package)
+        _git(root, "commit", "-m", "nested rules fixture")
+        (root / "a" / "leaf" / "code.py").write_text("value = 2\n", encoding="utf-8")
+        parent = core.create_session("parent").session_id
+        result = _invoke_review(core, parent, {})
+        assert result.status == "ok", result.error
+        assert len(server.requests) == 1
+        messages = str(_messages(server.requests[0]))
+        assert "SCOPED_REVIEW_A_LEAF_REQUIRED" in messages
+        assert "UNRELATED_REVIEW_B" not in messages
+        assert messages.count("ROOT_REVIEW_MARKER") == 1

@@ -64,3 +64,30 @@ DOCUMENT_STATES = TypedQuery(
     request_model=DocumentStateRequest,
     answer_from=lambda value, req: DocumentState.from_query(value, path=req.path),
 )
+
+
+class FileRulesRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    paths: tuple[str, ...] = Field(max_length=4096)
+
+
+@dataclass(frozen=True, slots=True)
+class FileRulesAnswer:
+    text: str
+
+    def as_payload(self) -> dict[str, object]:
+        return {"text": self.text}
+
+    @classmethod
+    def from_query(cls, value: Mapping[str, object]) -> FileRulesAnswer | None:
+        text = value.get("text")
+        return cls(text) if isinstance(text, str) and len(text.encode("utf-8")) <= 24 * 1024 else None
+
+
+FILE_RULES = TypedQuery(
+    name="workspace.file_rules",
+    request_model=FileRulesRequest,
+    answer_from=lambda value, _req: FileRulesAnswer.from_query(value),
+    nullable=True,
+)
