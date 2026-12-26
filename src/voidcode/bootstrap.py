@@ -33,6 +33,8 @@ from .core.state_lock import STATE_LOCK_FILENAME, state_directory_lease
 from .core.storage.store import (
     DATABASE_FILENAME,
     Adoption,
+    InitialSession,
+    SessionAlreadyExists,
     SessionWorkspaceMismatch,
     SqliteStore,
     inspect_existing_workspace,
@@ -41,7 +43,6 @@ from .core.workspace_lock import workspace_lease as _workspace_lease
 from .private_snapshots import PRIVATE_DIR_NAME, FilePrivateSnapshotStore
 from .projections.trace import TraceProjector
 from .projections.usage import UsageProjector
-from .sdk._session_row import validated_session_id
 from .sdk.json_values import canonical_json, json_wire_object
 from .sdk.provider import ProviderConfigurationMode
 
@@ -591,7 +592,7 @@ def open_core(
     auto_drain: bool = True,
     approval_mode: ApprovalMode | None = None,
     bare: bool = False,
-    initial_session_id: str | None = None,
+    initial_session: InitialSession | None = None,
 ) -> Core:
     workspace = workspace.resolve(strict=True)
     if not workspace.is_dir():
@@ -599,11 +600,9 @@ def open_core(
     state_dir = state_directory(workspace) if state_dir is None else state_dir.resolve()
     if state_dir.is_relative_to(workspace):
         raise ValueError("state directory must be outside the workspace writable by file tools")
-    if initial_session_id is not None:
-        initial_session_id = validated_session_id(initial_session_id)
     with state_directory_lease(state_dir):
         return _open_core(
-            workspace, state_dir, clock=clock, auto_drain=auto_drain, approval_mode=approval_mode, bare=bare, initial_session_id=initial_session_id
+            workspace, state_dir, clock=clock, auto_drain=auto_drain, approval_mode=approval_mode, bare=bare, initial_session=initial_session
         )
 
 
@@ -615,11 +614,11 @@ def _open_core(
     auto_drain: bool = True,
     approval_mode: ApprovalMode | None = None,
     bare: bool = False,
-    initial_session_id: str | None = None,
+    initial_session: InitialSession | None = None,
 ) -> Core:
     database = state_dir / DATABASE_FILENAME
 
-    current_revision, current_payload, recorded_schema = inspect_existing_workspace(database, str(workspace), initial_session_id=initial_session_id)
+    current_revision, current_payload, recorded_schema = inspect_existing_workspace(database, str(workspace), initial_session=initial_session)
     fresh_first_adoption = current_revision is None and current_payload is None and recorded_schema is None and not database.exists()
 
     snapshots = FilePrivateSnapshotStore(state_dir)
@@ -723,9 +722,9 @@ def _open_core(
             process_host=process_host,
             clock=clock,
             auto_drain=auto_drain,
-            initial_session_id=initial_session_id,
+            initial_session=initial_session,
         )
-    except SessionWorkspaceMismatch:
+    except SessionWorkspaceMismatch, SessionAlreadyExists:
         # A different workspace may have created the database and claimed this
         # ID while startup built its candidate. Our revision was not adopted;
         # never apply fresh-first-start cleanup to that other workspace's DB.

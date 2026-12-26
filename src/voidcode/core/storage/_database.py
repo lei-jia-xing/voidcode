@@ -15,10 +15,12 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Mapping
 from contextlib import AbstractContextManager, closing, contextmanager
+from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
+from ...sdk._session_row import validated_session_id
 from ...sdk.json_values import json_wire_object
 
 if TYPE_CHECKING:
@@ -162,18 +164,43 @@ class SessionWorkspaceMismatch(ValueError):
     """An exact session ID is already owned by another workspace."""
 
 
-def existing_session_for_workspace(connection: sqlite3.Connection, workspace: str, session_id: str) -> bool:
-    """Check an exact ID, without interpreting it as a prefix or alias."""
-    row = connection.execute("SELECT workspace FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+@dataclass(frozen=True, slots=True)
+class InitialSession:
+    """Explicit exact-session intent for the workspace's startup admission."""
+
+    session_id: str
+    kind: Literal["existing", "new"]
+
+    def __post_init__(self) -> None:
+        validated_session_id(self.session_id)
+
+
+def check_initial_session(connection: sqlite3.Connection | None, workspace: str, initial: InitialSession) -> None:
+    """Check the same exact-session intent before startup and inside adoption."""
+    from ._values import SessionAlreadyExists, SessionArchived, UnknownSession
+
+    sid = initial.session_id
+    row = (
+        None
+        if connection is None
+        else connection.execute("SELECT workspace, archived_at, root_session_id FROM sessions WHERE session_id = ?", (sid,)).fetchone()
+    )
+    if initial.kind == "new":
+        if row is not None:
+            raise SessionAlreadyExists(f"session {sid!r} already exists")
+        if connection is not None and connection.execute("SELECT 1 FROM pruned_sessions WHERE session_id = ?", (sid,)).fetchone():
+            raise SessionAlreadyExists(f"session identifier {sid!r} was pruned")
+        return
     if row is None:
-        return False
+        raise UnknownSession(f"unknown session: {sid!r}", sid)
     if row[0] != workspace:
         raise SessionWorkspaceMismatch("session belongs to another workspace")
-    return True
+    if row[1] is not None:
+        raise SessionArchived(str(row[2]))
 
 
 def inspect_existing_workspace(
-    database: Path, workspace: str, *, initial_session_id: str | None = None
+    database: Path, workspace: str, *, initial_session: InitialSession | None = None
 ) -> tuple[str | None, Mapping[str, object] | None, int | None]:
     """Read one workspace's adopted revision without creating or changing anything.
 
@@ -181,16 +208,15 @@ def inspect_existing_workspace(
     when the workspace has no adopted revision, ``(revision_id, payload, schema)`` when
     it has one, and raises for a file that is not a core database. Never writes, never sets
     write pragmas. This build opens exactly its own schema; foreign files are refused.
-    An explicit initial ID must already exist in this workspace; ownership
-    is checked again by the eventual adoption transaction.
+    Any explicit initial-session intent is checked again by the adoption transaction.
     """
     if not database.exists():
-        if initial_session_id is not None:
-            raise ValueError(f"unknown session: {initial_session_id!r}")
+        if initial_session is not None:
+            check_initial_session(None, workspace, initial_session)
         return (None, None, None)
     with closing(open_read_only(database)) as probe:
-        if initial_session_id is not None and not existing_session_for_workspace(probe, workspace, initial_session_id):
-            raise ValueError(f"unknown session: {initial_session_id!r}")
+        if initial_session is not None:
+            check_initial_session(probe, workspace, initial_session)
         return read_workspace_revision(probe, workspace)
 
 
