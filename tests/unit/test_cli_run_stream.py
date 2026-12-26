@@ -20,6 +20,7 @@ from voidcode.config import dumps_toml
 from voidcode.core.engine import CoreResult
 from voidcode.core.storage._values import SessionStatus
 from voidcode.core.storage.store import SqliteStore, StoredEvent, UnknownSession
+from voidcode.sdk._client_run_models import RunSpec
 
 
 def _write_loopback_config(workspace: Path, port: int) -> None:
@@ -288,7 +289,7 @@ def test_run_stream_jsonl_preserves_terminal_exit_codes(
         def await_foreground_composition(self, result: CoreResult) -> CoreResult:
             return result
 
-        def run(self, _prompt: str, *, session_id: str | None = None, **_kwargs: object) -> CoreResult:
+        def run_existing(self, session_id: str, _spec: RunSpec) -> CoreResult:
             self._events.append(
                 StoredEvent(
                     sequence=1,
@@ -350,6 +351,28 @@ def test_real_named_session_creation_and_continuation_in_every_output_mode(tmp_p
         def run(session_id: str, prompt: str) -> subprocess.CompletedProcess[str]:
             return subprocess.run([*command, prompt, "--session", session_id], input="", capture_output=True, text=True, timeout=30)
 
+        created = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "voidcode",
+                "-C",
+                str(workspace),
+                "--state-dir",
+                str(state),
+                "--json",
+                "session",
+                "new",
+                "--session",
+                "named-session",
+            ],
+            input="",
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert created.returncode == 0 and json.loads(created.stdout)["session_id"] == "named-session"
+        assert not server.requests
         first = run("named-session", "named first")
         assert first.returncode == 0, (first.stdout, first.stderr)
         assert "FIRST-OK" in first.stdout
@@ -433,32 +456,33 @@ def test_parked_followup_rejects_foreign_workspace_before_any_queue_mutation(tmp
                 timeout=30,
             )
 
-        parked = cli_process(a, "--json", "run", "initial A", "--session", "parked")
+        parked = cli_process(a, "--json", "run", "initial A")
         assert parked.returncode == 2, (parked.stdout, parked.stderr)
+        sid = json.loads(parked.stdout)["session_id"]
         pending = json.loads(parked.stdout)["pending_approval"]
         with SqliteStore(state / "voidcode.db") as store:
-            before = store.session_row("parked")
-            events = store.events("parked")
-            assert before.status == "waiting" and not store.pending_followups("parked")
+            before = store.session_row(sid)
+            events = store.events(sid)
+            assert before.status == "waiting" and not store.pending_followups(sid)
         for options in (("--text", "run"), ("--json", "run"), ("--json", "run", "--stream-jsonl")):
-            rejected = cli_process(b, *options, "foreign B", "--session", "parked")
+            rejected = cli_process(b, *options, "foreign B", "--session", sid)
             assert rejected.returncode != 0 and "workspace" in rejected.stdout + rejected.stderr
             with SqliteStore(state / "voidcode.db") as store:
-                assert store.session_row("parked") == before
-                assert store.events("parked") == events
-                assert not store.pending_followups("parked")
+                assert store.session_row(sid) == before
+                assert store.events(sid) == events
+                assert not store.pending_followups(sid)
         assert len(server.requests) == 1
         assert not (a / "probe.txt").exists() and not (b / "probe.txt").exists()
-        queued = cli_process(a, "--json", "run", "same workspace A", "--session", "parked")
+        queued = cli_process(a, "--json", "run", "same workspace A", "--session", sid)
         assert queued.returncode == 0 and json.loads(queued.stdout)["status"] == "queued"
         with SqliteStore(state / "voidcode.db") as store:
-            assert [item.prompt for item in store.pending_followups("parked")] == ["same workspace A"]
-        resumed = cli_process(a, "--json", "resume", "parked", "--approval-request-id", pending["request_id"], "--decision", "deny")
+            assert [item.prompt for item in store.pending_followups(sid)] == ["same workspace A"]
+        resumed = cli_process(a, "--json", "resume", sid, "--approval-request-id", pending["request_id"], "--decision", "deny")
         assert resumed.returncode == 0, (resumed.stdout, resumed.stderr)
         assert json.loads(resumed.stdout)["output"] == "RESUMED-OK"
         assert not (a / "probe.txt").exists() and not (b / "probe.txt").exists()
         with SqliteStore(state / "voidcode.db") as store:
-            assert not store.pending_followups("parked")
+            assert not store.pending_followups(sid)
         # The existing resume path consumes the valid pending follow-up into its next model context.
         assert len(server.requests) == 2
         assert all("foreign B" not in json.dumps(request) for request in server.requests)

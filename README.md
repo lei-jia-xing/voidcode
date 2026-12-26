@@ -117,6 +117,11 @@ An initial instruction runs once when the interactive session is ready. If setup
 | `voidcode doctor [--plugins]` | Diagnose workspace configuration, state, credentials and sandbox availability offline. Add `--plugins` to check enabled plugin dependencies. |
 | `voidcode completions <bash\|zsh\|fish>` | Generate shell completion scripts from the declarative CLI schema. |
 
+Headless `run --session ID` continues an existing conversation (full ID,
+unambiguous prefix, or `latest`). An unknown or ambiguous reference is an
+error, not a new conversation. Omit the option for a fresh run, or create a
+named session explicitly with `voidcode session new --session ID`.
+
 A headless `run --ephemeral` uses temporary state that is removed on exit. Parked approvals or asks and exhausted budgets cannot be resumed, even with `--quiet`; use a persistent run when you need that recovery path. Ephemeral JSON and terminal JSONL results include `state_retained: false`.
 
 Use `voidcode run --output-schema schema.json "Report the test count"` for a

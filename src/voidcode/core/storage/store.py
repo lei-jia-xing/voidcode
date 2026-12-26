@@ -164,19 +164,18 @@ class SqliteStore(
     _path: Path
 
     def admit_workspace_session(self, workspace: str, revision_id: str, session_id: str) -> None:
-        """Adopt the workspace and claim an explicit initial session in one transaction.
+        """Adopt the workspace for an existing session in one transaction.
 
-        Different workspaces can share a state directory. Their workspace leases
-        do not serialize each other's session IDs, so this exact ownership check
-        and reservation must be part of the same write transaction as adoption.
+        Recheck the exact session identity before adoption: a stale selector
+        must not silently recreate a session or admit a foreign workspace.
         """
         with self._lock:
             self._check_open()
             with self._atomic():
                 exists = _database.existing_session_for_workspace(self._connection, workspace, session_id)
-                self.record_workspace_revision(workspace, revision_id)
                 if not exists:
-                    self.create_session(session_id, workspace, revision_id)
+                    raise UnknownSession(f"unknown session: {session_id!r}", session_id)
+                self.record_workspace_revision(workspace, revision_id)
 
     def __init__(self, path: Path | str, *, create: bool = True, clock: Clock | None = None) -> None:
         self._clock = clock if clock is not None else SYSTEM_CLOCK

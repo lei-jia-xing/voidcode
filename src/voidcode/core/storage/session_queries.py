@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from ..events import EventType
 from ._database import _ConnectionStore, inspect_database
 from ._rows import _decode_event, _decode_fork_origin, _decode_session, _decode_session_info
-from ._values import SessionRecord, StoredEvent
+from ._values import SessionArchived, SessionRecord, StoredEvent
 
 if TYPE_CHECKING:
     from ...sdk._session_row import SessionRow, SessionSearchHit
@@ -266,7 +266,9 @@ def inspect_session_search(
         return _search_sessions(connection, workspace, query, limit=limit, include_archived=include_archived)
 
 
-def _resolve_session_reference(connection: sqlite3.Connection | None, workspace: str, reference: str, *, include_archived: bool) -> str:
+def _resolve_session_reference(
+    connection: sqlite3.Connection | None, workspace: str, reference: str, *, include_archived: bool, require_existing: bool = False
+) -> str:
     """Resolve exact IDs, unique prefixes, and the latest root conversation within one workspace."""
     cleaned = reference.strip()
     if not cleaned:
@@ -278,6 +280,8 @@ def _resolve_session_reference(connection: sqlite3.Connection | None, workspace:
                 if include_archived
                 else "no active session found in this workspace (root conversations only)"
             )
+        if require_existing:
+            raise ValueError(f"unknown session: {cleaned!r}")
         return cleaned
     if cleaned == "latest":
         # Delegated children cannot start independent root actions. Explicit IDs
@@ -297,10 +301,12 @@ def _resolve_session_reference(connection: sqlite3.Connection | None, workspace:
 
     # A literal full ID takes precedence over prefixes, even when it is foreign or archived.
     # Never turn an explicitly named foreign session into a local longer-ID mutation.
-    exact = connection.execute("SELECT workspace FROM sessions WHERE session_id = ?", (cleaned,)).fetchone()
+    exact = connection.execute("SELECT workspace, archived_at, root_session_id FROM sessions WHERE session_id = ?", (cleaned,)).fetchone()
     if exact is not None:
         if exact[0] != workspace:
             raise ValueError("session belongs to another workspace")
+        if require_existing and not include_archived and exact[1] is not None:
+            raise SessionArchived(str(exact[2]))
         return cleaned
 
     escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -315,14 +321,18 @@ def _resolve_session_reference(connection: sqlite3.Connection | None, workspace:
         preview = ", ".join(matches[:5])
         suffix = ", …" if len(matches) > 5 else ""
         raise ValueError(f"ambiguous session prefix {cleaned!r}: matches {preview}{suffix}")
+    if require_existing:
+        raise ValueError(f"unknown session: {cleaned!r}")
     return cleaned
 
 
-def inspect_session_reference(database: Path, workspace: str, reference: str, *, include_archived: bool = True) -> str:
+def inspect_session_reference(
+    database: Path, workspace: str, reference: str, *, include_archived: bool = True, require_existing: bool = False
+) -> str:
     if not database.is_file():
-        return _resolve_session_reference(None, workspace, reference, include_archived=include_archived)
+        return _resolve_session_reference(None, workspace, reference, include_archived=include_archived, require_existing=require_existing)
     with inspect_database(database) as connection:
-        return _resolve_session_reference(connection, workspace, reference, include_archived=include_archived)
+        return _resolve_session_reference(connection, workspace, reference, include_archived=include_archived, require_existing=require_existing)
 
 
 class _SessionQueriesMixin(_ConnectionStore):

@@ -49,7 +49,7 @@ def test_doctor_and_run_distinguish_pending_routing_until_explicit_reload(tmp_pa
     ok = openai_response(message={"role": "assistant", "content": "ok"}, finish="stop")
     with loopback_server([ok, ok]) as a, loopback_server([ok]) as b:
         configure(a.server_port, "a")
-        first, err = cli("run", "first", "--session", "one")
+        first, err = cli("run", "first")
         assert "pending" not in err
         assert check()["status"] == "ok"
         # Even a change of endpoint under the same model name must be visible.
@@ -60,15 +60,15 @@ def test_doctor_and_run_distinguish_pending_routing_until_explicit_reload(tmp_pa
         assert warning["status"] == "warn"
         assert "endpoint/a" in warning["summary"] and "endpoint/b" in warning["summary"]
         assert "/reload" in warning["hint"]
-        _, err = cli("run", "second", "--session", "two")
+        second, err = cli("run", "second")
         assert "endpoint/a" in err and "endpoint/b" in err
         assert [request["model"] for request in a.requests] == ["a", "a"]
         assert not b.requests
 
-        reload, _ = cli("rpc", "invoke", "two", "reload", "--expected-revision", first["revision_id"])
+        reload, _ = cli("rpc", "invoke", second["session_id"], "reload", "--expected-revision", first["revision_id"])
         assert reload["status"] == "ok" and reload["data"]["activated"], reload
         assert check()["status"] == "ok"
-        _, err = cli("run", "third", "--session", "three")
+        _, err = cli("run", "third")
         assert "pending" not in err
         assert [request["model"] for request in b.requests] == ["b"]
         cfg.write_text("[invalid")

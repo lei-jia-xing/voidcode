@@ -977,8 +977,6 @@ def test_sigkill_core_leaves_language_server_orphan_until_explicit_cleanup(tmp_p
                 str(state),
                 "run",
                 "hard death hover",
-                "--session",
-                "lsp-hard-death",
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

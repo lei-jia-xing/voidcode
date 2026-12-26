@@ -98,13 +98,14 @@ def _resolve_session_ref(
     ref: str,
     *,
     include_archived: bool = True,
+    require_existing: bool = False,
 ) -> str:
     """Resolve ``latest`` or an unambiguous session-ID prefix within ``workspace``."""
     from .core.storage import DATABASE_FILENAME
     from .core.storage.session_queries import inspect_session_reference
 
     database = _inspection_directory(workspace, directory) / DATABASE_FILENAME
-    return inspect_session_reference(database, str(workspace), ref, include_archived=include_archived)
+    return inspect_session_reference(database, str(workspace), ref, include_archived=include_archived, require_existing=require_existing)
 
 
 def _show(
@@ -423,9 +424,22 @@ def _call_core_run(
     interaction: Literal["interactive", "unattended"] | None,
     output_schema: Mapping[str, object] | None = None,
 ) -> CoreResult:
+    if session_id is not None:
+        from .sdk._client_run_models import RunSpec
+
+        return core.run_existing(
+            session_id,
+            RunSpec(
+                prompt,
+                max_steps=max_steps,
+                root_action_budget=root_action_budget,
+                images=images,
+                interaction=interaction,
+                output_schema=output_schema,
+            ),
+        )
     return core.run(
         prompt,
-        session_id=session_id,
         max_steps=max_steps,
         root_action_budget=root_action_budget,
         images=images,
@@ -447,7 +461,6 @@ def _execute_run_streaming(
     output_schema: Mapping[str, object] | None = None,
 ) -> CoreResult:
     """Shared worker + commit-wait event tailer for JSONL and live stderr progress."""
-    from .core.storage.store import UnknownSession
     from .sdk._client_run_models import _validated_root_action_budget, _validated_steps
 
     _validated_steps(max_steps)
@@ -461,11 +474,7 @@ def _execute_run_streaming(
         cursor = 0
     else:
         target_session_id = session_id
-        try:
-            cursor = core.session(target_session_id).last_event_sequence
-        except KeyError, UnknownSession:
-            # Core.run admits a fresh named session; absence before its first commit is expected.
-            cursor = 0
+        cursor = core.session(target_session_id).last_event_sequence
     return _execute_streaming_operation(
         core,
         session_id=target_session_id,
@@ -936,10 +945,6 @@ def _emit_waiting_notice(
         print(f"Continue with: {hint}" if kind == "budget" else hint, file=sys.stderr)
 
 
-def _latest_session_from_core(core: Core) -> str:
-    return core.store.resolve_session_reference(str(core.workspace), "latest", include_archived=False)
-
-
 def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str, object]]:
     mode: CliOutputMode = getattr(args, "_output_mode", "json")
     quiet: bool = bool(getattr(args, "_quiet", False))
@@ -951,9 +956,6 @@ def _dispatch(core: Core, args: argparse.Namespace) -> int | tuple[int, dict[str
         images: tuple[ImageAttachment, ...] = tuple(getattr(args, "images_loaded", ()))
         output_schema: Mapping[str, object] | None = getattr(args, "output_schema_loaded", None)
         target_session_id: str | None = args.session_id
-        if getattr(args, "continue_latest", False):
-            target_session_id = getattr(args, "resolved_continue_session_id", None) or _latest_session_from_core(core)
-
         is_ephemeral = bool(getattr(args, "ephemeral", False))
         t0 = time.perf_counter()
         if getattr(args, "stream_jsonl", False):

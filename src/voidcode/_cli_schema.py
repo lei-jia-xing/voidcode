@@ -209,7 +209,13 @@ CLI_SPEC = CliCommand(
                 ),
             ),
             options=(
-                CliOption(("-s", "--session"), dest="session_id", metavar="ID", default=None, help="Session to continue, or create when absent"),
+                CliOption(
+                    ("-s", "--session"),
+                    dest="session_id",
+                    metavar="ID",
+                    default=None,
+                    help="Continue an existing session by ID, unique prefix, or latest",
+                ),
                 CliOption(
                     ("-c", "--continue"),
                     dest="continue_latest",
