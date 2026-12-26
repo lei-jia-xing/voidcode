@@ -248,14 +248,15 @@ def test_cli_show_rescues_history_with_broken_config_and_broken_plugin(tmp_path:
     state = tmp_path / "state"
     with _provider([_turn(output="done")]) as server:
         _configure(workspace, server, source)
-        ran = _cli(workspace, state, "run", "hello", "--session", "rescue-1")
+        ran = _cli(workspace, state, "run", "hello")
+        sid = str(ran["session_id"])
         assert ran["status"] == "completed"
     # Break both the config and the plugin source after history exists.
     (workspace / "voidcode.toml").write_text("[not valid toml", encoding="utf-8")
     (source / "hello_plugin.py").write_text("raise RuntimeError('broken plugin')\n", encoding="utf-8")
     assert (state / "voidcode.db").is_file()
-    shown = _cli(workspace, state, "session", "show", "rescue-1", "--events")
-    assert shown["session_id"] == "rescue-1"
+    shown = _cli(workspace, state, "session", "show", sid, "--events")
+    assert shown["session_id"] == sid
     assert shown["status"] == "completed"
     assert any(as_mapping(event)["type"] == "core.user_message" for event in as_sequence(shown["events"]))
 
@@ -417,18 +418,19 @@ def test_busy_gate_matrix_over_real_cli(tmp_path: Path) -> None:
     }
     with _provider([_turn(call, output=None), _turn(output="resumed")]) as server:
         _configure(workspace, server, source, approval_mode="ask")
-        started = _cli(workspace, state, "run", "write a file", "--session", "busy-1", code=2)
+        started = _cli(workspace, state, "run", "write a file", code=2)
+        sid = str(started["session_id"])
         assert started["status"] == "waiting", started
         # Non-gated command still executes and preserves the waiting checkpoint.
-        ok = _cli(workspace, state, "rpc", "invoke", "busy-1", "hello_set", "--arguments", '{"greeting": "during-wait"}')
+        ok = _cli(workspace, state, "rpc", "invoke", sid, "hello_set", "--arguments", '{"greeting": "during-wait"}')
         assert ok["status"] == "ok"
-        gated = _cli(workspace, state, "rpc", "invoke", "busy-1", "gated_action", code=1)
+        gated = _cli(workspace, state, "rpc", "invoke", sid, "gated_action", code=1)
         assert "busy" in str(gated["error"]).lower() or "idle" in str(gated["error"]).lower()
         resumed = _cli(
             workspace,
             state,
             "resume",
-            "busy-1",
+            sid,
             "--approval-request-id",
             str(at_path(started, "pending_approval", "request_id")),
             "--decision",
@@ -573,9 +575,10 @@ def test_malformed_conversational_record_is_a_terminal_error_not_a_null_transcri
     state = tmp_path / "state"
     with _provider([_turn(output="done")]) as server:
         _configure(workspace, server, source)
-        ran = _cli(workspace, state, "run", "hello", "--session", "malformed-1")
+        ran = _cli(workspace, state, "run", "hello")
+        sid = str(ran["session_id"])
         assert ran["status"] == "completed"
-        shown = _cli(workspace, state, "session", "show", "malformed-1", "--events")
+        shown = _cli(workspace, state, "session", "show", sid, "--events")
         tip_value = shown["last_event_sequence"]
         assert isinstance(tip_value, int), tip_value
         tip = tip_value
@@ -588,7 +591,7 @@ def test_malformed_conversational_record_is_a_terminal_error_not_a_null_transcri
                 "INSERT INTO session_events(session_id, sequence, run_id, event_type, source, actor, revision_id, payload_json, payload_bytes)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
-                    "malformed-1",
+                    sid,
                     tip + 1,
                     shown["run_id"] or "run-probe",
                     "core.user_message",
@@ -599,13 +602,13 @@ def test_malformed_conversational_record_is_a_terminal_error_not_a_null_transcri
                     len(payload_text.encode("utf-8")),
                 ),
             )
-            connection.execute("UPDATE sessions SET last_event_sequence = ? WHERE session_id = ?", (tip + 1, "malformed-1"))
+            connection.execute("UPDATE sessions SET last_event_sequence = ? WHERE session_id = ?", (tip + 1, sid))
             connection.commit()
         finally:
             connection.close()
         token = "malformed-head-token"
         with _listening_http(workspace, state, token) as base:
-            status, body = _request(base, "session.subscribe", {"session_id": "malformed-1", "after_sequence": 0}, token=token)
+            status, body = _request(base, "session.subscribe", {"session_id": sid, "after_sequence": 0}, token=token)
             assert status == 200, body.decode()
             text = body.decode("utf-8")
             assert sentinel not in text and "leaked" not in text

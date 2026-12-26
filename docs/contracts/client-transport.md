@@ -55,6 +55,11 @@ its temporary state on exit; valid results include `state_retained: false` in
 machine output, so parked requests cannot be resumed.
 
 
+`run --session ID` accepts an existing full ID, unambiguous prefix, or
+`latest`. Unknown or ambiguous references are rejected before admission.
+Omit the option for a fresh conversation; use `session new --session ID`
+for explicit named creation.
+
 `run --output-schema FILE` loads a regular UTF-8 JSON schema file, at most
 64 KiB, relative to the invocation cwd (not `--workspace`). It uses the same
 [structured terminal output contract](client-runs.md#request-structured-terminal-output)

@@ -59,6 +59,13 @@ def test_local_uri_cannot_access_another_session_through_directory_alias(tmp_pat
         )
         cmd = [sys.executable, "-m", "voidcode", "--workspace", str(workspace), "--state-dir", str(state), "--json", "run"]
 
+        for session in ("live", "other"):
+            created = subprocess.run(
+                [*cmd[:-1], "session", "new", "--session", session], input="", capture_output=True, text=True, timeout=30, check=True
+            )
+            assert json.loads(created.stdout)["session_id"] == session
+        assert not server.requests
+
         def run(session: str, prompt: str) -> dict[str, object]:
             result = subprocess.run([*cmd, "--session", session, prompt], input="", capture_output=True, text=True, timeout=30, check=True)
             return json.loads(result.stdout)

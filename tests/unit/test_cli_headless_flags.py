@@ -430,13 +430,11 @@ def test_invalid_run_cannot_admit_approval_override_before_validation(tmp_path: 
             "yolo",
             "--max-steps",
             "4",
-            "--session",
-            "valid_user%id",
             "write local proof",
         )
         assert yolo.returncode == 0, (yolo.stdout, yolo.stderr)
         result = json.loads(yolo.stdout)
-        assert result["status"] == "completed" and result["session_id"] == "valid_user%id"
+        assert result["status"] == "completed" and isinstance(result["session_id"], str)
         assert (yolo_workspace / "proof.txt").read_text(encoding="utf-8") == "loopback only\n"
         assert len(server.requests) == 3
 

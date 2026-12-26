@@ -1833,16 +1833,18 @@ def test_two_same_owner_facts_in_one_commit_do_not_cas_conflict(tmp_path: Path) 
     (workspace / "input.txt").write_text("observed by both calls\n", encoding="utf-8")
     with _provider(replies) as server:
         _configure(workspace, server, source, approval_mode="yolo")
-        result = _cli(workspace, state, "run", "read twice", "--session", "two-fact-session")
+        result = _cli(workspace, state, "run", "read twice")
         assert result["status"] == "completed"
+        session_id = result["session_id"]
+        assert isinstance(session_id, str) and session_id
 
-        snapshot = _cli(workspace, state, "rpc", "invoke", "two-fact-session", "gov_read_cmd")
+        snapshot = _cli(workspace, state, "rpc", "invoke", session_id, "gov_read_cmd")
         stored = snapshot["data"]["state"]
         # Both contributions of the same owner survived the single commit.
         assert stored.get("invocations_seen", 0) == 2, snapshot
         assert stored.get("usage_facts_seen", 0) == 2, snapshot
 
-        shown = _cli(workspace, state, "session", "show", "two-fact-session", "--events")
+        shown = _cli(workspace, state, "session", "show", session_id, "--events")
         diagnostics = [event for event in shown["events"] if event["type"] == "core.observer_error"]
         assert diagnostics == [], diagnostics
 
@@ -1850,13 +1852,11 @@ def test_two_same_owner_facts_in_one_commit_do_not_cas_conflict(tmp_path: Path) 
         # be silently dropped or redelivered later.
         with SqliteStore(state / "voidcode.db") as store:
             facts = [
-                event
-                for event in store.events("two-fact-session")
-                if event.event_type in {"core.model_turn", "core.tool_completed", "core.tool_interrupted"}
+                event for event in store.events(session_id) if event.event_type in {"core.model_turn", "core.tool_completed", "core.tool_interrupted"}
             ]
             assert len(facts) == 4, [(event.sequence, event.event_type) for event in facts]
             for event in facts:
-                assert store.has_observer_receipt("two-fact-session", event.sequence, _GOV_PLUGIN_ID), event
+                assert store.has_observer_receipt(session_id, event.sequence, _GOV_PLUGIN_ID), event
 
 
 def test_observer_receipt_survives_core_kill_exactly_once(tmp_path: Path) -> None:

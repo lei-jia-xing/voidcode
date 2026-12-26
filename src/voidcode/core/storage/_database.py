@@ -181,14 +181,16 @@ def inspect_existing_workspace(
     when the workspace has no adopted revision, ``(revision_id, payload, schema)`` when
     it has one, and raises for a file that is not a core database. Never writes, never sets
     write pragmas. This build opens exactly its own schema; foreign files are refused.
-    An explicit initial ID must not already belong to another workspace; absent IDs
-    remain valid and their ownership is reserved by the eventual adoption transaction.
+    An explicit initial ID must already exist in this workspace; ownership
+    is checked again by the eventual adoption transaction.
     """
     if not database.exists():
+        if initial_session_id is not None:
+            raise ValueError(f"unknown session: {initial_session_id!r}")
         return (None, None, None)
     with closing(open_read_only(database)) as probe:
-        if initial_session_id is not None:
-            existing_session_for_workspace(probe, workspace, initial_session_id)
+        if initial_session_id is not None and not existing_session_for_workspace(probe, workspace, initial_session_id):
+            raise ValueError(f"unknown session: {initial_session_id!r}")
         return read_workspace_revision(probe, workspace)
 
 

@@ -296,6 +296,7 @@ def test_crash_after_reload_waits_for_explicit_resume_on_the_committed_revision(
     ]
     with _server(replies) as server:
         _configure(workspace, server, source)
+        _cli(workspace, state, "session", "new", "--session", "crash-session")
         first = _cli(workspace, state, "run", "write v1", "--session", "crash-session")
         assert first["status"] == "completed"
         before = first["revision_id"]
@@ -363,6 +364,7 @@ def test_crash_during_candidate_validation_keeps_the_previous_generation(tmp_pat
     ]
     with _server(replies) as server:
         _configure(workspace, server, source)
+        _cli(workspace, state, "session", "new", "--session", "crash-pre")
         first = _cli(workspace, state, "run", "write v1", "--session", "crash-pre")
         assert first["status"] == "completed"
 
@@ -438,6 +440,7 @@ def test_adoption_recovers_a_non_acting_orphaned_run(tmp_path: Path) -> None:
     ]
     with _server(replies) as server:
         _configure(workspace, server, source)
+        _cli(workspace, state, "session", "new", "--session", "crash-pre")
         first = _cli(workspace, state, "run", "write v1", "--session", "crash-pre")
         assert first["status"] == "completed"
 
@@ -483,6 +486,7 @@ def test_core_crash_inside_the_factory_commits_nothing_and_keeps_the_previous_ge
     ]
     with _server(replies) as server:
         _configure(workspace, server, source)
+        _cli(workspace, state, "session", "new", "--session", "crash-host")
         first = _cli(workspace, state, "run", "write v1", "--session", "crash-host")
         assert first["status"] == "completed"
 

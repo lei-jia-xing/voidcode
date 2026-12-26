@@ -256,8 +256,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.images_loaded = _load_cli_images(args.images)
             if args.output_schema is not None:
                 args.output_schema_loaded = _load_cli_output_schema(args.output_schema)
-            if getattr(args, "continue_latest", False) and open_core is _ORIGINAL_OPEN_CORE:
-                args.resolved_continue_session_id = _resolve_session_ref(workspace, bare_directory, "latest", include_archived=False)
+            reference = "latest" if getattr(args, "continue_latest", False) else args.session_id
+            if reference is not None:
+                args.session_id = _resolve_session_ref(workspace, bare_directory, reference, include_archived=False, require_existing=True)
 
         is_offline = args.command in ("auth", "state", "doctor") or (
             args.command == "session" and args.session_command in ("show", "list", "search", "export", "archive", "unarchive", "prune-plan", "prune")

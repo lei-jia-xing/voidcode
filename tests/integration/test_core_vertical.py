@@ -95,7 +95,7 @@ def test_native_batch_prefix_survives_approval_restart(tmp_path: Path, decision:
     ]
     with _server(replies) as server:
         config = _configure(workspace, server, approval_mode="ask")
-        first = _cli(workspace, state, "run", "read and write", "--session", "approval-session", code=2)
+        first = _cli(workspace, state, "run", "read and write", code=2)
         assert first["status"] == "waiting"
         assert not (workspace / "derived.txt").exists()
         pending = first["pending_approval"]
@@ -285,7 +285,7 @@ def test_interrupted_mutation_is_not_replayed(tmp_path: Path, stop: str) -> None
         as_dict(config["plugins"], what="plugins")["counter"] = {"path": str(source)}
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
         process = subprocess.Popen(
-            _command(workspace, state, "run", "exercise real effects", "--session", "crash-session"),
+            _command(workspace, state, "run", "exercise real effects"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -302,9 +302,12 @@ def test_interrupted_mutation_is_not_replayed(tmp_path: Path, stop: str) -> None
             if stop == "signal":
                 assert json.loads(stdout)["status"] == "interrupted"
             _await_lease_release(workspace)
+            with SqliteStore(state / "voidcode.db") as store:
+                [row] = store.session_rows(str(workspace), limit=2)
+                sid = row.session_id
             if stop == "signal":
                 with SqliteStore(state / "voidcode.db") as store:
-                    events = store.events("crash-session")
+                    events = store.events(sid)
                     interrupted = [event for event in events if event.event_type == "core.tool_interrupted"]
                     assert [at_path(event.payload, "call", "tool_call_id") for event in interrupted] == ["effect", "tail"]
                     first_error = at_path(interrupted[0].payload, "result", "error")
@@ -312,16 +315,16 @@ def test_interrupted_mutation_is_not_replayed(tmp_path: Path, stop: str) -> None
                     second_error = at_path(interrupted[1].payload, "result", "error")
                     assert isinstance(second_error, str) and "not executed" in second_error
                     assert all(not at_path(event.payload, "fact_metadata", "changes") for event in interrupted)
-                    checkpoint = store.checkpoint("crash-session")
+                    checkpoint = store.checkpoint(sid)
                     assert checkpoint is not None
                     assert checkpoint.payload["batch_sequence"] is None
             (workspace / "input.txt").write_text("changed after crash\n", encoding="utf-8")
             if stop == "signal":
                 # A deliberate user stop is terminal for that run: the session admits a NEW
                 # user action directly and never replays the abandoned batch.
-                recovered = _cli(workspace, state, "run", "continue after user stop", "--session", "crash-session")
+                recovered = _cli(workspace, state, "run", "continue after user stop", "--session", sid)
             else:
-                recovered = _cli(workspace, state, "resume", "crash-session")
+                recovered = _cli(workspace, state, "resume", sid)
             assert recovered["status"] == "completed"
             assert (workspace / "counter.txt").read_text(encoding="utf-8") == "effect\n"
             assert not (workspace / "tail.txt").exists()
@@ -347,7 +350,7 @@ def test_safe_read_recovery_reuses_the_durable_invocation_identity(tmp_path: Pat
         as_dict(config["plugins"], what="plugins")["counter"] = {"path": str(source)}
         (workspace / "voidcode.toml").write_text(dumps_toml(config), encoding="utf-8")
         process = subprocess.Popen(
-            _command(workspace, state, "run", "read input", "--session", "safe-session"),
+            _command(workspace, state, "run", "read input"),
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -357,9 +360,12 @@ def test_safe_read_recovery_reuses_the_durable_invocation_identity(tmp_path: Pat
             process.kill()
             process.communicate(timeout=_STARTUP_DEADLINE_SECONDS)
             _await_lease_release(workspace)
+            with SqliteStore(state / "voidcode.db") as store:
+                [row] = store.session_rows(str(workspace), limit=2)
+                sid = row.session_id
             (workspace / "input.txt").write_text("fresh recovery observation\n", encoding="utf-8")
             (workspace / "release").touch()
-            recovered = _cli(workspace, state, "resume", "safe-session")
+            recovered = _cli(workspace, state, "resume", sid)
             assert recovered["status"] == "completed"
             identities = (workspace / "read.invocations").read_text().splitlines()
             assert len(identities) == 2 and identities[0] == identities[1]
