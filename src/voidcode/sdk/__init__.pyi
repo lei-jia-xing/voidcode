@@ -188,10 +188,8 @@ from .plugin import (
     PluginQuery as PluginQuery,
     PluginQueryCaller as PluginQueryCaller,
     SessionForkContext as SessionForkContext,
-    StateSchema as StateSchema,
     parse_plugin_config as parse_plugin_config,
     strict_plugin_config as strict_plugin_config,
-    StateScope as StateScope,
 )
 from .provider import (
     AbortSignal as AbortSignal,
@@ -444,6 +442,13 @@ from .views import (
     ViewPlacement as ViewPlacement,
     ViewsSnapshot as ViewsSnapshot,
     validate_view_data as validate_view_data,
+)
+
+from .state import (
+    JsonState as JsonState,
+    ModelState as ModelState,
+    PluginStateStore as PluginStateStore,
+    StateScope as StateScope,
 )
 
 __all__: list[str]

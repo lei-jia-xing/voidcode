@@ -16,6 +16,7 @@ from voidcode.core.engine.run_coordinator import RunCoordinator, _reserved_cance
 from voidcode.core.engine.turn_execution import CoreResult
 from voidcode.core.events import EventType
 from voidcode.core.storage.store import EventDraft, SessionRecord, SessionStatus, StoredEvent
+from voidcode.sdk import RunAdmission
 
 
 def test_reserved_cancelled_helper() -> None:
@@ -120,8 +121,22 @@ def test_run_coordinator_run_success() -> None:
         output="done",
     )
 
-    result = coordinator.run("hello", session_id="s1")
+    initial = StoredEvent(
+        session_id="s1",
+        sequence=1,
+        run_id="r1",
+        event_type=EventType.USER_MESSAGE,
+        source="client",
+        actor="user",
+        revision_id="rev-1",
+        payload={"content": "hello", "trigger": "user"},
+    )
+    host.commit_pipeline.commit.return_value = (initial,)
+    updates = []
+    result = coordinator.run("hello", session_id="s1", on_update=updates.append)
     assert result.status == SessionStatus.COMPLETED
+    assert result.admission == RunAdmission("s1", "r1", "rev-1", 1)
+    assert updates == [result.admission, result]
     assert result.output == "done"
     host.cancellations.register_run.assert_called_once()
     host.cancellations.unregister_run.assert_called_once()

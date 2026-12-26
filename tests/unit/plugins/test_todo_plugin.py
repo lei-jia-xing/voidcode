@@ -13,7 +13,6 @@ from jsonschema import Draft202012Validator
 
 from tests.fixtures.fake_services import FakeServices
 from tests.fixtures.narrowing import as_dict, as_mapping, as_sequence, at_path
-from voidcode.capabilities.plugin_state import MAX_STATE_WRITE_ATTEMPTS
 from voidcode.plugins.todo import create_plugin
 from voidcode.plugins.todo import limits as todo_limits
 from voidcode.plugins.todo.commands import (
@@ -58,6 +57,7 @@ from voidcode.sdk.hooks import InvocationFinishedFact, RunFinishedFact, RunReque
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.services import StateConflict
+from voidcode.sdk.state import MAX_STATE_WRITE_ATTEMPTS
 from voidcode.sdk.tools import ToolCall, ToolFailure, ToolSuccess
 
 

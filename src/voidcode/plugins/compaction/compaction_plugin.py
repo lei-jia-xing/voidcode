@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from voidcode.capabilities.context_queries import CompactionTotals, PrePruneStats
 from voidcode.capabilities.model_roles import resolve_role_model
-from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
 from voidcode.sdk.arguments import Arguments
 from voidcode.sdk.commands import (
     Command,
@@ -24,6 +23,7 @@ from voidcode.sdk.hooks import ContextOverflowContext, PluginFact, RunFinishedFa
 from voidcode.sdk.invocation import ToolContext
 from voidcode.sdk.plugin import SessionForkContext, parse_plugin_config
 from voidcode.sdk.services import HistoryServices, PluginServices, StateServices, ToolServices
+from voidcode.sdk.state import PluginStateStore, require_keys
 from voidcode.sdk.tools import ToolEffect
 from voidcode.sdk.transcript import ContextRecord
 from voidcode.sdk.views import FieldRow, FieldsViewData
@@ -193,7 +193,9 @@ def _projection_from_payload(raw: object) -> LastProjection | None:
 
 
 def _store(services: StateServices) -> PluginStateStore[CompactionState]:
-    return PluginStateStore(services, parse=CompactionState.from_payload, serialize=CompactionState.to_payload, empty=CompactionState)
+    return PluginStateStore(
+        services, scope="session", parse=CompactionState.from_payload, serialize=CompactionState.to_payload, empty=CompactionState
+    )
 
 
 # --- Configuration (strict) ---

@@ -4,7 +4,7 @@ Read `info://plugin` for a runnable example and `info://services` for the
 installed SDK signatures. This guide covers plugin configuration, activation,
 execution and diagnostics.
 
-- Registration: `src/voidcode/sdk/plugin.py` (`Plugin`, `StateSchema`)
+- Registration: `src/voidcode/sdk/plugin.py` (`Plugin`); state: `src/voidcode/sdk/state.py` (`ModelState`, `JsonState`, `PluginStateStore`)
 - Tool/command/services/views contracts: `src/voidcode/sdk/tools.py`,
   `src/voidcode/sdk/commands.py`, `src/voidcode/sdk/services/`,
   `src/voidcode/sdk/views.py`, `src/voidcode/sdk/invocation.py`
@@ -371,15 +371,26 @@ commits atomically with the invocation's events and receipts.
 
 Conventions that keep state debuggable:
 
-- Validate strictly on every read: refuse unknown keys, require every
-  field, check `schema_version` and value types (see `TallyState`).
-  Missing state (`None`) is the legitimate first-run case — construct a
-  default, never fabricate a version.
-- Declare `state=StateSchema(version, schema)` when the shape matters.
-  The default is version 1 with no schema. `replace_state` validates each
-  write before staging it. Startup, reload, adoption and rewind check stored
-  rows against the admitted owner's version and schema. A mismatch in either
-  direction refuses the operation and leaves the stored rows intact.
+- For ordinary typed state, declare its persisted fields once as a Pydantic
+  model and register `state=ModelState(version=1, model=Counter, empty=...)`.
+  Use strict, frozen models with complete persisted fields. The same codec
+  validates staged writes, startup/reload state, and fork transforms. A
+  missing row (`None`) is the legitimate first-run case; only then is the
+  explicit `empty` factory used. Reading the default never stages a write.
+- Bind the declared state to one scope with
+  `store = COUNTER.bind(services, scope="session")`, then
+  `record, version = store.load()` and
+  `store.save(new_record, expected_version=version)`. The row's CAS version
+  comes from disk, not the model's schema version; it is never fabricated or
+  retried by `save`. An explicit `store.update(pure_transform)` retries a pure
+  state change on CAS conflict, not a command, tool, or external action.
+- For existing raw or dynamically shaped records use
+  `state=JsonState(version=1, schema=...)` and optionally the same
+  `PluginStateStore` with explicit `parse`, `serialize`, `empty`, and `scope`.
+  The default is `JsonState(version=1)` with no schema. Startup, reload,
+  adoption and rewind check stored rows against the admitted owner's version
+  and its declared contract. A mismatch in either direction refuses the
+  operation and leaves stored rows intact. No implicit state migration occurs.
 - Deactivation is pure: `prepare_deactivate(payload, scope, scope_key, tip)`
   (arity 4) runs in the current runtime for owners the candidate drops. A
   dropped owner that declares no transform has no state contract: its

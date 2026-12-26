@@ -632,7 +632,8 @@ def create_snapshots_diff_command() -> Command:
 
 
 def create_snapshots_plugin(config: Mapping[str, object] | None = None) -> tuple[SnapshotsCoordinator, object]:
-    from voidcode.sdk.plugin import Plugin, StateSchema
+    from voidcode.sdk.plugin import Plugin
+    from voidcode.sdk.state import JsonState
 
     parsed = parse_config(config)
     coord = SnapshotsCoordinator(parsed)
@@ -645,7 +646,7 @@ def create_snapshots_plugin(config: Mapping[str, object] | None = None) -> tuple
         ),
         pre_tool=PreToolHook(coord.pre_tool, match=("*",), effects=(ToolEffect.WRITE,), mutating=False),
         observer=FactObserver(coord.observe, kinds=("run_requested", "invocation_finished", "run_finished")),
-        state=StateSchema(version=SCHEMA_VERSION, schema=STATE_SCHEMA),
+        state=JsonState(version=SCHEMA_VERSION, schema=STATE_SCHEMA),
         prepare_deactivate=prepare_snapshots_deactivation,
         close=coord.close,
     )

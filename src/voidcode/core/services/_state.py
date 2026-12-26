@@ -8,7 +8,6 @@ from typing import Literal
 from uuid import uuid4
 
 from voidcode.sdk.json_values import canonical_json_size, own_json_object
-from voidcode.sdk.plugin import StateScope
 from voidcode.sdk.services import (
     MAX_NOTICE_MESSAGE_CHARS,
     MAX_NOTICE_URI_CHARS,
@@ -16,6 +15,7 @@ from voidcode.sdk.services import (
     NoticeLevel,
     PluginBudget,
 )
+from voidcode.sdk.state import StateScope
 
 from ..events import EventType
 from ..storage.store import StagedStateUpdate, StateVersionConflict

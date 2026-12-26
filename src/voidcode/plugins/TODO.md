@@ -27,7 +27,7 @@
 
 ### 状态、配置与观察者统一
 
-- [x] **状态管理与 CAS 重试统一（`StateSchema` Pydantic 化暂缓）**：[`snapshots`](snapshots/snapshots_plugin.py) 与 [`todo`](todo/mutations.py) 已统一复用 [`capabilities/plugin_state.py`](../capabilities/plugin_state.py) 的 CAS helper；将全部插件手写 `StateSchema` 字典迁移为 Pydantic 单源涉及跨插件schema 重构且无当前 bug，暂缓。
+- [x] **状态管理与 CAS 重试统一**：[`snapshots`](snapshots/snapshots_plugin.py) 与 [`todo`](todo/mutations.py) 已统一复用 [`sdk/state.py`](../sdk/state.py) 的 typed CAS helper；新插件可以采用 `ModelState` 单源验证；复杂手写 payload 保留显式 `JsonState`，不强制迁移。
 - [x] **配置解析统一为 `parse_plugin_config`**：`mcp/__init__.py`、`lsp/lsp_types.py`、`todo/reminders.py`、`hooks/hook_config.py` 与 `skills/config.py` 均已复用 `parse_plugin_config`。
 - [x] **核查 `skills` 默认 `enabled=False`（保留为显式安全开关）**：[`SkillsConfig.enabled`](skills/config.py) 默认 `False` 系工作区技能显式 opt-in 边界（`plugins/skills/README.md` 与 50+ 单测共同约束，避免静默注入未授权仓库的 `.voidcode/skills` 指令），不改为默认开启。
 - [x] **观察者与游标核查（保留必要语义）**：[`loop_guard`](loop_guard/__init__.py) 通过 `before_turn` 返回 `TurnGuardDecision`（非被动观察者）；[`compaction`](compaction/compaction_plugin.py) 的 `cursor_sequence` 用于阻止重复 `usage`/`run_finished` 反复触发同一前缀投影，均保留；两者停滞报错均已补齐。

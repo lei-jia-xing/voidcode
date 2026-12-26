@@ -130,6 +130,8 @@ class CommandCoordinator:
                     )
                 )
                 if status == "waiting" and res.pending_approval is not None:
+                    if not res.run_id:
+                        raise ValueError("waiting approval requires a run ID")
                     pending = res.pending_approval
                     gate = ApprovalGate(
                         call=pending.call,

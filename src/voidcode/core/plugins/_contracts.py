@@ -16,7 +16,6 @@ from voidcode.sdk.codec import encode_tool_definition
 from voidcode.sdk.commands import CommandDescriptor, CommandResult
 from voidcode.sdk.foreground import SuspendComposition
 from voidcode.sdk.json_values import canonical_json, json_wire_object, own_json_object
-from voidcode.sdk.plugin import StateScope
 from voidcode.sdk.provider import (
     ProviderAbortSignal,
 )
@@ -26,6 +25,7 @@ from voidcode.sdk.services import (
     PluginBudget,
 )
 from voidcode.sdk.services._read_protocols import HookCatalogEntry, ObserverCatalogEntry
+from voidcode.sdk.state import StateScope
 from voidcode.sdk.tools import (
     Change,
     Tool,

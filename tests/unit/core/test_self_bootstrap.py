@@ -157,7 +157,8 @@ def test_agent_writes_and_activates_its_own_plugin(tmp_path: Path) -> None:
 _HELLO_V1 = """
 import json
 
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.state import JsonState
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.tools import TextOutput, tool, ToolEffect, ToolSuccess
 
@@ -185,7 +186,7 @@ def create_plugin(config):
     _ = config
     return Plugin(
         tools=(hello_add,),
-        state=StateSchema(
+        state=JsonState(
             version=1,
             schema={
                 "type": "object",
@@ -200,7 +201,8 @@ def create_plugin(config):
 _HELLO_V2 = """
 import json
 
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.state import JsonState
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.tools import TextOutput, tool, ToolEffect, ToolSuccess
 
@@ -233,7 +235,7 @@ def create_plugin(config):
     _ = config
     return Plugin(
         tools=(hello_add,),
-        state=StateSchema(
+        state=JsonState(
             version=1,
             schema={
                 "type": "object",

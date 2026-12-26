@@ -17,7 +17,7 @@ from tests.fixtures.polling import wait_for
 from tests.provider_loopback import openai_response
 from voidcode.client import Client, QueuedSubmission, RunHandle
 from voidcode.config import dumps_toml
-from voidcode.sdk import ClientError, EventFrame, HeadFrame, QueuedAdmission, RunAdmission, RunSpec
+from voidcode.sdk import ClientError, EventFrame, HeadFrame, QueuedAdmission, RunAdmission, RunResult, RunSpec
 from voidcode.transport.server import read_server_handoff
 
 
@@ -148,6 +148,10 @@ def test_run_start_exact_receipt_live_stream_and_historical_result(tmp_path: Pat
                         assert (await queued.withdraw()).withdrawn
                         with pytest.raises(ClientError):
                             await queued.withdraw()
+                        ordinary_queued = await session.run("Ordinary queued")
+                        assert ordinary_queued.status == "queued" and ordinary_queued.run_id is None
+                        assert isinstance(ordinary_queued.admission, QueuedAdmission)
+                        assert (await (await session.attach_queued(ordinary_queued.admission)).withdraw()).withdrawn
                         assert len(server.requests) == 1
                         release.set()
                         async with asyncio.timeout(10):
@@ -156,6 +160,7 @@ def test_run_start_exact_receipt_live_stream_and_historical_result(tmp_path: Pat
                         first = await handle.wait()
                         assert first.status == "completed" and first.output == "reply-1"
                         assert first.admission == handle.admission
+                        assert first.run_id == handle.id
                         assert all(event.run_id == handle.id for event in replay)
                         assert any(event.type == "core.run_completed" for event in replay)
 
@@ -242,3 +247,22 @@ def test_run_start_exact_receipt_live_stream_and_historical_result(tmp_path: Pat
             if process is not None:
                 process.terminate()
                 process.wait(timeout=15)
+
+
+def test_public_run_result_rejects_mismatched_queue_ownership() -> None:
+    queued = QueuedAdmission("s1", "cid", "rev", 2)
+    payload = RunResult("s1", None, "rev", "queued", admission=queued).as_payload()
+    assert RunResult.from_payload(payload).admission == queued
+    with pytest.raises(ValueError):
+        RunResult.from_payload({**payload, "run_id": "active"})
+    with pytest.raises(ValueError):
+        RunResult.from_payload({**payload, "admission": None})
+    with pytest.raises(ValueError):
+        RunResult.from_payload({**payload, "session_id": "other"})
+    with pytest.raises(ValueError):
+        RunResult.from_payload({**payload, "status": "completed", "run_id": "active"})
+    direct = RunAdmission("s1", "run", "rev", 1)
+    completed = RunResult("s1", "run", "rev", "completed", admission=direct)
+    assert RunResult.from_payload(completed.as_payload()) == completed
+    with pytest.raises(ValueError):
+        RunResult.from_payload({**completed.as_payload(), "run_id": "different"})

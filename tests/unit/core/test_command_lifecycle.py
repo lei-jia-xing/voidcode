@@ -25,7 +25,8 @@ _SOURCE = """
 from uuid import uuid4
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.commands import command, CommandResult, ConfirmationRequest
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.state import JsonState
 from voidcode.sdk.tools import ToolEffect
 
 @command(
@@ -63,7 +64,7 @@ def probe(args, *, invocation, services):
 
 
 def create_plugin(config):
-    return Plugin(commands=(probe,), state=StateSchema(version=1))
+    return Plugin(commands=(probe,), state=JsonState(version=1))
 """
 
 

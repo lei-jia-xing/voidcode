@@ -35,7 +35,8 @@ from collections.abc import Mapping
 
 from voidcode.sdk.arguments import JsonArguments
 from voidcode.sdk.commands import command, CommandInvocation, CommandResult
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin
+from voidcode.sdk.state import JsonState
 from voidcode.sdk.services import PluginServices
 from voidcode.sdk.tools import ToolEffect
 
@@ -55,7 +56,7 @@ def touch(args, *, invocation: CommandInvocation, services: PluginServices) -> C
 
 
 def create_plugin(config: Mapping[str, object]) -> Plugin:
-    return Plugin(commands=(touch,), state=StateSchema(version={version}))
+    return Plugin(commands=(touch,), state=JsonState(version={version}))
 """
 
 

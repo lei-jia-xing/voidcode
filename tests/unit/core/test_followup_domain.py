@@ -13,7 +13,9 @@ from voidcode.core.engine.followup import (
     FollowupManager,
     FollowupSubmission,
 )
-from voidcode.core.storage.store import StoreConflict
+from voidcode.core.events import EventType
+from voidcode.core.storage.store import StoreConflict, StoredEvent
+from voidcode.sdk import QueuedAdmission
 from voidcode.sdk.provider import ImageAttachment
 
 
@@ -167,6 +169,20 @@ def test_queue_followup_valid_and_errors() -> None:
         last_event_sequence=1,
         payload={"root_id": "root-1", "initial_root_budget": 10},
     )
+
+    def committed_followup(cid, session_id, run_id, revision_id, payload, *, root_id):
+        return StoredEvent(
+            session_id=session_id,
+            sequence=2,
+            run_id=run_id,
+            event_type=EventType.FOLLOWUP_QUEUED,
+            source="client",
+            actor="user",
+            revision_id=revision_id,
+            payload={"continuation_id": cid},
+        )
+
+    host.store.enqueue_user_followup.side_effect = committed_followup
     res = manager.queue_followup(sess, FollowupSubmission("hello prompt", max_steps=3))
     assert res.status == "queued"
     assert res.session_id == "s1"
@@ -174,6 +190,10 @@ def test_queue_followup_valid_and_errors() -> None:
     assert res.revision_id == "rev-42"
 
     args, kwargs = host.store.enqueue_user_followup.call_args
+    assert res.admission == QueuedAdmission("s1", args[0], "rev-42", 2)
+    assert res.settled_sequence == 2
+    assert "run_id" not in res.admission.as_payload()
+    assert res.as_payload()["run_id"] is None
     assert kwargs["root_id"] == "root-1"
     assert args[1:4] == ("s1", "r1", "rev-42")
     assert args[4]["prompt"] == "hello prompt"

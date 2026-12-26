@@ -48,8 +48,9 @@ into an already active run. `QueuedSubmission` therefore identifies the
 committed queue event and exact continuation ID, not the active run ID. Its
 single mutation is `await submission.withdraw()`, subject to the existing
 pending-claim and displayed-revision guard. After it has been consumed or
-claimed, withdrawal refuses. It never cancels the run into which that prompt
-might have been incorporated.
+claimed, withdrawal refuses; withdrawal never cancels the active run. A queued
+result from ordinary `Session.run()` likewise contains a typed queued admission
+and a null run ID, not the active run into which the prompt may be incorporated.
 
 `await run.cancel()` requests a stop of the exact admitted run only. It does
 not signal unrelated commands, a subsequent run, or discard separately queued

@@ -3,7 +3,8 @@
 from collections.abc import Mapping
 
 from voidcode.sdk.hooks import FactObserver
-from voidcode.sdk.plugin import Plugin, StateSchema, strict_plugin_config
+from voidcode.sdk.plugin import Plugin, strict_plugin_config
+from voidcode.sdk.state import JsonState
 
 from .commands import (
     goal_clear,
@@ -64,7 +65,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         views=views,
         context=goal_context,
         observer=FactObserver(goal_observer, kinds=("usage", "run_requested", "invocation_finished", "run_finished")),
-        state=StateSchema(version=SCHEMA_VERSION, schema=GOAL_STATE_SCHEMA),
+        state=JsonState(version=SCHEMA_VERSION, schema=GOAL_STATE_SCHEMA),
         prepare_deactivate=prepare_goal_deactivation,
         prepare_fork=prepare_goal_fork,
     )

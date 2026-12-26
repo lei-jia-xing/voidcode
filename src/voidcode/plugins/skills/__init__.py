@@ -3,8 +3,9 @@
 from collections.abc import Mapping
 
 from voidcode.sdk.hooks import FactObserver
-from voidcode.sdk.plugin import Plugin, StateSchema
+from voidcode.sdk.plugin import Plugin
 from voidcode.sdk.resources import ResourceReader
+from voidcode.sdk.state import JsonState
 
 from .commands import (
     create_skill_show_command,
@@ -41,7 +42,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         commands=(create_skills_command(skills_config), create_skill_show_command(skills_config)),
         context=SkillsContextProvider(skills_config),
         observer=FactObserver(skills_observer, kinds=("invocation_finished",)),
-        state=StateSchema(
+        state=JsonState(
             version=RULES_STATE_SCHEMA_VERSION,
             schema={
                 "type": "object",

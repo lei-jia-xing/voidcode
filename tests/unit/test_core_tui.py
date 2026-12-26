@@ -9,6 +9,7 @@ import pytest
 
 from tests.fixtures.tui_stubs import StubClient
 from tests.fixtures.tui_stubs import StubTerminal as _StubTerminal
+from voidcode.sdk import QueuedAdmission
 from voidcode.sdk._client_common import (
     ClientError,
     HealthStatus,
@@ -1643,7 +1644,9 @@ def test_busy_run_queues_followup_and_shows_pending() -> None:
 
     class _QueuedClient(_CommandClient):
         def run(self, session_id: str, spec: RunSpec) -> RunResult:
-            return RunResult(session_id=session_id, run_id="run-1", revision_id="rev-1", status="queued")
+            return RunResult(
+                session_id=session_id, run_id=None, revision_id="rev-1", status="queued", admission=QueuedAdmission(session_id, "cid-1", "rev-1", 1)
+            )
 
     app = CoreTuiApp(_QueuedClient(), session_id="s1", terminal=_StubTerminal())
     app.state.working.run_active = True

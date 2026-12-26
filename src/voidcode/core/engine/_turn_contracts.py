@@ -54,7 +54,7 @@ class CoreResult:
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
             "session_id": self.session_id,
-            "run_id": self.run_id,
+            "run_id": None if self.status == "queued" else self.run_id,
             "revision_id": self.revision_id,
             "status": self.status.value if isinstance(self.status, SessionStatus) else self.status,
             "output": self.output,
