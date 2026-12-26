@@ -75,6 +75,18 @@ execution. `collect_provider_stream` and `provider_result_issue` expose
 the same pure collector and terminal consistency check to provider authors
 without a Core, network or private runtime imports.
 
+When adapting `ProviderTurnRequest.messages`, preserve the given message roles
+and native call identities. A `ProviderMessage` with `role="tool"` carries
+Core's model-ready, projected text in `content`, not the bare
+`ToolSuccess.output.text` (for example,
+`{"status":"ok","tool_name":"counter","text":"7"}`). Forward this content as-is,
+correlate it with the native call using `tool_call_id` and `tool_name` as the
+provider protocol requires, and preserve `is_error` and image attachments when
+mapping the provider's format. Projection may include clipping notices or
+artifact references; do not unwrap the output or reconstruct a full
+`ToolResult` from it. Deferred tool feedback may instead arrive as a labelled
+user message, so respect the declared role.
+
 For a no-credential deterministic external example, see
 [echo-provider](../../examples/echo-provider/). `doctor` cannot verify a
 custom adapter's own readiness offline without loading it; actual generation
