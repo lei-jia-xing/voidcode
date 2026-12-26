@@ -3,7 +3,8 @@
 from collections.abc import Mapping
 
 from voidcode.capabilities.agent_queries import AGENT_DEFINITIONS
-from voidcode.sdk.plugin import Plugin, StateSchema, strict_plugin_config
+from voidcode.sdk.plugin import Plugin, strict_plugin_config
+from voidcode.sdk.state import JsonState
 
 from .agent_reader import AGENT_READER
 from .child_tools import subagents_tool_source
@@ -30,7 +31,7 @@ def create_plugin(config: Mapping[str, object] | None = None) -> Plugin:
         queries=(AGENT_DEFINITIONS.bind(agent_definition),),
         views=(subagent_status_view,),
         resource_readers=(AGENT_READER, CONFLICT_READER),
-        state=StateSchema(version=SCHEMA_VERSION, schema=SUBAGENTS_STATE_SCHEMA),
+        state=JsonState(version=SCHEMA_VERSION, schema=SUBAGENTS_STATE_SCHEMA),
         prepare_deactivate=prepare_subagents_deactivation,
         prepare_fork=prepare_subagents_fork,
     )

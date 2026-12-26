@@ -12,9 +12,9 @@ from urllib.request import url2pathname
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
 from voidcode.sdk.plugin import parse_plugin_config
 from voidcode.sdk.services import ArtifactReference, SessionForkOrigin, StateServices
+from voidcode.sdk.state import PluginStateStore, require_keys
 
 SCHEMA_VERSION = 2
 DEFAULT_MAX_FILE_BYTES = 2 * 1024 * 1024

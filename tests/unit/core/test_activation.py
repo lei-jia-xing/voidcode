@@ -18,7 +18,7 @@ from voidcode.core.engine import Core
 from voidcode.core.storage.store import PluginStateRow, SqliteStore
 from voidcode.sdk._client_run_models import ResumeSpec
 from voidcode.sdk.json_values import json_wire_object
-from voidcode.sdk.plugin import StateScope
+from voidcode.sdk.state import StateScope
 
 PLUGIN_ID = "reload-fixture"
 

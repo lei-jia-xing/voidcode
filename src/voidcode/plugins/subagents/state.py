@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from voidcode.capabilities.plugin_state import PluginStateStore, require_keys
 from voidcode.sdk.result_schema import canonical_result_schema
 from voidcode.sdk.services import StateServices
+from voidcode.sdk.state import PluginStateStore, require_keys
 
 from .constants import _CHILD_KEYS, SCHEMA_VERSION
 
@@ -154,7 +154,9 @@ class DelegationState:
 
 
 def _store(services: StateServices) -> PluginStateStore[DelegationState]:
-    return PluginStateStore(services, parse=DelegationState.from_payload, serialize=DelegationState.to_payload, empty=DelegationState)
+    return PluginStateStore(
+        services, scope="session", parse=DelegationState.from_payload, serialize=DelegationState.to_payload, empty=DelegationState
+    )
 
 
 def _with_children(state: DelegationState, created: Sequence[tuple[str, ChildRecord]], *, group_id: str | None) -> DelegationState:

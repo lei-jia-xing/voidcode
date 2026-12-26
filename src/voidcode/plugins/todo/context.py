@@ -7,8 +7,9 @@ from dataclasses import replace
 
 from voidcode.sdk.hooks import ContextContribution
 from voidcode.sdk.invocation import ToolContext
-from voidcode.sdk.plugin import SessionForkContext, StateScope
+from voidcode.sdk.plugin import SessionForkContext
 from voidcode.sdk.services import PluginServices
+from voidcode.sdk.state import StateScope
 
 from .models import TODO_MID_RUN_KIND, TODO_REMINDER_KIND, ReminderPolicy
 from .rendering import render_phases

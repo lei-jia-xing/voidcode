@@ -79,9 +79,9 @@ def _contribute(context, services):
 
 
 def create_plugin(config=None):
-    from voidcode.sdk import StateSchema
+    from voidcode.sdk import JsonState
 
-    return Plugin(tools=(bump_state_tool,), context=_contribute, state=StateSchema(version=1))
+    return Plugin(tools=(bump_state_tool,), context=_contribute, state=JsonState(version=1))
 """
 
 _STATIC_PLUGIN = """

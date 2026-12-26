@@ -8,12 +8,9 @@ what the plugin registers; there is no manifest to drift from.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
-import jsonschema
-from jsonschema.protocols import Validator
 from pydantic import BaseModel
 
 from .commands import Command
@@ -30,16 +27,13 @@ from .hooks import (
     TurnGuardDecision,
 )
 from .invocation import ToolContext
-from .json_values import json_wire_object, own_json_object
+from .json_values import json_wire_object
 from .provider import TurnProvider
 from .resources import ResourceReader
-from .result_schema import schema_validator
 from .services import PluginServices
+from .state import JsonState, ModelState, StateContract, StateScope
 from .tools import Tool, ToolSource
 from .views import PluginView
-
-#: The scope an owner-state record belongs to: session-bound or workspace-bound.
-type StateScope = Literal["session", "workspace"]
 
 
 def strict_plugin_config(
@@ -85,35 +79,6 @@ def parse_plugin_config[ModelT: BaseModel](
     )
     # Admission freezes JSON containers. Strict config models expect the original arrays and objects.
     return model_cls.model_validate(json_wire_object(filtered))
-
-
-@dataclass(frozen=True, slots=True)
-class StateSchema:
-    """Versioned contract for the session and workspace state a plugin owns."""
-
-    version: int = 1
-    schema: Mapping[str, object] | None = None
-    _validator: Validator | None = field(init=False, default=None, repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        if type(self.version) is not int or self.version < 1:
-            raise ValueError("plugin state schema version must be an integer >= 1")
-        if self.schema is None:
-            return
-        if not isinstance(self.schema, Mapping):
-            raise ValueError("plugin state schema must be an object")
-        owned = own_json_object(self.schema)
-        schema = json_wire_object(owned)
-        object.__setattr__(self, "schema", owned)
-        object.__setattr__(self, "_validator", schema_validator(schema))
-
-    def validate(self, payload: Mapping[str, object]) -> None:
-        """Check a state snapshot against this declaration."""
-        if self._validator is not None:
-            try:
-                self._validator.validate(json_wire_object(payload))
-            except jsonschema.ValidationError as exc:
-                raise ValueError(f"state copy failed its declared state schema: {exc.message}") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,7 +142,7 @@ class Plugin:
     tool_policy: ToolPolicy | None = None
     post_tool: PostToolHook | None = None
     #: Owner-state schema the deactivation operator below assumes.
-    state: StateSchema = StateSchema()
+    state: StateContract = JsonState()
     #: Pure deactivation transform, run in the current runtime when this owner is disabled.
     prepare_deactivate: Callable[[Mapping[str, object], StateScope, str, int | None], Mapping[str, object]] | None = None
     #: Pure rewind/fork transform, converting a session's cutoff state snapshot for the derived fork (or None to omit).
@@ -192,5 +157,5 @@ class Plugin:
             registration = getattr(self, name)
             if registration is not None and not isinstance(registration, contract):
                 raise ValueError(f"plugin {name} must be a {contract.__name__} registration")
-        if not isinstance(self.state, StateSchema):
-            raise ValueError("plugin state must be a StateSchema")
+        if not isinstance(self.state, (JsonState, ModelState)):
+            raise ValueError("plugin state must be a JsonState or ModelState")
