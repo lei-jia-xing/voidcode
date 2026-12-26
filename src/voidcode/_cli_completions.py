@@ -71,10 +71,14 @@ def _render_bash(spec: CliCommand) -> str:
     prev_cases: list[str] = []
     for flag, ch in choices_by_flag.items():
         prev_cases.append(f'        {flag}) COMPREPLY=( $(compgen -W "{" ".join(ch)}" -- "$cur") ); return 0 ;;')
-    if dir_flags:
-        prev_cases.append(f'        {"|".join(dir_flags)}) COMPREPLY=( $(compgen -d -- "$cur") ); return 0 ;;')
-    if file_flags:
-        prev_cases.append(f'        {"|".join(file_flags)}) COMPREPLY=( $(compgen -f -- "$cur") ); return 0 ;;')
+    for flags, kind in ((dir_flags, "-d"), (file_flags, "-f")):
+        if flags:
+            prev_cases.append(
+                f"        {'|'.join(flags)})\n"
+                "            compopt -o filenames 2>/dev/null || :\n"
+                f'            while IFS= read -r candidate; do COMPREPLY+=("$candidate"); done < <(compgen {kind} -- "$cur")\n'
+                "            return 0 ;;"
+            )
 
     root_only_flags = [flag for opt in spec.options if not opt.is_global for flag in opt.flags]
     root_flag_words = " ".join((*root_only_flags, *global_flags))
@@ -130,7 +134,8 @@ def _render_bash(spec: CliCommand) -> str:
         '    local cur="${COMP_WORDS[COMP_CWORD]}"\n'
         '    local prev=""\n'
         '    if (( COMP_CWORD > 0 )); then prev="${COMP_WORDS[COMP_CWORD - 1]}"; fi\n'
-        '    local cmd="" sub="" i word\n'
+        '    local cmd="" sub="" i word candidate\n'
+        "    COMPREPLY=()\n"
         "    for (( i=1; i<COMP_CWORD; i++ )); do\n"
         '        word="${COMP_WORDS[i]}"\n'
         '        if [[ "$word" == "--" ]]; then return 0; fi\n'
