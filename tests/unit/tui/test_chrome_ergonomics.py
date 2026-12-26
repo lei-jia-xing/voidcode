@@ -109,7 +109,7 @@ def test_model_picker_preserves_visible_filter_across_loading() -> None:
     assert picker.selected_id == "provider/model"
 
 
-def test_model_switch_collapses_duplicate_notice_in_both_orders_and_flags_custom_model(tmp_path: Path) -> None:
+def test_model_switch_collapses_duplicate_notice_in_both_orders_and_flags_custom_model(tmp_path: Path, monkeypatch) -> None:
     full_rev = "4fc3c9d242ea4dcc89973bed58b4a36d"
 
     class _HealthClient(StubClient):
@@ -120,6 +120,8 @@ def test_model_switch_collapses_duplicate_notice_in_both_orders_and_flags_custom
     terminal1 = StubTerminal(width=90)
     app1 = CoreTuiApp(_HealthClient(), session_id="s1", terminal=terminal1, workspace_dir=tmp_path)
     app1.state.model_switch_in_flight = True
+    presentation_refreshes: list[str] = []
+    monkeypatch.setattr(app1, "_reload_tui_config", lambda: presentation_refreshes.append("receipt-first"))
     app1.event_queue.put(
         ModelSwitchDoneEvent(
             ok=True,
@@ -138,11 +140,13 @@ def test_model_switch_collapses_duplicate_notice_in_both_orders_and_flags_custom
     assert "[Model switched: openai/custom-unlisted-99 (rev 4fc3c9d2) (not in local catalog)]" in combined1
     assert full_rev not in combined1
     assert "Reloaded:" not in combined1
+    assert presentation_refreshes == ["receipt-first"]
 
     # Order 2: ACTIVATION_COMMITTED arrives before ModelSwitchDoneEvent.
     terminal2 = StubTerminal(width=90)
     app2 = CoreTuiApp(_HealthClient(), session_id="s1", terminal=terminal2, workspace_dir=tmp_path)
     app2.state.model_switch_in_flight = True
+    monkeypatch.setattr(app2, "_reload_tui_config", lambda: presentation_refreshes.append("stream-first"))
     rows2: list[str] = []
     handle_stream_event(app2, make_stream_event(1, "core.activation_committed", session_id="s1", to_revision_id=full_rev), rows2)
     assert rows2 == []
@@ -162,11 +166,13 @@ def test_model_switch_collapses_duplicate_notice_in_both_orders_and_flags_custom
     assert "[Model switched: openai/gpt-4o (rev 4fc3c9d2)]" in combined2
     assert "not in local catalog" not in combined2
     assert "Reloaded:" not in combined2
+    assert presentation_refreshes == ["receipt-first", "stream-first"]
 
     # Subsequent plain reload still emits [Reloaded: ...].
     rows3: list[str] = []
     handle_stream_event(app2, make_stream_event(2, "core.activation_committed", session_id="s1", to_revision_id="9988776655443322"), rows3)
     assert "[Reloaded: revision 99887766 admitted]" in plain_rows(rows3)
+    assert presentation_refreshes == ["receipt-first", "stream-first", "stream-first"]
 
     # Catalog lookup helper checks static and cached live catalogs without blocking.
     operations._LIVE_MODEL_CACHE.clear()

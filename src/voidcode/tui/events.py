@@ -534,6 +534,8 @@ class ModelChoicesLoadedEvent(TuiEvent):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ModelSwitchDoneEvent(TuiEvent):
+    """Workspace configuration completion, not a session-scoped reply."""
+
     ok: bool
     revision: str = ""
     stage: str = ""

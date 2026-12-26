@@ -208,7 +208,7 @@ class InputRouter:
                 return
             if line and not line.startswith("/") and prefix_match is None and not draft.startswith(SHELL_ESCAPE_PREFIX):
                 if app.state.model_switch_in_flight:
-                    app.status_line = "Model switch in progress · draft kept"
+                    app.status_line = "Configuration switch in progress · draft kept"
                     return
                 if app.terminal.is_tty and app.state.upgrade is None and app.client.capabilities.supports(ClientCapability.MODEL_SWITCH):
                     app.status_line = "Checking model readiness · draft kept"
