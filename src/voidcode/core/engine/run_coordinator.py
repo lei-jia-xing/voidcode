@@ -17,6 +17,7 @@ from ...sdk._client_run_models import (
 )
 from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ImageAttachment
+from ...sdk.result_schema import canonical_terminal_schema
 from ..cancellation import Cancellation
 from ..events import EventType
 from ..execution import _Cursor, _Execution
@@ -79,6 +80,7 @@ class RunCoordinator:
         root_action_budget: int | None = None,
         images: tuple[ImageAttachment, ...] = (),
         interaction: Literal["interactive", "unattended"] | None = None,
+        output_schema: Mapping[str, object] | None = None,
         create_if_missing: bool = True,
         on_update: Callable[[AdmissionReceipt | CoreResult], None] | None = None,
     ) -> CoreResult:
@@ -90,6 +92,7 @@ class RunCoordinator:
             prompt_max_bytes=CLIENT_PROMPT_MAX_BYTES,
             images=images,
             interaction=interaction,
+            output_schema=output_schema,
             create_if_missing=create_if_missing,
             on_update=on_update,
         )
@@ -146,6 +149,7 @@ class RunCoordinator:
         _root_id: str | None = None,
         _refuse_reserved_cancelled: bool = False,
         interaction: Literal["interactive", "unattended"] | None = None,
+        output_schema: Mapping[str, object] | None = None,
         create_if_missing: bool = True,
         on_update: Callable[[AdmissionReceipt | CoreResult], None] | None = None,
     ) -> CoreResult:
@@ -153,6 +157,7 @@ class RunCoordinator:
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > prompt_max_bytes:
             raise ValueError(f"prompt must be nonempty UTF-8 text within {prompt_max_bytes // 1024} KiB")
         validate_steps(max_steps)
+        schema = None if output_schema is None else canonical_terminal_schema(output_schema)
         validate_interaction(interaction)
         validate_root_action_budget(root_action_budget)
         if _root_id is not None and (not isinstance(_root_id, str) or not _root_id or "\0" in _root_id):
@@ -167,7 +172,7 @@ class RunCoordinator:
                     self._host.check_session(active_sess)
                     if root_action_budget is not None:
                         raise ValueError("a queued follow-up cannot assign a new root action budget; resume with an explicit extension")
-                    result = self._host.queue_followup(active_sess, prompt, max_steps, images=images)
+                    result = self._host.queue_followup(active_sess, prompt, max_steps, images=images, output_schema=schema)
                     if result.admission is not None:
                         _notify_run_update(on_update, result.admission)
                     return result
@@ -193,7 +198,7 @@ class RunCoordinator:
                 if session.status in (SessionStatus.RUNNING, SessionStatus.WAITING):
                     if root_action_budget is not None:
                         raise ValueError("a queued follow-up cannot assign a new root action budget; resume with an explicit extension")
-                    result = self._host.queue_followup(session, prompt, max_steps, images=images)
+                    result = self._host.queue_followup(session, prompt, max_steps, images=images, output_schema=schema)
                     if result.admission is not None:
                         _notify_run_update(on_update, result.admission)
                     return result
@@ -207,7 +212,13 @@ class RunCoordinator:
                 )
                 execution = _Execution(
                     session,
-                    _Cursor(root_id=root_id, initial_root_budget=initial_root_budget, max_steps=max_steps, model_override=birth_model),
+                    _Cursor(
+                        root_id=root_id,
+                        initial_root_budget=initial_root_budget,
+                        max_steps=max_steps,
+                        model_override=birth_model,
+                        output_schema=schema,
+                    ),
                     list(self._host.store.events(effective_session_id, limit=session.last_event_sequence)) if session.last_event_sequence else [],
                     run_abort_id,
                     interaction=interaction,
@@ -238,13 +249,19 @@ class RunCoordinator:
                         self._host.tool_execution.interrupt_batch(execution)
                     # The new user turn has its own root identity and optional authorization.
                     execution.cursor = _Cursor(
-                        root_id=root_id, initial_root_budget=initial_root_budget, max_steps=max_steps, model_override=birth_model
+                        root_id=root_id,
+                        initial_root_budget=initial_root_budget,
+                        max_steps=max_steps,
+                        model_override=birth_model,
+                        output_schema=schema,
                     )
                 user_payload: dict[str, object] = {"content": prompt, "trigger": "user"}
                 if max_steps is not None:
                     user_payload["max_steps"] = max_steps
                 if root_action_budget is not None:
                     user_payload["root_action_budget"] = root_action_budget
+                if schema is not None:
+                    user_payload["output_schema"] = schema
                 if images:
                     user_payload["images"] = [img.as_payload() for img in images]
                 committed = self._host.commit_pipeline.commit(

@@ -12,9 +12,12 @@ from ._client_admission import AdmissionReceipt, QueuedAdmission, RunAdmission
 from ._client_common import SessionId, _decode
 from ._client_gate_models import PendingApproval, PendingAsk, PendingComposition, decode_pending_approval
 from .hooks import StopCause
+from .json_values import json_wire_object, own_json_object
 from .provider import ImageAttachment
+from .result_schema import canonical_terminal_schema
 from .services import BudgetExhaustion
 from .services.common import SQLITE_INT_MAX
+from .services.model_query import StructuredQueryParseError
 
 # Shared client ingress bounds: exactly the HTTP transport's. The core ingress
 # guard enforces the same byte bound.
@@ -76,11 +79,14 @@ class RunSpec:
     #: unsupported, never a hang, never a fabricated default). Enforcement is
     #: Core's; this field only declares the mode for this run.
     interaction: Literal["interactive", "unattended"] | None = None
+    output_schema: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
         _validated_prompt(self.prompt)
         _validated_steps(self.max_steps)
         _validated_root_action_budget(self.root_action_budget)
+        if self.output_schema is not None:
+            object.__setattr__(self, "output_schema", own_json_object(canonical_terminal_schema(self.output_schema)))
         if not isinstance(self.images, tuple):
             object.__setattr__(self, "images", tuple(self.images))
         for img in self.images:
@@ -251,8 +257,16 @@ class RunResult:
     budget_exhaustion: BudgetExhaustion | None = None
     admission: AdmissionReceipt | None = None
     settled_sequence: int | None = None
+    output_data: Mapping[str, object] | None = None
+    output_parse_error: StructuredQueryParseError | None = None
 
     def __post_init__(self) -> None:
+        if self.output_data is not None:
+            if self.status != "completed" or self.output_parse_error is not None:
+                raise ValueError("structured output data requires a completed result")
+            object.__setattr__(self, "output_data", own_json_object(self.output_data))
+        if self.output_parse_error is not None and self.status != "failed":
+            raise ValueError("structured output parse error requires a failed result")
         if self.status == "queued":
             if self.run_id is not None or not isinstance(self.admission, QueuedAdmission):
                 raise ValueError("queued run result requires a queued admission and no run ID")
@@ -296,6 +310,10 @@ class RunResult:
             payload["admission"] = self.admission.as_payload()
         if self.settled_sequence is not None:
             payload["settled_sequence"] = self.settled_sequence
+        if self.output_data is not None:
+            payload["output_data"] = json_wire_object(self.output_data)
+        if self.output_parse_error is not None:
+            payload["output_parse_error"] = self.output_parse_error.as_payload()
         return payload
 
 
@@ -332,6 +350,7 @@ class QueuedFollowup:
     created_at: int
     max_steps: int | None = None
     image_count: int = 0
+    has_output_schema: bool = False
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -341,6 +360,7 @@ class QueuedFollowup:
             "created_at": self.created_at,
             "max_steps": self.max_steps,
             "image_count": self.image_count,
+            **({"has_output_schema": True} if self.has_output_schema else {}),
         }
 
     @staticmethod
@@ -382,6 +402,7 @@ class FollowupWithdrawReceipt:
     max_steps: int | None = None
     image_count: int = 0
     withdrawn: bool = True
+    has_output_schema: bool = False
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -392,6 +413,7 @@ class FollowupWithdrawReceipt:
             "max_steps": self.max_steps,
             "image_count": self.image_count,
             "withdrawn": self.withdrawn,
+            **({"has_output_schema": True} if self.has_output_schema else {}),
         }
 
     @staticmethod

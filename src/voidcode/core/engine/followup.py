@@ -21,6 +21,7 @@ from ...sdk._client_admission import QueuedAdmission
 from ...sdk._client_run_models import FollowupListReceipt, FollowupWithdrawReceipt, QueuedFollowup
 from ...sdk.json_values import json_wire_object
 from ...sdk.provider import ImageAttachment
+from ...sdk.result_schema import canonical_terminal_schema
 from ..artifacts import SHA256_PATTERN, ArtifactStore
 from ..cancellation import Cancellation, CancellationCoordinator
 from ..commit_pipeline import CommitPipeline
@@ -61,6 +62,7 @@ class FollowupSubmission:
     prompt: str
     max_steps: int | None = None
     images: tuple[ImageAttachment, ...] = ()
+    output_schema: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +75,7 @@ class ClaimedFollowup:
     images: tuple[ImageAttachment, ...]
     root_id: str | None
     root_action_budget: int | None
+    output_schema: dict[str, object] | None = None
 
 
 class FollowupHost(Protocol):
@@ -212,6 +215,7 @@ class FollowupManager:
                     created_at=row.created_at,
                     max_steps=row.max_steps,
                     image_count=row.image_count,
+                    has_output_schema=row.has_output_schema,
                 )
                 for row in rows
             ),
@@ -246,6 +250,7 @@ class FollowupManager:
             max_steps=record.max_steps,
             image_count=record.image_count,
             withdrawn=True,
+            has_output_schema=record.has_output_schema,
         )
 
     def queue_followup(
@@ -274,6 +279,8 @@ class FollowupManager:
         payload: dict[str, object] = {"prompt": sub.prompt, "root_action_budget": root_budget}
         if sub.max_steps is not None:
             payload["max_steps"] = sub.max_steps
+        if sub.output_schema is not None:
+            payload["output_schema"] = canonical_terminal_schema(sub.output_schema)
         if sub.images:
             refs = self.spill_followup_images(sub.images)
             payload["images"] = [ref.as_dict() for ref in refs]
@@ -301,7 +308,7 @@ class FollowupManager:
         followup = self._host.store.claim_pending_followup(session_id)
         if followup is None:
             return None
-        cid, prompt, steps, raw_images, root_id, root_budget = followup
+        cid, prompt, steps, raw_images, root_id, root_budget, schema = followup
         try:
             images = self.rehydrate_followup_images(raw_images, cid)
         except Exception:
@@ -314,12 +321,13 @@ class FollowupManager:
             images=images,
             root_id=root_id,
             root_action_budget=root_budget,
+            output_schema=schema,
         )
 
     def merge_user_followups(self, execution: _Execution, *, limit: int = 8) -> int:
         """Inject eligible queued user follow-ups into the current run at a safe tool-batch boundary.
 
-        Follow-ups without an explicit ``max_steps`` cap join the active run right before
+        Follow-ups without an explicit ``max_steps`` cap or output schema join the active run right before
         the next provider dispatch so the model sees them without discarding the run or
         interrupting an in-flight tool batch, approval checkpoint, or token stream.
         """
@@ -375,6 +383,7 @@ class FollowupManager:
                 root_id=claim.root_id,
                 root_action_budget=claim.root_action_budget,
                 images=claim.images,
+                output_schema=claim.output_schema,
             )
         except Exception:
             self._mark_claimed_failed_best_effort(claim.continuation_id)
@@ -389,6 +398,7 @@ class FollowupManager:
         root_id: str | None,
         root_action_budget: int | None,
         images: tuple[ImageAttachment, ...] = (),
+        output_schema: dict[str, object] | None = None,
     ) -> CoreResult:
         """Execute a claimed user follow-up continuation."""
         from .turn_execution import CoreResult
@@ -453,6 +463,7 @@ class FollowupManager:
                         initial_root_budget=root_action_budget,
                         max_steps=max_steps,
                         continuation_id=continuation_id,
+                        output_schema=output_schema,
                     ),
                     bound_session_events(self._host.store, session),
                     run_abort_id,
@@ -470,10 +481,13 @@ class FollowupManager:
                         initial_root_budget=root_action_budget,
                         max_steps=max_steps,
                         continuation_id=continuation_id,
+                        output_schema=output_schema,
                     )
                 user_payload: dict[str, object] = {"content": prompt, "continuation_id": continuation_id, "trigger": "followup"}
                 if max_steps is not None:
                     user_payload["max_steps"] = max_steps
+                if output_schema is not None:
+                    user_payload["output_schema"] = output_schema
                 if images:
                     user_payload["images"] = [img.as_payload() for img in images]
                 self._host.commit_pipeline.commit(

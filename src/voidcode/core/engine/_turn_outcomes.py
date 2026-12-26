@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from enum import Enum
@@ -9,7 +10,9 @@ from typing import Literal
 
 from ...sdk.codec import encode_tool_result
 from ...sdk.hooks import StopCause
+from ...sdk.result_schema import parse_structured_output
 from ...sdk.services import BudgetExhaustion
+from ...sdk.services.model_query import StructuredQueryParseError
 from ...sdk.tools import ToolFailure
 from ..cancellation import Cancellation
 from ..events import EventType
@@ -27,7 +30,7 @@ from ..storage.store import (
     SessionStatus,
     StoreConflict,
 )
-from ._turn_contracts import CoreResult, TurnExecutionHost
+from ._turn_contracts import CoreResult, TurnExecutionHost, TurnExecutionSnapshot
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +144,8 @@ def build_turn_result(
     pending_ask: Mapping[str, object] | None = None,
     stop_cause: StopCause | None = None,
     budget_exhaustion: BudgetExhaustion | None = None,
+    output_data: Mapping[str, object] | None = None,
+    output_parse_error: StructuredQueryParseError | None = None,
 ) -> CoreResult:
     """Build one ``CoreResult`` snapshot from the current execution state."""
     if pending_composition is None:
@@ -158,6 +163,69 @@ def build_turn_result(
         stop_cause=stop_cause,
         budget_exhaustion=budget_exhaustion,
         settled_sequence=execution.session.last_event_sequence,
+        output_data=output_data,
+        output_parse_error=output_parse_error,
+    )
+
+
+# The RPC message and single event are bounded at 4 MiB. Raw and decoded
+# output travel together in a result; keep successful structured payloads
+# inside the existing 1 MiB continuation-sized envelope.
+TERMINAL_OUTPUT_MAX_BYTES = 1024 * 1024
+
+
+def settle_model_terminal(
+    host: TurnExecutionHost,
+    execution: _Execution,
+    snapshot: TurnExecutionSnapshot,
+    output: str | None,
+    *,
+    model_turn: EventDraft | None = None,
+    accepted_yield: bool = False,
+    result_fn: Callable[..., CoreResult],
+) -> CoreResult:
+    """Commit one actual model terminal outcome, with optional strict output data."""
+    terminal: dict[str, object] = {"logical_turn": execution.cursor.logical_turn}
+    if accepted_yield:
+        terminal.update({"output": output, "accepted_yield": True})
+    output_data: dict[str, object] | None = None
+    parse_error: StructuredQueryParseError | None = None
+    schema = execution.cursor.output_schema
+    if schema is not None:
+        raw = output or ""
+        if len(json.dumps(raw, separators=(",", ":"))) > TERMINAL_OUTPUT_MAX_BYTES:
+            parsed = StructuredQueryParseError(kind="schema_violation", message="structured output exceeds the 1 MiB result envelope")
+        else:
+            parsed = parse_structured_output(schema, raw, source="model reply")
+            if isinstance(parsed, dict) and len(json.dumps(parsed, allow_nan=False, separators=(",", ":"))) > TERMINAL_OUTPUT_MAX_BYTES:
+                parsed = StructuredQueryParseError(kind="schema_violation", message="decoded structured output exceeds the 1 MiB result envelope")
+        if isinstance(parsed, StructuredQueryParseError):
+            parse_error = StructuredQueryParseError(
+                kind=parsed.kind, message=parsed.message[:2048], path=None if parsed.path is None else parsed.path[:2048]
+            )
+            terminal["output_parse_error"] = parse_error.as_payload()
+        else:
+            output_data = parsed
+            terminal["output_data"] = output_data
+    failed = parse_error is not None
+    status = SessionStatus.FAILED if failed else SessionStatus.COMPLETED
+    error = None if parse_error is None else f"structured terminal output rejected: {parse_error.message}"
+    if failed:
+        execution.cursor.stop_cause = "error"
+        terminal["error"] = error
+    terminal.update(host.measured_run_elapsed_fields(execution, now_ms=host.now_ms()))
+    host.commit_pipeline.commit(
+        execution,
+        status,
+        CheckpointKind.TERMINAL,
+        *((model_turn,) if model_turn is not None else ()),
+        EventDraft(EventType.RUN_FAILED if failed else EventType.RUN_COMPLETED, "core", "core", terminal),
+        *host.governance.lifecycle_events(execution, snapshot, "session_end", status="failed" if failed else "completed", error=error),
+        completed_continuation_id=execution.cursor.continuation_id,
+        completed_continuation_status=ContinuationStatus.FAILED if failed else ContinuationStatus.COMPLETED,
+    )
+    return result_fn(
+        execution, output=output, error=error, stop_cause="error" if failed else "completed", output_data=output_data, output_parse_error=parse_error
     )
 
 

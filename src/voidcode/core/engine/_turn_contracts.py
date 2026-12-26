@@ -11,6 +11,7 @@ from ...sdk._client_admission import AdmissionReceipt
 from ...sdk.hooks import StopCause
 from ...sdk.json_values import json_wire_object
 from ...sdk.services import BudgetExhaustion
+from ...sdk.services.model_query import StructuredQueryParseError
 from .._snapshot_contracts import ToolSnapshot
 from ..activation import Admission, ExecutionConfig
 from ..cancellation import Cancellation
@@ -50,6 +51,8 @@ class CoreResult:
     budget_exhaustion: BudgetExhaustion | None = None
     admission: AdmissionReceipt | None = None
     settled_sequence: int | None = None
+    output_data: Mapping[str, object] | None = None
+    output_parse_error: StructuredQueryParseError | None = None
 
     def as_payload(self) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -73,6 +76,10 @@ class CoreResult:
             payload["admission"] = self.admission.as_payload()
         if self.settled_sequence is not None:
             payload["settled_sequence"] = self.settled_sequence
+        if self.output_data is not None:
+            payload["output_data"] = json_wire_object(self.output_data)
+        if self.output_parse_error is not None:
+            payload["output_parse_error"] = self.output_parse_error.as_payload()
         return payload
 
 

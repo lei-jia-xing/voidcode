@@ -486,7 +486,8 @@ class RunHandle:
             async for event in events:
                 if event.type in {"core.run_completed", "core.run_failed", "core.run_interrupted"}:
                     terminal = event
-                    if event.type == "core.run_completed":
+                    completed_output = None
+                    if event.type == "core.run_completed" or "output_parse_error" in event.payload:
                         # Ordinary completions commit their exact provider turn
                         # immediately before the terminal fact; other completion
                         # sites carry an explicit (possibly null) output.
@@ -513,13 +514,14 @@ class RunHandle:
             "run_id": terminal.run_id,
             "revision_id": terminal.revision_id,
             "status": status,
-            "output": completed_output if status == "completed" else None,
+            "output": completed_output,
             "error": terminal.payload.get("error") if status == "failed" else terminal.payload.get("reason") if status == "interrupted" else None,
             "stop_cause": "completed" if status == "completed" else "error" if status == "failed" else terminal.payload.get("stop_cause"),
             "admission": self.admission.as_payload(),
         }
-        if terminal.payload.get("budget_exhaustion") is not None:
-            body["budget_exhaustion"] = terminal.payload["budget_exhaustion"]
+        for key in ("budget_exhaustion", "output_data", "output_parse_error"):
+            if terminal.payload.get(key) is not None:
+                body[key] = terminal.payload[key]
         return RunResult.from_payload(body)
 
     @asynccontextmanager

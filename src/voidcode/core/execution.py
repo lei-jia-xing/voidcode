@@ -125,6 +125,7 @@ class _Cursor(BaseModel):
     deferred_only: bool = False
     #: Optional provider-turn cap for this logical run; independent of shared root actions.
     max_steps: int | None = None
+    output_schema: dict[str, object] | None = None
     step: int = Field(default=0, ge=0)
     abandon_batch: bool = False
     continuation_id: str | None = None

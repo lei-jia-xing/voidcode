@@ -58,6 +58,18 @@ provider/model failure can instead be a `RunResult` with `status="failed"`.
 For example, an unknown session uses `unknown_session` (404); a handle whose
 client has closed uses `client_closed` (no HTTP status, represented as 0).
 
+## Request a JSON result
+
+For an application that needs machine-readable final data, pass
+`RunSpec(prompt, output_schema=...)` to `session.run` or `session.start`.
+This is the normal agent turn, with its governed tool calls and approvals,
+not a tool-free query or a provider-specific decoding mode. Check
+`status == "completed"` and read `output_data`; a malformed terminal reply
+is a failed result with `output_parse_error` and the original text in
+`output`. Tool effects are not rolled back or automatically retried.
+See the [structured run contract](../../docs/contracts/client-runs.md#request-structured-terminal-output)
+for the complete example and durable resume semantics.
+
 ## Run the executable example
 
 From a workspace whose configuration is ready, run the same client workflow

@@ -61,6 +61,7 @@ from voidcode.sdk.commands import (
     CommandInputSnapshot,
     CommandResult,
 )
+from voidcode.sdk.json_values import json_wire_object
 from voidcode.sdk.maintenance import PrunePlan, StateGcPlan
 from voidcode.sdk.resources import ResourceContractError, ResourceUnavailable
 from voidcode.sdk.services import (
@@ -423,6 +424,8 @@ class CoreRpcClient(SessionTransport):
             params["root_action_budget"] = spec.root_action_budget
         if spec.interaction is not None:
             params["interaction"] = spec.interaction
+        if spec.output_schema is not None:
+            params["output_schema"] = json_wire_object(spec.output_schema)
         if spec.images:
             params["images"] = [img.as_payload() for img in spec.images]
         if on_update is not None:

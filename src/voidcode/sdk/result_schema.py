@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Literal
 
 import jsonschema
@@ -15,7 +15,7 @@ from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
 
 from ._schema_cache import check_draft202012_schema
-from .json_values import json_wire_object, json_wire_value, own_json_object
+from .json_values import canonical_json_size, json_wire_object, json_wire_value, own_json_object
 from .services.model_query import StructuredQueryParseError
 from .tools import ToolFailure
 
@@ -69,6 +69,42 @@ def canonical_result_schema(schema: Mapping[str, object]) -> dict[str, object]:
     return wire
 
 
+TERMINAL_SCHEMA_MAX_BYTES = 64 * 1024
+STRUCTURED_JSON_MAX_DEPTH = 64
+
+
+def _within_structured_json_depth(value: object) -> bool:
+    """Iterate one branch at a time, bounding both nested and cyclic input."""
+    pending: list[Iterator[object]] = [iter((value,))]
+    while pending:
+        try:
+            item = next(pending[-1])
+        except StopIteration:
+            pending.pop()
+            continue
+        if len(pending) > STRUCTURED_JSON_MAX_DEPTH:
+            return False
+        if isinstance(item, Mapping):
+            pending.append(iter(item.values()))
+        elif isinstance(item, (list, tuple)):
+            pending.append(iter(item))
+    return True
+
+
+def canonical_terminal_schema(schema: Mapping[str, object]) -> dict[str, object]:
+    """Bound a run's schema before admission, then use the shared strict validator."""
+    if not isinstance(schema, Mapping):
+        raise ValueError("output_schema must be a JSON object")
+    if not _within_structured_json_depth(schema):
+        raise ValueError("output_schema exceeds the nesting limit")
+    try:
+        if canonical_json_size(schema) > TERMINAL_SCHEMA_MAX_BYTES:
+            raise ValueError("output_schema exceeds the 64 KiB limit")
+    except (TypeError, RecursionError) as exc:
+        raise ValueError("output_schema must be a bounded JSON object") from exc
+    return canonical_result_schema(schema)
+
+
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     out: dict[str, object] = {}
     for key, value in pairs:
@@ -96,9 +132,22 @@ def parse_structured_output(
         return StructuredQueryParseError(kind="invalid_json", message=f"{source} is empty")
     try:
         parsed = json.loads(text, object_pairs_hook=_unique_object, parse_float=_finite_float, parse_constant=_finite_float)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         reason = exc.msg if isinstance(exc, json.JSONDecodeError) else str(exc)
         return StructuredQueryParseError(kind="invalid_json", message=f"{source} is not JSON: {reason}")
+    if not _within_structured_json_depth(parsed):
+        return StructuredQueryParseError(
+            kind="invalid_json", message=f"{source} exceeds the structured JSON nesting limit of {STRUCTURED_JSON_MAX_DEPTH}"
+        )
+    # json.loads accepts escaped lone surrogates, but the decoded strings
+    # (including object keys) are not UTF-8 encodable and cannot be committed.
+    # Reject them before schema validation or a durable output write.
+    try:
+        canonical_json_size(parsed)
+    except UnicodeEncodeError:
+        return StructuredQueryParseError(kind="invalid_json", message=f"{source} contains an invalid Unicode scalar")
+    except RecursionError:
+        return StructuredQueryParseError(kind="invalid_json", message=f"{source} exceeds JSON nesting depth")
     if not isinstance(parsed, dict):
         return StructuredQueryParseError(kind="schema_violation", message="top-level JSON value must be an object")
     try:

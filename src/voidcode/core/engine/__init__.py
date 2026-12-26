@@ -280,8 +280,11 @@ class Core(
         max_steps: int | None,
         *,
         images: tuple[ImageAttachment, ...] = (),
+        output_schema: Mapping[str, object] | None = None,
     ) -> CoreResult:
-        return self._followup.queue_followup(session, FollowupSubmission(prompt=prompt, max_steps=max_steps, images=images))
+        return self._followup.queue_followup(
+            session, FollowupSubmission(prompt=prompt, max_steps=max_steps, images=images, output_schema=output_schema)
+        )
 
     def execute_claimed_followup(self, session_id: str, claim: ClaimedFollowup) -> CoreResult:
         return self._followup.execute_claimed_followup(session_id, claim)
@@ -518,6 +521,7 @@ class Core(
             root_action_budget=spec.root_action_budget,
             images=spec.images,
             interaction=spec.interaction,
+            output_schema=spec.output_schema,
             create_if_missing=False,
             on_update=on_update,
         )

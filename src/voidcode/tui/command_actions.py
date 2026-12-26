@@ -402,11 +402,19 @@ class CommandCoordinator:
         if not app.state.working.queued_followups:
             cancelled = app.state.cancelled_followups.get(app.state.session_id, ())
             cancelled_target = next(
-                (item for item in reversed(cancelled) if not item.recalled and item.max_steps is None and item.image_count == len(item.images)),
+                (
+                    item
+                    for item in reversed(cancelled)
+                    if not item.recalled and item.max_steps is None and item.image_count == len(item.images) and not item.has_output_schema
+                ),
                 None,
             )
             if cancelled_target is None:
-                app.status_line = "No queued or cancelled follow-ups to recall"
+                app.status_line = (
+                    "Cancelled follow-up used an output schema; resend with SDK"
+                    if any(not item.recalled and item.has_output_schema for item in cancelled)
+                    else "No queued or cancelled follow-ups to recall"
+                )
                 return
             if app.composer.has_recoverable_draft or len(app.state.pending_images) or app.state.attachment_path is not None:
                 app.status_line = "Current draft kept · submit or finish editing it before recalling a cancelled follow-up"

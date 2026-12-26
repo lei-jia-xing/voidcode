@@ -88,3 +88,60 @@ receipt can likewise be verified by `Session.attach_queued`.
 Client context exit still owns the underlying in-flight operation and drains
 it before closing its transport. The shorter run-handle settlement boundary
 does not silently detach or terminate the transport owner.
+
+
+## Request structured terminal output
+
+Use `RunSpec(output_schema=...)` when an application needs a validated JSON
+object from an ordinary agent turn, including turns that use native tools:
+
+```python
+from voidcode.sdk import RunSpec
+
+spec = RunSpec(
+    "Inspect the workspace and report the number of test files",
+    output_schema={"type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}},
+)
+result = await session.run(spec)
+if result.status == "completed":
+    assert result.output_data is not None
+    print(result.output_data["count"])
+elif result.output_parse_error is not None:
+    print(result.output_parse_error.kind, result.output_parse_error.message)
+```
+
+The schema is an owned, bounded Draft 2020-12 JSON object (64 KiB, nesting
+limit 64). References are resolved offline before admission. The core adds
+a final-answer instruction to each main model dispatch in this run, without
+changing the saved user message or asking the provider to enforce native
+constrained decoding. The declaration survives checkpoints and explicit
+resume. A new ordinary turn has no inherited schema.
+
+Only an actual terminal model answer (including accepted yield completion)
+is parsed and validated, once. Tool calls, partial turns, approval parks and
+deferred-only work do not produce structured terminal data. A successful
+result has immutable `output_data`; a rejected result has status `failed`
+and a typed `output_parse_error`. The original model text is still
+`result.output` and its committed event remains available in history.
+Historical RunHandle results recover the same committed data/error and raw
+output without another provider request when their event projection fits the
+existing stream frame limits (an oversized RPC event reports an explicit stream
+error; the raw fact remains in durable history). There is no automatic retry, repair,
+or rollback of tool effects. The usual run limits and provider failures
+still apply.
+
+The decoded JSON object also has a nesting limit of 64, so a deeply nested
+reply is refused before it can exceed the durable or typed wire decoder limits.
+Each structured raw string and decoded object must fit the 1 MiB encoded
+result envelope (the full RPC message has a 4 MiB bound). An oversized
+structured reply is rejected explicitly, retaining raw output subject to
+the existing output and transport bounds rather than silently shortening it.
+
+A queued request carrying its own schema cannot steer an unrelated active
+run; it starts as a separate run after the active one settles, like an
+explicitly step-capped follow-up. Ordinary eligible follow-ups can still
+steer the active turn under the existing queue policy and do not replace
+that run's declared schema. A queued or waiting receipt is not itself a
+structured terminal result. The text-only TUI refuses recall of a pending or
+cancelled schema-bearing follow-up rather than dropping its contract; use the
+SDK to explicitly resubmit one with its schema.

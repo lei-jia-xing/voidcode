@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from ..sdk.codec import decode_provider_result, decode_tool_result, encode_tool_call
 from ..sdk.hooks import DynamicContextSegment
-from ..sdk.json_values import json_wire_object
+from ..sdk.json_values import canonical_json, json_wire_object
 from ..sdk.provider import ImageAttachment, ProviderMessage, ProviderTurnResult
 from ..sdk.services import ArtifactPage, ContextTransformFailed
 from ..sdk.tools import TOOL_OUTPUT_BYTES, ToolCall, ToolFailure, ToolResult
@@ -155,6 +155,7 @@ class ContextProjector:
         completed_only: bool = False,
         model: str | None = None,
         tool_schema_characters: int = 0,
+        terminal_output_schema: dict[str, object] | None = None,
     ) -> tuple[ProviderMessage, ...]:
         messages: list[ProviderMessage] = []
         static_contributions: list[ProviderMessage] = []
@@ -387,6 +388,13 @@ class ContextProjector:
             if execution.ephemeral_steering:
                 messages.append(ProviderMessage("system", "[Tool Guidance]\n" + "\n".join(execution.ephemeral_steering), cache_scope="dynamic"))
                 execution.ephemeral_steering.clear()
+
+        if terminal_output_schema is not None and not allow_pending:
+            instruction = (
+                "When giving your final answer, return exactly one JSON object matching this schema; "
+                "no Markdown fences or extra text. Tool calls may precede the final answer.\n"
+            )
+            messages.append(ProviderMessage("system", instruction + canonical_json(terminal_output_schema), cache_scope="dynamic"))
 
         if model is not None and not allow_pending:
             self._apply_projection_allocation(execution, messages, shrinkable, model=model, tool_schema_characters=tool_schema_characters)
