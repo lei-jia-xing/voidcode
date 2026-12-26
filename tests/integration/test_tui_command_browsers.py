@@ -115,6 +115,26 @@ def test_plan_review_rejects_missing_draft_and_accidental_enter_in_real_terminal
         terminal.quit()
 
 
+def test_plan_use_offers_saved_plans_in_real_terminal(tmp_path: Path) -> None:
+    workspace, state = tmp_path / "workspace", tmp_path / "state"
+    workspace.mkdir()
+    plugins = {name: {"enabled": name == "plan"} for name in bundled_sources()}
+    (workspace / "voidcode.toml").write_text(dumps_toml({"plugins": plugins}))
+    with open_core(workspace, state_dir=state) as core:
+        session = core.create_session().session_id
+    plans = state / "local" / session / "plans"
+    plans.mkdir(parents=True, exist_ok=True)
+    (plans / "01-index.md").write_text("# Index design")
+    (plans / "02-cache.md").write_text("# Cache design")
+    with TuiPty(workspace, state, width=120, session_id=session) as terminal:
+        terminal.until("no model")
+        terminal.send(b"/plan use\r")
+        terminal.until("Session Plans")
+        terminal.send(b"cache\r")
+        terminal.until("Active plan set to local://plans/02-cache.md")
+        terminal.quit()
+
+
 def test_model_picker_filters_cancels_and_switches_in_real_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     for row in PROVIDER_TABLE:
         for variable in row.env_vars:

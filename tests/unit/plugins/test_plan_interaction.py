@@ -144,6 +144,8 @@ def test_plan_enter_role_routing_multi_plan_approve_and_completion_handoff(tmp_p
     assert listed.presentation is not None
     assert listed.presentation.view_type == "choices"
     assert listed.presentation.data["action"] == "plan.use"
+    assert plan_use.prepare_input is not None
+    assert plan_use.prepare_input(CommandInvocation(context, "plan.use"), services) == listed.presentation
     options = listed.presentation.data["options"]
     assert [opt["id"] for opt in options] == [expected_uri_1, expected_uri_2]
     assert "Scheduler Plan" in str(options[0]["preview"])
