@@ -484,7 +484,7 @@ class OverlayCoordinator:
             self.present_queued_confirmation()
             raw_draft = arguments.get("draft")
             if isinstance(raw_draft, str) and raw_draft.strip():
-                app.composer.set_text(raw_draft)
+                app.composer.replace_draft_as_edit(raw_draft)
                 app.status_line = "Draft loaded in composer"
             return
         if outcome.kind == "switch_session":

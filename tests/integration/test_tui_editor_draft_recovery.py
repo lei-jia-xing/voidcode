@@ -91,3 +91,51 @@ def test_invalid_external_editor_encoding_keeps_original_and_private_recovery(tm
         term.send(b"\x1f")
         term.until_gone(original)
         term.quit()
+
+
+def test_handoff_from_palette_is_one_undoable_draft_edit(tmp_path: Path) -> None:
+    from tests.fixtures.core_factory import loopback_server
+    from tests.provider_loopback import openai_response
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    replies = [
+        openai_response(message={"role": "assistant", "content": "FIRST-REPLY"}, finish="stop"),
+        openai_response(message={"role": "assistant", "content": "HANDOFF-BRIEF"}, finish="stop"),
+    ]
+    with loopback_server(replies) as provider:
+        (workspace / "voidcode.toml").write_text(
+            dumps_toml(
+                {
+                    "plugins": bundled_plugin_config("providers", "compaction"),
+                    "model": {"model": "endpoint/test-model"},
+                    "providers": {"endpoint": {"api_key": "loopback-only", "base_url": f"http://127.0.0.1:{provider.server_port}/v1"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        with TuiPty(workspace, tmp_path / "state", width=120, height=38) as term:
+            term.until("test-model")
+            term.send(b"initial history\r")
+            term.until("FIRST-REPLY")
+            original = "unsent important draft"
+            caret = len(original) - 5
+            term.type_and_move_left(original, 5)
+            term.until_screen(lambda screen: _caret(screen, original, caret), "original draft and caret")
+            term.send(b"\x1bp")
+            term.until("Command Palette")
+            term.send(b"handoff")
+            term.until("/handoff")
+            term.send(b"\r")
+            term.until("Session Handoff")
+            term.until("Load into current composer")
+            term.send(b"\t\t\r")
+            term.until("Draft loaded in composer")
+            term.send(b"\x1f")
+            term.until_screen(lambda screen: _caret(screen, original, caret), "undo restores pre-handoff draft and caret")
+            term.send(b"\x19")
+            term.until_screen(lambda screen: _caret(screen, "HANDOFF-BRIEF", len("HANDOFF-BRIEF")), "redo restores handoff draft without submission")
+            assert len(provider.requests) == 2
+            term.send(b"\x03")
+            term.until("Up to restore")
+            term.quit()
