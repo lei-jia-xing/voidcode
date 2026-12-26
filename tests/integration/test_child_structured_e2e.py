@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tests.fixtures.core_factory import bundled_plugin_config
 from tests.fixtures.core_factory import loopback_server as _server
 from tests.fixtures.fake_services import FakeServices
@@ -54,15 +56,20 @@ def _open(tmp_path: Path, server: OpenAILoopbackServer) -> Core:
     return core
 
 
-def test_task_reads_one_real_fact_identically(tmp_path: Path) -> None:
-    reply = openai_response(message={"role": "assistant", "content": _DELIVERY}, finish="stop")
+@pytest.mark.parametrize("delivery", [_DELIVERY, '{"files":[],"ok":false,"ok":true}'])
+def test_task_reads_one_real_fact_identically(tmp_path: Path, delivery: str) -> None:
+    reply = openai_response(message={"role": "assistant", "content": delivery}, finish="stop")
     with _server([reply]) as server:
         core = _open(tmp_path, server)
         try:
+            with pytest.raises(ValueError, match="unresolved"):
+                core.spawn_child("root", "invalid shaped work", owner="probe", result_schema={"$ref": "#/$defs/missing"})
+            assert server.requests == []
             child_id = core.spawn_child("root", "shaped work", owner="probe", result_schema=dict(_SCHEMA))
             outcome = core.join_child("root", child_id, timeout_seconds=30)
             assert outcome.status == "completed"
-            assert outcome.output == _DELIVERY
+            assert outcome.output == delivery
+            assert len(server.requests) == 1
         finally:
             core.close()
 
@@ -90,5 +97,9 @@ def test_task_reads_one_real_fact_identically(tmp_path: Path) -> None:
     )
     assert task_result.body is not None
     task_payload = task_result.body.as_payload()
-    assert task_payload["data"] == expected
-    assert "parse_error" not in task_payload
+    if delivery == _DELIVERY:
+        assert task_payload["data"] == expected
+        assert "parse_error" not in task_payload
+    else:
+        assert "data" not in task_payload
+        assert task_payload["parse_error"]["kind"] == "invalid_json"

@@ -140,6 +140,8 @@ def test_invalid_result_schema_fails_before_dispatch(tmp_path: Path) -> None:
         core = _open(tmp_path, server)
         with pytest.raises(ValueError, match="not a valid JSON schema"):
             core.governed_model_query_structured("sess-structured", "extract", {"type": 42})
+        with pytest.raises(ValueError, match="unresolved"):
+            core.governed_model_query_structured("sess-structured", "extract", {"$ref": "#/$defs/missing"})
         with pytest.raises(ValueError, match="must be an object"):
             core.governed_model_query_structured("sess-structured", "extract", ["not", "an", "object"])  # ty: ignore[invalid-argument-type]
     assert server.requests == []
@@ -388,3 +390,14 @@ def test_query_with_an_unexpected_tool_call_still_charges_its_usage(tmp_path: Pa
         report = core.reports.usage("sess-structured")
     assert (report.input_tokens, report.output_tokens) == (7, 2)
     assert report.turn_count == 1
+
+
+def test_duplicate_result_members_fail_with_raw_reply_and_no_retry(tmp_path: Path) -> None:
+    raw = '{"path":"a.py","line":1,"line":9}'
+    with loopback_server([_turn(raw)]) as server:
+        core = _open(tmp_path, server)
+        result = core.governed_model_query_structured("sess-structured", "extract", dict(_SCHEMA))
+    assert result.raw_text == raw
+    assert result.data is None
+    assert result.parse_error is not None and result.parse_error.kind == "invalid_json"
+    assert len(server.requests) == 1

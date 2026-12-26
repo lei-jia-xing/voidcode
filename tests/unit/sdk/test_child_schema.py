@@ -54,6 +54,8 @@ def test_valid_delivery_returns_owned_data_only() -> None:
         "I cannot answer that.",
         '```json\n{"files": [], "ok": true}\n```',
         '{"x": NaN}',
+        '{"x":1,"x":2}',
+        '{"nested":[{"x":1,"x":2}]}',
         '{"x": Infinity}',
         '{"x": -1e999}',
         '{"x": 1} {}',
@@ -78,3 +80,30 @@ def test_schema_violation_reports_location(text: str, path: str | None) -> None:
     error = parse_structured_output(_SCHEMA, text, source="child output")
     assert isinstance(error, StructuredQueryParseError)
     assert error.kind == "schema_violation" and error.path == path and error.message
+
+
+def test_canonical_refs_are_checked_without_fetching_before_dispatch() -> None:
+    for ref in ("#/$defs/missing", "https://example.invalid/external.json"):
+        with pytest.raises(ValueError, match="unresolved"):
+            canonical_result_schema({"properties": {"next": {"$ref": ref}}})
+
+
+def test_valid_aliases_recursive_refs_and_annotation_data() -> None:
+    schema = {
+        "$id": "urn:example:root",
+        "$defs": {"node": {"$anchor": "node", "properties": {"next": {"$ref": "#node"}}}},
+        "$ref": "#node",
+        "examples": [{"$ref": "#literally-data"}],
+    }
+    assert parse_structured_output(canonical_result_schema(schema), '{"next": {}}', source="model reply") == {"next": {}}
+
+
+def test_referenced_annotation_data_must_be_valid_schema() -> None:
+    with pytest.raises(ValueError, match="refers to an invalid schema"):
+        canonical_result_schema({"$ref": "#/examples/0", "examples": [{"type": 5}]})
+
+
+def test_unproductive_schema_cycle_is_a_typed_failure() -> None:
+    result = parse_structured_output(canonical_result_schema({"$ref": "#"}), "{}", source="child output")
+    assert isinstance(result, StructuredQueryParseError)
+    assert result.kind == "schema_violation"
