@@ -17,6 +17,7 @@ from .sdk._client_frames import ErrorFrame, EventFrame, HeadFrame, RestartFrame,
 from .sdk._client_protocol import SessionTransport
 from .sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
 from .sdk._client_run_models import (
+    AdmissionSnapshot,
     ApprovalDecision,
     ApprovalPolicyListReceipt,
     CancelReceipt,
@@ -29,7 +30,6 @@ from .sdk._client_run_models import (
     RunSpec,
 )
 from .sdk._client_stream import StreamCancellation
-from .sdk.codec import decode_provider_result
 from .sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from .sdk.maintenance import PrunePlan, StateGcPlan
 from .sdk.services import ArtifactPage, ContinuationResult, SessionUsageReport
@@ -274,30 +274,23 @@ class Session:
             return QueuedSubmission(self, receipt)
         return RunHandle(self, receipt, settled)
 
-    async def _admission_event(self, receipt: AdmissionReceipt) -> StreamEvent:
+    async def _admission_snapshot(self, receipt: AdmissionReceipt, *, include_result: bool = False) -> AdmissionSnapshot:
         if receipt.session_id != self.id:
             raise ClientError("admission receipt belongs to another session", status_code=400, code="invalid_params")
-        async with self.events(after_sequence=receipt.sequence - 1, follow=False) as frames:
-            async for frame in frames:
-                for event in _frame_events(frame):
-                    if event.sequence == receipt.sequence and event.revision_id == receipt.revision_id:
-                        return event
-                    break
-                break
-        raise ClientError("admission does not match durable history", status_code=404, code="unknown_run")
+        snapshot = await self._client._invoke(lambda t: t.admission_snapshot(self.id, receipt, include_result=include_result))
+        if not snapshot.matched:
+            code = "unknown_run" if isinstance(receipt, RunAdmission) else "unknown_submission"
+            raise ClientError("admission does not match durable history", status_code=404, code=code)
+        return snapshot
 
     async def attach_run(self, receipt: RunAdmission) -> RunHandle:
         """Verify a previously saved receipt against its exact committed user event."""
-        event = await self._admission_event(receipt)
-        if event.run_id != receipt.run_id or event.type != "core.user_message" or event.payload.get("trigger") != "user":
-            raise ClientError("run admission does not match durable history", status_code=404, code="unknown_run")
+        await self._admission_snapshot(receipt)
         return RunHandle(self, receipt, None)
 
     async def attach_queued(self, receipt: QueuedAdmission) -> QueuedSubmission:
         """Verify a saved queue receipt; only a still-pending input can be withdrawn."""
-        event = await self._admission_event(receipt)
-        if event.type != "core.followup_queued" or event.payload.get("continuation_id") != receipt.continuation_id:
-            raise ClientError("queued admission does not match durable history", status_code=404, code="unknown_submission")
+        await self._admission_snapshot(receipt)
         return QueuedSubmission(self, receipt)
 
     async def resume(
@@ -479,50 +472,13 @@ class RunHandle:
             if result.admission != self.admission or result.run_id != self.id:
                 raise ClientError("run response does not match its admission", code="outcome_unknown")
             return result
-        terminal: StreamEvent | None = None
-        previous: StreamEvent | None = None
-        completed_output: str | None = None
-        async with self.events(follow=False) as events:
-            async for event in events:
-                if event.type in {"core.run_completed", "core.run_failed", "core.run_interrupted"}:
-                    terminal = event
-                    completed_output = None
-                    if event.type == "core.run_completed" or "output_parse_error" in event.payload:
-                        # Ordinary completions commit their exact provider turn
-                        # immediately before the terminal fact; other completion
-                        # sites carry an explicit (possibly null) output.
-                        if "output" in event.payload:
-                            value = event.payload["output"]
-                            if value is not None and not isinstance(value, str):
-                                raise ClientError("invalid committed output", code="protocol_error")
-                            completed_output = value
-                        elif previous is not None and previous.sequence == event.sequence - 1 and previous.type == "core.model_turn":
-                            wire = previous.payload.get("result")
-                            if not isinstance(wire, Mapping):
-                                raise ClientError("invalid committed provider result", code="protocol_error")
-                            completed_output = decode_provider_result(wire).output
-                        else:
-                            raise ClientError("terminal result has no committed output provenance", code="protocol_error")
-                elif event.type == "core.run_resumed":
-                    terminal = None
-                previous = event
-        if terminal is None:
+        snapshot = await self._session._admission_snapshot(self.admission, include_result=True)
+        result = snapshot.result
+        if result is None:
             raise ClientError("this run has no committed terminal outcome", code="run_pending")
-        status = {"core.run_completed": "completed", "core.run_failed": "failed", "core.run_interrupted": "interrupted"}[terminal.type]
-        body: dict[str, object] = {
-            "session_id": terminal.session_id,
-            "run_id": terminal.run_id,
-            "revision_id": terminal.revision_id,
-            "status": status,
-            "output": completed_output,
-            "error": terminal.payload.get("error") if status == "failed" else terminal.payload.get("reason") if status == "interrupted" else None,
-            "stop_cause": "completed" if status == "completed" else "error" if status == "failed" else terminal.payload.get("stop_cause"),
-            "admission": self.admission.as_payload(),
-        }
-        for key in ("budget_exhaustion", "output_data", "output_parse_error"):
-            if terminal.payload.get(key) is not None:
-                body[key] = terminal.payload[key]
-        return RunResult.from_payload(body)
+        if result.admission != self.admission or result.run_id != self.id:
+            raise ClientError("run response does not match its admission", code="protocol_error")
+        return result
 
     @asynccontextmanager
     async def events(self, *, after_sequence: int = 0, follow: bool = True) -> AsyncGenerator[AsyncIterator[StreamEvent]]:

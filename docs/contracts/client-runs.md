@@ -75,11 +75,11 @@ async with Client.remote(endpoint, token=token) as client:
     result = await run.wait()
 ```
 
-Reattached history uses bounded pages of the existing session stream, not a new
-invocation. Replaying or reconstructing an old run can traverse later session
-history; there is no separate indexed historical-result API. The
-historical result is reconstructed from the named run's terminal fact and its
-exact committed output provenance. A parked or running reattachment without a
+The receipt and historical `wait()` are verified against exact storage facts,
+not a new invocation or projected session history. The historical result is
+reconstructed from the named run's terminal fact and its exact committed output
+provenance. Explicit event replay still uses bounded pages of the existing
+session stream and can traverse later session history. A parked or running reattachment without a
 durable terminal outcome refuses `wait()` with `run_pending`; the current
 session/gate API is the authority for resuming active work. Reattached handles
 support explicit finite replay, not indefinite following. A saved queued
@@ -124,9 +124,9 @@ result has immutable `output_data`; a rejected result has status `failed`
 and a typed `output_parse_error`. The original model text is still
 `result.output` and its committed event remains available in history.
 Historical RunHandle results recover the same committed data/error and raw
-output without another provider request when their event projection fits the
-existing stream frame limits (an oversized RPC event reports an explicit stream
-error; the raw fact remains in durable history). There is no automatic retry, repair,
+output without another provider request or replaying projected events.
+The usual RPC response limit applies to the result; independent event replay
+can report an explicit stream error if an event exceeds its frame limit. There is no automatic retry, repair,
 or rollback of tool effects. The usual run limits and provider failures
 still apply.
 

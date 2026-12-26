@@ -43,6 +43,7 @@ from voidcode.sdk._client_rewind_models import (
     RewindReceipt,
 )
 from voidcode.sdk._client_run_models import (
+    AdmissionSnapshot,
     ApprovalPolicyListReceipt,
     ApprovalPolicyRevokeReceipt,
     CancelReceipt,
@@ -613,6 +614,11 @@ class CoreRpcClient(SessionTransport):
 
     def cancel(self, session_id: str) -> CancelReceipt:
         return CancelReceipt.from_payload(self._call("session.cancel", {"session_id": session_id}))
+
+    def admission_snapshot(self, session_id: str, receipt: AdmissionReceipt, *, include_result: bool = False) -> AdmissionSnapshot:
+        return AdmissionSnapshot.from_payload(
+            self._call("session.admission_snapshot", {"session_id": session_id, "receipt": receipt.as_payload(), "include_result": include_result})
+        )
 
     def cancel_run(self, session_id: str, run_id: str) -> RunCancelReceipt:
         return RunCancelReceipt.from_payload(self._call("run.cancel", {"session_id": session_id, "run_id": run_id}))

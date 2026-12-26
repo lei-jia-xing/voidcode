@@ -13,7 +13,15 @@ from typing import Literal
 from ...sdk._client_admission import AdmissionReceipt
 from ...sdk._client_common import SessionRow, SessionSearchHit
 from ...sdk._client_rewind_models import RewindPlanReceipt, RewindPoint, RewindReceipt
-from ...sdk._client_run_models import ApprovalPolicyListReceipt, ApprovalPolicyRule, FollowupListReceipt, FollowupWithdrawReceipt, ResumeSpec, RunSpec
+from ...sdk._client_run_models import (
+    AdmissionSnapshot,
+    ApprovalPolicyListReceipt,
+    ApprovalPolicyRule,
+    FollowupListReceipt,
+    FollowupWithdrawReceipt,
+    ResumeSpec,
+    RunSpec,
+)
 from ...sdk.commands import CommandCatalog, CommandInputSnapshot, CommandResult
 from ...sdk.hooks import StopCause
 from ...sdk.invocation import ToolContext
@@ -460,6 +468,13 @@ class Core(
         from ._resources import preview_resource as _preview_resource
 
         return _preview_resource(self, session_id, uri)
+
+    def admission_snapshot(self, session_id: str, receipt: AdmissionReceipt, *, include_result: bool = False) -> AdmissionSnapshot:
+        """Read one committed admission and optional terminal result without stream projection."""
+        from .run_snapshot import read_admission_snapshot
+
+        self.session(session_id)
+        return read_admission_snapshot(self.store, session_id, receipt, include_result=include_result)
 
     def events_after(self, session_id: str, *, after_sequence: int = 0, limit: int = 100) -> tuple[StoredEvent, ...]:
         """Read one bounded page of committed events."""

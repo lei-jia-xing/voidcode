@@ -48,6 +48,7 @@ from voidcode.sdk._client_rewind_models import (
     RewindReceipt,
 )
 from voidcode.sdk._client_run_models import (
+    AdmissionSnapshot,
     ApprovalPolicyListReceipt,
     CancelReceipt,
     FollowupListReceipt,
@@ -457,6 +458,10 @@ class CoreLocalClient(SessionTransport):
         self._validated(session_id)
         accepted = self._call(lambda: self._core.cancel_session(session_id, reason=f"local cancel for session {session_id}"))
         return CancelReceipt(session_id=session_id, cancellation_requested=bool(accepted))
+
+    def admission_snapshot(self, session_id: str, receipt: AdmissionReceipt, *, include_result: bool = False) -> AdmissionSnapshot:
+        self._validated(session_id)
+        return self._call(lambda: self._core.admission_snapshot(session_id, receipt, include_result=include_result))
 
     def cancel_run(self, session_id: str, run_id: str) -> RunCancelReceipt:
         self._validated(session_id)

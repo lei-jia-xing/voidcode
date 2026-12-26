@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,18 @@ def test_run_start_exact_receipt_live_stream_and_historical_result(tmp_path: Pat
                         async with asyncio.timeout(8):
                             while not arrived.is_set():
                                 await asyncio.sleep(0.001)
+                        attached_pending = await session.attach_run(handle.admission)
+                        with pytest.raises(ClientError) as pending:
+                            await attached_pending.wait()
+                        assert pending.value.code == "run_pending"
+                        for invalid in (
+                            replace(handle.admission, run_id="forged"),
+                            replace(handle.admission, revision_id="forged"),
+                            replace(handle.admission, sequence=handle.admission.sequence + 1),
+                        ):
+                            with pytest.raises(ClientError) as unknown:
+                                await session.attach_run(invalid)
+                            assert unknown.value.code == "unknown_run"
                         assert not release.is_set()
                         assert (await session.info()).run_id == handle.id
                         assert (await session.info()).status == "running"
@@ -128,6 +141,14 @@ def test_run_start_exact_receipt_live_stream_and_historical_result(tmp_path: Pat
                             assert initial.payload["content"] == "First"
                         queued = await session.start(RunSpec("Second queued", max_steps=2))
                         assert isinstance(queued, QueuedSubmission)
+                        for invalid_queue in (
+                            replace(queued.admission, continuation_id="forged"),
+                            replace(queued.admission, revision_id="forged"),
+                            replace(queued.admission, sequence=queued.admission.sequence + 1),
+                        ):
+                            with pytest.raises(ClientError) as unknown:
+                                await session.attach_queued(invalid_queue)
+                            assert unknown.value.code == "unknown_submission"
                         other = await client.create_session("other")
                         with pytest.raises(ClientError, match="another session"):
                             RunHandle(other, handle.admission, None)
